@@ -609,3 +609,24 @@ native copy completes before arena release. The measured render frame fell
 from 400184 to 21144 bytes; see [performance](../performance.md#measured-native-fixed-stack-reductions-2026-11-28).
 Actual desktop layout, clipboard consent and physical transfer acceptance
 remain separate from the green regression. No extra CI workflow was added.
+
+### Optional Pulse v1.0.62 StagingTray and CommandsV2 integration
+
+When running on a Pulse 1.0.62 host exposing `pulse.tray` v1 and
+`pulse.commands` v2, `extensions/share/main.zig` negotiates both via
+`queryOptional` and degrades silently on V1-only hosts:
+
+- Entry-time registration adds `strangelion.share.open-tray` (hidden by default
+  via `PULSE_COMMAND_HIDDEN`).
+- On `activate`, the adapter subscribes to `pulse.tray` snapshots, dynamically
+  updating the command title with the usable tray item count (excluding
+  `MISSING` and `IN_FLIGHT` entries) and toggling visibility.
+- Invoking `strangelion.share.open-tray` (or `strangelion.share.open` with an
+  empty selection when `pulse.tray` is available) reads the current tray
+  snapshot synchronously on the UI thread, validates local paths through
+  `handoff.Selection`, and hands them to `pulse-share-desktop.exe`.
+- Teardown (`deactivate` and `destroy`) unsubscribes the tray and unregisters
+  both commands while preserving UAF-safe retention on cleanup failure.
+- Unit tests cover mock V2/Tray hosts, V1 fallback, and cleanup failure retry;
+  installed Pulse 1.0.62 host acceptance remains deferred.
+
