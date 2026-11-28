@@ -18,14 +18,15 @@ ROOT = release.ROOT
 MODES = {"draft-stable", "publish-stable"}
 
 
-def validate_run(run: dict, workflow: dict, repo: str, revision: str) -> None:
+def validate_run(run: dict, workflow: dict, repo: str, revision: str) -> str:
     if (run.get("workflow_id") != workflow.get("id")
             or workflow.get("path") != ".github/workflows/release.yml"
             or run.get("event") != "workflow_dispatch"
             or run.get("status") != "completed" or run.get("conclusion") != "success"
-            or run.get("head_branch") != "main" or run.get("head_sha") != revision
+            or run.get("head_branch") != "main"
             or (run.get("head_repository") or {}).get("full_name") != repo):
-        raise ValueError("candidate must be a successful Extension release run on this exact main SHA")
+        raise ValueError("candidate must be a successful Extension release run on main")
+    return release.promotion_source(run.get("head_sha"), revision)
 
 
 def stable_request(value: str) -> tuple[str, str]:
@@ -50,7 +51,8 @@ def candidate_hashes(output: Path) -> dict:
 
 
 def prepare(output: Path, revision: str, run_id: str, hashes: dict,
-            host: str, reference: str, actor: str) -> tuple[list[dict], dict]:
+            host: str, reference: str, actor: str, *,
+            promotion_revision: str | None = None) -> tuple[list[dict], dict]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", host) or len(host) > 32:
         raise ValueError("record the actual tested Pulse host version")
     if not reference.strip() or len(reference) > 4000 or not actor:
@@ -62,16 +64,17 @@ def prepare(output: Path, revision: str, run_id: str, hashes: dict,
         directory = output / key
         evidence = common.read_evidence(directory / "release-evidence.json")
         version = evidence["version"]
-        if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
-            raise ValueError("stable version must be MAJOR.MINOR.PATCH")
-        item = release.plan(f"{key}={version}", "dry-run")[0]
-        release.verify_candidate(item, directory, revision)
+        candidate = release.plan(f"{key}={version}", "dry-run")[0]
+        item = release.stable_item(candidate)
+        release.verify_candidate(candidate, directory, revision)
         if evidence["asset_sha256"] != digest:
             raise ValueError("tested package digest differs from candidate: " + key)
         items.append(item)
         receipts[key] = {
-            "schema_version": 1, "product": key, "version": version,
-            "source_revision": revision, "build_run_id": run_id, "asset_sha256": digest,
+            "schema_version": 2, "product": key, "version": item["version"],
+            "candidate_version": version, "candidate_asset": candidate["asset"],
+            "stable_asset": item["asset"],
+            "source_revision": revision, "promotion_revision": promotion_revision or revision, "build_run_id": run_id, "asset_sha256": digest,
             "host_version": host, "reported_by": actor, "evidence_reference": reference,
             "acceptance_kind": "owner-attested-not-automated",
             "attested_scope": "applicable final installed acceptance including lifecycle, settings, coexistence, upgrade/rollback, resource and product-specific checks",
@@ -94,10 +97,10 @@ def main() -> int:
             raise ValueError("explicit installed acceptance confirmation is required")
         output = ROOT / ".local/stable-candidate"
         signed = ROOT / ".local/stable-signatures"
+        workflow = json.loads(release.capture("gh", "api", f"repos/{repo}/actions/workflows/release.yml"))
+        run = json.loads(release.capture("gh", "api", f"repos/{repo}/actions/runs/{run_id}"))
+        candidate_revision = validate_run(run, workflow, repo, revision)
         if args.action == "prepare":
-            workflow = json.loads(release.capture("gh", "api", f"repos/{repo}/actions/workflows/release.yml"))
-            run = json.loads(release.capture("gh", "api", f"repos/{repo}/actions/runs/{run_id}"))
-            validate_run(run, workflow, repo, revision)
             if output.exists() or signed.exists():
                 raise ValueError("candidate directory already exists")
             release.run("gh", "run", "download", run_id, "--repo", repo, "--name",
@@ -105,12 +108,15 @@ def main() -> int:
             release.run("gh", "run", "download", run_id, "--repo", repo, "--name",
                         "extension-release-signatures", "--dir", str(signed), timeout=300)
         reference = f"Owner attestation of exact candidate SHA-256 and installed checks: https://github.com/{repo}/actions/runs/{run_id}"
-        items, receipts = prepare(output, revision, run_id, candidate_hashes(output),
-                                  host, reference, os.environ["GITHUB_ACTOR"])
+        items, receipts = prepare(output, candidate_revision, run_id, candidate_hashes(output),
+                                  host, reference, os.environ["GITHUB_ACTOR"],
+                                  promotion_revision=revision)
         if args.action == "prepare":
             release.preflight(items)
         else:
-            verified = signing.verify_all(items, output, signed, revision)
+            candidates = [release.plan(f"{key}={receipt['candidate_version']}", "dry-run")[0]
+                          for key, receipt in receipts.items()]
+            verified = signing.verify_all(candidates, output, signed, candidate_revision)
             release.publish(items, mode, output, stable_receipts=receipts,
                             build_run_id=run_id, signed_assets=verified)
         return 0

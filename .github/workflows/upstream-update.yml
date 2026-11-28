@@ -57,7 +57,7 @@ jobs:
           python scripts/generate_bindings.py --include .local/upstream-update/include --out .local/upstream-update/candidate/shared/pulse/raw/pulse_all.zig
       - name: Preserve update report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: pulse-upstream-report
           path: .local/upstream-update/report.json
@@ -66,7 +66,7 @@ jobs:
           retention-days: 14
       - name: Preserve candidate files for review
         if: steps.discover.outputs.status == 'candidate'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: pulse-upstream-candidate
           path: .local/upstream-update/candidate/
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: pulse-upstream-candidate
           path: .local/upstream-proposal

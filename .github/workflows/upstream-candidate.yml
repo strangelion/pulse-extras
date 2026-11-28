@@ -94,7 +94,7 @@ jobs:
           "Regression in this run: $env:REGRESSION_RESULT" >> $env:GITHUB_STEP_SUMMARY
           "Official package verification is required. Real-host acceptance, signing and publication are not performed." >> $env:GITHUB_STEP_SUMMARY
       - name: Preserve candidate packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: upstream-candidate-packages
           path: .local/upstream-candidates/
@@ -103,7 +103,7 @@ jobs:
           retention-days: 7
       - name: Preserve diagnostic logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: upstream-package-logs
           path: .local/release-work/**/*.log

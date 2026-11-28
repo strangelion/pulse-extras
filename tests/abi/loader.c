@@ -244,10 +244,41 @@ static PulseStatus PULSE_CALL unregister_menu(void *context, PulseCommandId id) 
     return PULSE_OK;
 }
 
+/* Mirror the pinned host's relevant field and ID restrictions; not a full
+ * replacement for its UI parser. Check the complete settings tree. */
+static int inspect_settings_node(const PulseUiModelNode *node, unsigned depth,
+    PulseStringView *seen, unsigned *count) {
+    if (!node || node->size != sizeof(*node) || depth > 12 || *count >= 384 ||
+        !node->id.data || !node->id.length || node->id.length > 64) return 0;
+    for (unsigned i = 0; i < *count; ++i)
+        if (seen[i].length == node->id.length &&
+            memcmp(seen[i].data, node->id.data, node->id.length) == 0) return 0;
+    seen[(*count)++] = node->id;
+    if (node->type == PULSE_UI_MODEL_BUTTON) {
+        if (node->role.present || !node->text.present || !node->text.value.length ||
+            !node->command.present || !node->command.value.length) return 0;
+        if (node->kind.present &&
+            !(equals(node->kind.value, "standard") || equals(node->kind.value, "primary") ||
+              equals(node->kind.value, "danger") || equals(node->kind.value, "transparent"))) return 0;
+    }
+    if (node->type == PULSE_UI_MODEL_TEXT_INPUT &&
+        (!node->text.present || !node->text.value.length || !node->state.present)) return 0;
+    if (node->children.present) {
+        if (node->children.count > 384 - *count ||
+            (node->children.count && !node->children.data)) return 0;
+        for (uint32_t i = 0; i < node->children.count; ++i)
+            if (!inspect_settings_node(&node->children.data[i], depth + 1, seen, count)) return 0;
+    }
+    return 1;
+}
+
 static int settings_tree_valid(const PulseUiModelTree *tree) {
+    PulseStringView seen[384];
+    unsigned count = 0;
     return tree && tree->size == sizeof(*tree) && tree->root &&
         equals(tree->root->id, "vcs.settings.root") &&
-        tree->command_count != 0 && tree->commands;
+        tree->command_count != 0 && tree->commands &&
+        inspect_settings_node(tree->root, 1, seen, &count);
 }
 
 static PulseStatus PULSE_CALL settings_create(void *context, PulseStringView title,

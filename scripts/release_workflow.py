@@ -317,6 +317,32 @@ def verify_candidate(item: dict, directory: Path, revision: str) -> list[Path]:
     return sorted(directory / name for name in names)
 
 
+def promotion_source(candidate: str, current: str) -> str:
+    """Admit an ancestor with only Markdown documentation changes."""
+    if any(not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+           for sha in (candidate, current)):
+        raise ValueError("invalid candidate or promotion revision")
+    if candidate != current:
+        capture("git", "merge-base", "--is-ancestor", candidate, current)
+        raw = capture("git", "diff", "--no-ext-diff", "--no-renames",
+                      "--name-status", "-z", candidate, current, "--")
+        if raw:
+            fields = raw.split("\0")
+            if fields.pop() != "" or len(fields) % 2:
+                raise ValueError("invalid source comparison")
+            if any(status not in {"A", "D", "M"} or
+                   not re.fullmatch(r"docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md", path)
+                   for status, path in zip(fields[::2], fields[1::2])):
+                raise ValueError("candidate differs from main outside Markdown docs; rebuild affected packages")
+    return candidate
+
+
+def stable_item(candidate: dict) -> dict:
+    # Version labels are external to the native archive and signed manifest.
+    version = candidate["version"].split("-", 1)[0]
+    return plan(f"{candidate['product']}={version}", "dry-run")[0]
+
+
 def publish(items: list[dict], mode: str, output: Path, *,
             stable_receipts: dict | None = None, build_run_id: str | None = None,
             signed_assets: dict | None = None) -> None:
@@ -333,14 +359,29 @@ def publish(items: list[dict], mode: str, output: Path, *,
     for item in items:
         if stable == ("-" in item["version"]):
             raise ValueError("version is incompatible with publication channel")
-    revision = source_revision()
+    current_revision = source_revision()
+    revision = current_revision
+    candidate_items = {item["product"]: item for item in items}
+    if stable:
+        revisions = {receipt["source_revision"] for receipt in stable_receipts.values()}
+        if len(revisions) != 1:
+            raise ValueError("stable candidate must have one source revision")
+        revision = promotion_source(revisions.pop(), current_revision)
+        for item in items:
+            receipt = stable_receipts[item["product"]]
+            candidate = plan(f"{item['product']}={receipt['candidate_version']}", "dry-run")[0]
+            if (stable_item(candidate) != item or receipt.get("candidate_asset") != candidate["asset"]
+                    or receipt.get("stable_asset") != item["asset"]
+                    or receipt.get("promotion_revision") != current_revision):
+                raise ValueError("stable version does not bind original candidate")
+            candidate_items[item["product"]] = candidate
     repo = repository()
     # A private source checkout is not adequate corresponding-source access.
     if json.loads(capture("gh", "api", f"repos/{repo}"))["private"]:
         raise RuntimeError("automatic release requires public corresponding source")
     if {path.name for path in output.iterdir()} != {item["product"] for item in items}:
         raise RuntimeError("artifact products differ from release selection")
-    files = {item["product"]: verify_candidate(item, output / item["product"], revision)
+    files = {item["product"]: verify_candidate(candidate_items[item["product"]], output / item["product"], revision)
              for item in items}
     preflight(items)
     pin = upstream_pin.load()
@@ -362,6 +403,22 @@ def publish(items: list[dict], mode: str, output: Path, *,
             common.write_evidence(receipt_dir / "stable-acceptance.json", receipt)
             assets.append(receipt_dir / "stable-acceptance.json")
         assets.extend(signed_assets[product])
+        if stable:
+            candidate = candidate_items[product]
+            if candidate["asset"] != item["asset"]:
+                # Only rename external publication assets. Preserve all original
+                # build/signing evidence and cryptographically identical bytes.
+                aliases = {candidate["asset"]: item["asset"],
+                           candidate["asset"].removesuffix(".pulse-ext") + ".sig.json":
+                           item["asset"].removesuffix(".pulse-ext") + ".sig.json"}
+                for index, path in enumerate(assets):
+                    if path.name in aliases:
+                        alias = receipt_dir / aliases[path.name]
+                        import shutil
+                        shutil.copyfile(path, alias)
+                        if common.sha256(alias) != common.sha256(path):
+                            raise RuntimeError("stable asset alias digest differs from tested candidate")
+                        assets[index] = alias
         if len({path.name for path in assets}) != len(assets):
             raise ValueError("duplicate release asset names")
         sums = receipt_dir / "SHA256SUMS.txt"
@@ -386,6 +443,8 @@ def publish(items: list[dict], mode: str, output: Path, *,
                 f"GitHub stable release: {item['product']} {item['version']} (publisher signed).\n\n"
                 f"Source: https://github.com/{repo}/tree/{revision}\n\n"
                 f"Exact candidate build: https://github.com/{repo}/actions/runs/{build_run_id}\n\n"
+                f"Tested candidate version: {receipt['candidate_version']}; promotion checkout: {current_revision}. "
+                "Original build and signing evidence retains candidate filenames; acceptance receipt maps stable asset names.\n\n"
                 f"Official package verification: Pulse {pin['pulse_source_version']}. "
                 f"Owner-reported installed acceptance: Pulse {receipt['host_version']}; "
                 "see stable-acceptance.json for scope and evidence reference. "

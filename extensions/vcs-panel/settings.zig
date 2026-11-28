@@ -526,11 +526,12 @@ const Content = struct {
         return node;
     }
 
-    fn buttonNode(index: usize, text: []const u8, enabled: bool, role: ?[]const u8) ui.Node {
+    fn buttonNode(index: usize, text: []const u8, enabled: bool, kind: ?[]const u8) ui.Node {
         var node = ui.button(text, commands[index]);
         node.id = abi.view(commands[index]);
         node.enabled = .{ .present = 1, .value = @intFromBool(enabled) };
-        if (role) |r| node.role = .{ .present = 1, .value = abi.view(r) };
+        // Pulse validates button appearance as kind, not text role.
+        if (kind) |k| node.kind = .{ .present = 1, .value = abi.view(k) };
         return node;
     }
 
@@ -722,6 +723,7 @@ const Content = struct {
             var r_len: usize = 0;
             r_items[r_len] = textNode("settings.forge.review-root", review.scope.root.slice(), "caption");
             r_len += 1;
+            const remote_row_ids = [_][]const u8{ "settings.remote.row.0", "settings.remote.row.1", "settings.remote.row.2", "settings.remote.row.3", "settings.remote.row.4", "settings.remote.row.5" };
             const remote_ids = [_][]const u8{ "settings.remote.0", "settings.remote.1", "settings.remote.2", "settings.remote.3", "settings.remote.4", "settings.remote.5" };
             for (review.value.rows[0..review.value.count], 0..) |row, i| {
                 const label = std.fmt.bufPrint(&self.remote_labels[i], "{s}: {s}", .{ row.name.slice(), row.url.slice() }) catch "";
@@ -729,7 +731,7 @@ const Content = struct {
                     textNode(remote_ids[i], label, null),
                     buttonNode(35 + i, tr(lang, "Save address", "保存此地址"), idle and !owner.externalBusy(), "primary"),
                 };
-                r_items[r_len] = self.stackNode("settings.remote.row", true, 8, &pair);
+                r_items[r_len] = self.stackNode(remote_row_ids[i], true, 8, &pair);
                 r_len += 1;
             }
             if (review.value.count == 0) {
@@ -867,6 +869,7 @@ const Content = struct {
             g_len += 1;
             g_items[g_len] = textNode("settings.grants.root", review.root.slice(), null);
             g_len += 1;
+            const grant_row_ids = [_][]const u8{ "settings.grants.row.git", "settings.grants.row.jj", "settings.grants.row.svn", "settings.grants.row.hg" };
             const ids_grant = [_][]const u8{ "settings.grants.git", "settings.grants.jj", "settings.grants.svn", "settings.grants.hg" };
             const ids_path = [_][]const u8{ "settings.grants.git.path", "settings.grants.jj.path", "settings.grants.svn.path", "settings.grants.hg.path" };
             const en = [_][]const u8{ "Revoke Git approval", "Revoke Jujutsu approval", "Revoke SVN approval", "Revoke Mercurial approval" };
@@ -881,7 +884,7 @@ const Content = struct {
                 const status_node = textNode(ids_grant[i], std.fmt.bufPrint(&self.grant_labels[i], "{s}: {s}", .{ kind.displayName(), label }) catch "", null);
                 const revoke_btn = buttonNode(if (i == 3) 53 else 27 + i, tr(lang, en[i], zh[i]), idle and review.version == owner.stored.version and hint.state == .recorded, "danger");
                 const row_nodes = [_]ui.Node{ status_node, revoke_btn };
-                g_items[g_len] = self.stackNode("settings.grants.row", true, 8, &row_nodes);
+                g_items[g_len] = self.stackNode(grant_row_ids[i], true, 8, &row_nodes);
                 g_len += 1;
                 if (hint.executable) |*path| {
                     g_items[g_len] = textNode(ids_path[i], path.slice(), "caption");
@@ -952,6 +955,8 @@ const Content = struct {
         var tr_len: usize = 0;
         tool_rows[tr_len] = textNode("settings.tools", tr(lang, "Saving a path is only a suggestion and never authorizes execution.", "保存路径仅作候选提示，不等于授予执行权限。"), "caption");
         tr_len += 1;
+        const tool_row_ids = [_][]const u8{ "settings.tool.row.git", "settings.tool.row.jj", "settings.tool.row.svn", "settings.tool.row.hg" };
+        const tool_action_ids = [_][]const u8{ "settings.tool.actions.git", "settings.tool.actions.jj", "settings.tool.actions.svn", "settings.tool.actions.hg" };
         for (fields, names, 0..) |field, name, i| {
             var btns: [2]ui.Node = undefined;
             var blen: usize = 0;
@@ -963,9 +968,9 @@ const Content = struct {
             }
             const entry = [_]ui.Node{
                 inputNode(field, name, idle),
-                self.stackNode("settings.tool.actions", true, 8, btns[0..blen]),
+                self.stackNode(tool_action_ids[i], true, 8, btns[0..blen]),
             };
-            tool_rows[tr_len] = self.stackNode("settings.tool.row", false, 4, &entry);
+            tool_rows[tr_len] = self.stackNode(tool_row_ids[i], false, 4, &entry);
             tr_len += 1;
         }
         page_items[page_len.*] = self.groupNode("settings.tools.card", tr(lang, "VCS Executables", "版本控制工具路径"), tool_rows[0..tr_len]);
@@ -977,6 +982,8 @@ const Content = struct {
         cr_len += 1;
         client_rows[cr_len] = textNode("settings.client.unsupported", tr(lang, "GitHub Desktop direct launch is not yet verified; use its documented github command manually. Sourcetree / GitKraken adapters unavailable.", "GitHub Desktop 直接启动尚未验证，可手动使用官方 github 命令；Sourcetree / GitKraken 适配暂不可用。"), "caption");
         cr_len += 1;
+        const client_row_ids = [_][]const u8{ "settings.client.row.code", "settings.client.row.svn" };
+        const client_action_ids = [_][]const u8{ "settings.client.actions.code", "settings.client.actions.svn" };
         for (clients, client_fields, 0..) |client, field, i| {
             var btns: [2]ui.Node = undefined;
             var blen: usize = 0;
@@ -988,9 +995,9 @@ const Content = struct {
             }
             const entry = [_]ui.Node{
                 inputNode(field, client.name(), idle),
-                self.stackNode("settings.client.actions", true, 8, btns[0..blen]),
+                self.stackNode(client_action_ids[i], true, 8, btns[0..blen]),
             };
-            client_rows[cr_len] = self.stackNode("settings.client.row", false, 4, &entry);
+            client_rows[cr_len] = self.stackNode(client_row_ids[i], false, 4, &entry);
             cr_len += 1;
         }
         page_items[page_len.*] = self.groupNode("settings.client.card", tr(lang, "External Clients", "外部客户端路径"), client_rows[0..cr_len]);
@@ -1274,16 +1281,18 @@ pub const Settings = struct {
         if (async_host.Dispatch.init(self.host)) |dispatch| {
             self.wake = async_host.Wake.init(dispatch, &onWake, self) catch null;
         } else |_| {}
+        errdefer self.close() catch |err| diag.status("vcs-settings-cleanup", @intFromError(err));
         var tree: ui.Tree = undefined;
         content.build(self, &tree);
         var page: u64 = 0;
-        try host_mod.mapStatus(create(pages.context, abi.view("VCS / 设置与项目"), &tree, &page));
+        const create_status = create(pages.context, abi.view("VCS / 设置与项目"), &tree, &page);
+        if (create_status != abi.ok) diag.status("vcs-settings-create", create_status);
+        try host_mod.mapStatus(create_status);
         if (page == 0) {
             self.poisoned = true;
             return error.State;
         }
         self.page = page;
-        errdefer self.close() catch |err| diag.status("vcs-settings-cleanup", @intFromError(err));
         var model = std.mem.zeroes(ui.TableV1);
         try host_mod.mapStatus(query(pages.context, page, abi.view(ui.interface_name), ui.version_1, &model, @sizeOf(ui.TableV1)));
         if (model.size < @sizeOf(ui.TableV1) or model.version < ui.version_1) return error.Abi;

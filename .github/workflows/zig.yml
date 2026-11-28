@@ -186,7 +186,7 @@ jobs:
         run: python tests/share/test_desktop_win32.py
       - name: Upload isolated Share acceptance inputs
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'share') && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: share-acceptance-inputs
           if-no-files-found: error
@@ -293,7 +293,7 @@ jobs:
         run: python scripts/stack_audit.py zig-out/bin --output zig-out/stack-audit.json --baseline scripts/stack-baseline.json
       - name: Preserve native stack inventory
         if: always() && runner.os == 'Windows' && needs.scope.outputs.level != 'companion'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: native-stack-inventory
           path: zig-out/stack-audit.json
@@ -587,7 +587,7 @@ jobs:
 
       - name: Preserve bundled Companion stack inventory
         if: always() && matrix.lane == 'desktop'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: companion-stack-inventory
           path: zig-out/companion-stack-audit.json
@@ -595,7 +595,7 @@ jobs:
           retention-days: 14
       - name: Preserve failed mixed-codec fixture diagnostics
         if: failure() && matrix.lane == 'desktop'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: companion-codec-failure
           path: zig-out/pet-codec-probe/
