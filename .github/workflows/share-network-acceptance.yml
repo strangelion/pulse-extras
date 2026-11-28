@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-go@v6
@@ -62,7 +62,7 @@ jobs:
             --out "$RUNNER_TEMP/share-network-results"
       - name: Upload actual acceptance evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: share-network-acceptance
           path: ${{ runner.temp }}/share-network-results/
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-go@v6
@@ -109,7 +109,7 @@ jobs:
             ./... | tee "$RUNNER_TEMP/share-audit/race.log"
       - name: Upload concurrency audit evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: share-concurrency-audit
           path: ${{ runner.temp }}/share-audit/

@@ -525,3 +525,7 @@ HEAD, the working files and the staged entries before each operation.
 
 The Windows fixtures cover the transaction and owner-side command handling.
 Installed UI execution is pending the consolidated host acceptance round.
+
+### 2026-11-28 installed candidate feedback
+
+[Run 46159476532](https://github.com/strangelion/pulse-extras/actions/runs/46159476532), source `857f9315af6552e3976c66d3445d39fee4dc5064`: owner reports VCS settings cannot open (HOST FAIL). The candidate correction uses the pinned Pulse parser's button `kind` field rather than text `role`, makes repeated row IDs unique and adds settings-tree contract checks. Retest opening settings, switching Projects / Tools & Clients / General, and reopening after close. Host logs/installed hash not supplied; root-cause confirmation and other individual cases remain NOT RUN until observed. No stable release while this blocker remains.

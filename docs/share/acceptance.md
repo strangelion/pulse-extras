@@ -262,3 +262,7 @@ queue, clipboard, directory and budget/retry regressions and records the locked
 module graph. This is targeted race testing and dependency inventory, not a
 complete vulnerability scan or independent security audit. A packet blackout
 simulates link interruption without destroying the fixture's interface addresses.
+
+## 2026-11-28 candidate smoke feedback
+
+Owner reports no Share problems in the performed real-host smoke checks for [run 46159476532](https://github.com/strangelion/pulse-extras/actions/runs/46159476532), source `857f9315af6552e3976c66d3445d39fee4dc5064`. Individual operations, installed archive/host identity and physical peer/network evidence were not supplied. Record this as limited positive smoke evidence, not a full two-device or protocol HOST PASS. No redundant retest of unchanged CI-covered cases; representative real-device transfers remain separately recorded.

@@ -28,8 +28,8 @@ artifact and observed result.
 | VCS P2B | Saved projects migration, search/favorites/relink, routing, provider switching, durable grants and individual/all revoke, stale cache, restart and concurrent instances | 147449b full code CI passed; DEV COMPLETE / HOST DEFERRED |
 | VCS P3A–P3C | File/history/diff across Git, Jujutsu, SVN and Mercurial, forge/client integrations, offline behavior and local consent scope | Consolidated full CI passed at [99f3c8b](https://github.com/strangelion/pulse-extras/actions/runs/45945212493), DEV COMPLETE / HOST DEFERRED. Live external handoff and HTTP remain unverified. |
 | Companion ordinary functionality | Import/download, library, market, runtime, profiles, menu, recovery and lifecycle | Owner-accepted development complete; final host smoke deferred |
-| Companion performance | Controlled actual Pulse-managed visible/hidden count ramp 1→1024, stop at safe measured ceiling; CPU/GPU/VRAM/private bytes/working set/handles/frame p50/p95/p99 and startup/stop latency | OPEN |
-| Companion long-running | 30 min / 2 h / extended soak; repeated create/stop, asset switching, import/download, hide/show and unload; baseline/peak/steady/post-cleanup memory and handle deltas | OPEN |
+| Companion performance | Representative 3–5 visible pets, normal interaction and cleanup; larger count ramps and detailed resource benchmarks optional | NOT RUN (representative); OPTIONAL (extreme) |
+| Companion long-running | Normal use, hide/show and unload; longer dedicated soak and detailed benchmarks optional | NOT RUN (representative); OPTIONAL (extended) |
 | Companion images | Verify 1.0.61 public/local SDK exact layout, supported image type, loading, thumbnails/fallback, DPI, memory and rejection | DEFERRED SDK review |
 | Both packages | Install/enable/disable/restart, upgrade/rollback/uninstall, coexistence, cancel/close/exit; no orphan tasks/processes or private data corruption | HOST DEFERRED |
 
@@ -54,3 +54,7 @@ Consolidated four-provider read-only CI passed at
 [99f3c8b / 45945212493](https://github.com/strangelion/pulse-extras/actions/runs/45945212493).
 Final installed VCS and Companion D cases remain HOST DEFERRED. The updated
 preview release is pending.
+
+## 2026-11-28 candidate owner report
+
+[Release workflow 46159476532](https://github.com/strangelion/pulse-extras/actions/runs/46159476532), source `857f9315af6552e3976c66d3445d39fee4dc5064`: CI, package and candidate signing workflow succeeded. Owner reports VCS settings cannot open (HOST FAIL for this case); Companion and Share have no reported problems in the performed smoke checks (owner-reported smoke OK, exact individual cases and installed package/host hashes not supplied). Do not infer full HOST PASS or physical two-device acceptance. Retest VCS settings after the correction; other already exercised unaffected paths need not be repeated solely for the artifact-action migration. Mandatory real-host acceptance focuses on representative integration/user workflows; automated boundary cases remain CI scope. Large-count visible/hidden ramps and dedicated long-duration performance benchmarks are OPTIONAL, not routine release blockers or proof of capacity. Record exact case evidence and any remaining NOT RUN items before stable publication.

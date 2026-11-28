@@ -253,8 +253,8 @@ from implemented tests, a green docs gate or a historical benchmark.
 | IPC communication regression | Established |
 | 100 independent hidden processes | Historical PASS ([recorded data](performance.md#companion-paired-100-process-baseline)) |
 | 100 independent visible pets | Owner-accepted feature scope; included in final staged performance test; no measured PASS |
-| High-count instances managed by Pulse (toward 1024) | OPEN — actual CPU/GPU/memory/handles/frame latency and last safe count required |
-| Long-running stability and resource leaks | OPEN — soak and repeated teardown measurements required |
+| High-count instances managed by Pulse (toward 1024) | OPTIONAL benchmark — not a routine release gate; no measured capacity claim |
+| Long-running stability and resource leaks | Representative normal-use/teardown required; dedicated extended soak OPTIONAL |
 | Crash injection and abnormal recovery | Standalone and managed synthetic fixtures passed at 6d63439; real-host abnormal recovery pending |
 | Real market parallel downloads | Owner-accepted development complete; final host regression deferred, no exact measured throughput claim |
 | SDK image rendering, material thumbnails and fallback | DEFERRED — inspect verified 1.0.61 SDK/host first |
@@ -288,7 +288,7 @@ Start with one built-in pet and then a small mixed asset session.
 Record Windows/Pulse versions, hardware, build/backend, baseline host
 CPU/private bytes/working set/handles, renderer and watcher metrics
 separately, visible/hidden CPU, first-frame and shutdown latency, disk
-use and repeated lifecycle. Initial checks: 10 start/stop cycles, 30-minute and 2-hour visible/hidden
+use and repeated lifecycle. Required routine checks: representative 3–5 visible pets, normal interaction and cleanup. The following are OPTIONAL dedicated benchmarks, not release gates: 10 start/stop cycles, 30-minute and 2-hour visible/hidden
 soak; increase normal pets from 1/2/4/8 through 16/32/64/100/128/256/512 toward
 1024 only where measured headroom and responsiveness permit. Separately measure
 independent visible pets and the actual Pulse-managed workload, with
@@ -619,3 +619,7 @@ The name describes the built-in artwork, not a new inventory ID. The old
 geometric art is retained only for explicitly selected historical stress
 fixtures. Actual desktop appearance, animation and resource usage need
 installed-host acceptance; the existing hidden smoke checks the new atlas.
+
+### 2026-11-28 candidate smoke feedback
+
+Owner reports no Companion problems in the performed real-host smoke checks for [run 46159476532](https://github.com/strangelion/pulse-extras/actions/runs/46159476532), source `857f9315af6552e3976c66d3445d39fee4dc5064`. Individual cases, exact installed archive hash and host version not supplied; do not promote the complete D matrix to HOST PASS. Preserve this limited positive evidence and retest only affected paths. CI boundary/format tests need not be repeated manually; high-count (including 1024) and extended soak are OPTIONAL benchmarks, not mandatory for ordinary releases.
