@@ -53,7 +53,8 @@ class ScopeTests(unittest.TestCase):
 
     def test_companion_host_only(self):
         for path in (
-            "extensions/companion/main.zig", "shared/companion_extension.zig",
+            "extensions/companion/main.zig", "extensions/companion/format_errors.zig",
+            "shared/companion_extension.zig",
             "shared/companion_runtime_owner.zig", "shared/companion_runtime_store.zig",
             "shared/companion_bridge_probe.zig", "shared/companion_local_import.zig",
             "shared/companion_market_host.zig", "shared/companion_market_cache.zig",

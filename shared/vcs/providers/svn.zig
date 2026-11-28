@@ -86,7 +86,7 @@ fn displayPath(raw_path: []const u8, buffer: []u8) ?[]const u8 {
     return buffer[0..used];
 }
 
-pub fn parseStatus(xml: []const u8, changes: *contract.Changes, files: *contract.FileList) XmlError!void {
+pub noinline fn parseStatus(xml: []const u8, changes: *contract.Changes, files: *contract.FileList) XmlError!void {
     if (xml.len > limit or !std.unicode.utf8ValidateSlice(xml) or std.mem.indexOfScalar(u8, xml, 0) != null) return error.Malformed;
     var parsed: contract.Changes = .{};
     var listed: contract.FileList = .{ .available = true };
@@ -305,7 +305,7 @@ pub const Svn = struct {
         return snapshot;
     }
 
-    fn query(self: *Svn, argv: []const []const u8) contract.Error!run.Outcome {
+    noinline fn query(self: *Svn, argv: []const []const u8) contract.Error!run.Outcome {
         return self.execution.execute(self.runner, .{
             .argv = argv,
             .timeout_ns = 15 * std.time.ns_per_s,
@@ -329,7 +329,10 @@ pub const Svn = struct {
             const version = self.detail_version orelse return error.Unsupported;
             if (version.atLeast(.{ .major = 1, .minor = 15 })) return error.Unsupported;
         }
-        var command: contract.DetailCommand = .{};
+        const alloc = self.runner.memory.allocator();
+        const command = alloc.create(contract.DetailCommand) catch return error.OutOfMemory;
+        defer alloc.destroy(command);
+        command.* = .{};
         const argv = try command.build(.svn, self.executable.slice(), workspace.root.slice(), request);
         var outcome = self.execution.execute(self.runner, .{ .argv = argv, .timeout_ns = 10 * std.time.ns_per_s, .stdout_limit = contract.DetailText.capacity, .stderr_limit = 64 * 1024 }) catch |err| return mapRunError(err);
         defer outcome.deinit();

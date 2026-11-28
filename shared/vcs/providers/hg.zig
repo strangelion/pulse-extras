@@ -122,8 +122,11 @@ pub const Hg = struct {
         return .{ .runner = runner, .executable = executable, .probe = probe, .execution = execution };
     }
 
-    fn query(self: *Hg, workspace: *const identity.Workspace, request: *const contract.DetailRequest, limit: usize) contract.Error!run.Outcome {
-        var command: contract.DetailCommand = .{};
+    noinline fn query(self: *Hg, workspace: *const identity.Workspace, request: *const contract.DetailRequest, limit: usize) contract.Error!run.Outcome {
+        const alloc = self.runner.memory.allocator();
+        const command = alloc.create(contract.DetailCommand) catch return error.OutOfMemory;
+        defer alloc.destroy(command);
+        command.* = .{};
         const args = try command.build(.hg, self.executable.slice(), workspace.root.slice(), request);
         var outcome = self.execution.execute(self.runner, .{ .argv = args, .timeout_ns = 10 * std.time.ns_per_s, .stdout_limit = limit, .stderr_limit = 4096 }) catch |err| return mapError(err);
         if (!outcome.succeeded()) {
@@ -184,7 +187,9 @@ pub const Hg = struct {
         const self: *Hg = @ptrCast(@alignCast(ctx));
         if (workspace.kind != .hg or !contract.detailSupported(.hg, request.kind)) return error.Unsupported;
         if (request.kind == .refs) {
-            var buffer: [contract.DetailText.capacity]u8 = undefined;
+            const alloc = self.runner.memory.allocator();
+            const buffer = alloc.alloc(u8, contract.DetailText.capacity) catch return error.OutOfMemory;
+            defer alloc.free(buffer);
             var used: usize = 0;
             for ([_]contract.DetailKind{ .refs, .hg_tags, .hg_bookmarks }) |kind| {
                 var result = try self.query(workspace, &.{ .kind = kind }, contract.DetailText.capacity);

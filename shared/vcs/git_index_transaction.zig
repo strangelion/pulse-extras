@@ -58,7 +58,7 @@ fn readStamped(path: []const u8, buffer: []u8) !struct { text: []const u8, file:
 /// Capture the write review without running Git. The initial supported scope
 /// is an ordinary local Git checkout with a loose HEAD reference or a detached
 /// HEAD and a complete standalone index.
-pub fn observePlan(io: std.Io, scope: Plan.Scope) !Plan {
+pub noinline fn observePlan(io: std.Io, scope: Plan.Scope) !Plan {
     if (comptime builtin.os.tag != .windows) return error.UnsupportedGitProfile;
     const root = scope.root.slice();
     const tool = scope.tool.slice();
@@ -224,7 +224,7 @@ const Scratch = struct {
     }
 };
 
-fn applyLocked(allocator: std.mem.Allocator, io: std.Io, plan: *const Plan, git: []const u8, transaction: *Transaction, cancel: ?Cancellation) !void {
+noinline fn applyLocked(allocator: std.mem.Allocator, io: std.Io, plan: *const Plan, git: []const u8, transaction: *Transaction, cancel: ?Cancellation) !void {
     const scratch = try Scratch.create(io, transaction.metadata, git);
     const result = prepareAndPublish(allocator, io, plan, transaction, &scratch, cancel);
     scratch.cleanup(io, transaction.metadata) catch {
@@ -233,7 +233,7 @@ fn applyLocked(allocator: std.mem.Allocator, io: std.Io, plan: *const Plan, git:
     try result;
 }
 
-fn queryImage(runner: *process.Runner, plan: *const Plan, scratch: []const u8, env: *const std.process.Environ.Map, arguments: []const []const u8) !process.Outcome {
+noinline fn queryImage(runner: *process.Runner, plan: *const Plan, scratch: []const u8, env: *const std.process.Environ.Map, arguments: []const []const u8) !process.Outcome {
     const prefix = [_][]const u8{ plan.scope.tool.slice(), "-C", plan.scope.root.slice(), "--literal-pathspecs", "-c", "core.fsmonitor=false" };
     var argv: [16][]const u8 = undefined;
     @memcpy(argv[0..prefix.len], &prefix);
@@ -251,16 +251,21 @@ fn queryImage(runner: *process.Runner, plan: *const Plan, scratch: []const u8, e
     return result;
 }
 
-fn prepareAndPublish(allocator: std.mem.Allocator, io: std.Io, plan: *const Plan, transaction: *Transaction, scratch: *const Scratch, cancel: ?Cancellation) !void {
+const PublishBuffers = struct {
+    index: [trust.max_git_config_path_bytes]u8 = undefined,
+    config: [trust.max_git_config_path_bytes]u8 = undefined,
+    system: [identity.max_path_bytes]u8 = undefined,
+};
+
+noinline fn prepareAndPublish(allocator: std.mem.Allocator, io: std.Io, plan: *const Plan, transaction: *Transaction, scratch: *const Scratch, cancel: ?Cancellation) !void {
     try transaction.prepare(scratch.dir);
     try scratch.dir.writeFile(io, .{ .sub_path = process.git_global_config_name, .data = "", .flags = .{ .exclusive = true } });
     const cwd = scratch.path.slice();
-    var index_buffer: [trust.max_git_config_path_bytes]u8 = undefined;
-    const index = try process.gitIndexPath(cwd, &index_buffer);
-    var config_buffer: [trust.max_git_config_path_bytes]u8 = undefined;
-    const config = try process.gitGlobalConfigPath(cwd, &config_buffer);
-    var system_buffer: [identity.max_path_bytes]u8 = undefined;
-    const system = try windows.systemDirectory(&system_buffer);
+    const bufs = try allocator.create(PublishBuffers);
+    defer allocator.destroy(bufs);
+    const index = try process.gitIndexPath(cwd, &bufs.index);
+    const config = try process.gitGlobalConfigPath(cwd, &bufs.config);
+    const system = try windows.systemDirectory(&bufs.system);
     var env = std.process.Environ.Map.init(allocator);
     defer env.deinit();
     const names = [_][]const u8{ "SystemRoot", "WINDIR", "HOME", "XDG_CONFIG_HOME", "TEMP", "TMP", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_GLOBAL", "GIT_INDEX_FILE", "GIT_ATTR_NOSYSTEM", "GIT_NO_LAZY_FETCH" };
@@ -308,7 +313,7 @@ fn prepareAndPublish(allocator: std.mem.Allocator, io: std.Io, plan: *const Plan
     try transaction.publish(scratch.dir, approved_image);
 }
 
-fn copyAndHash(io: std.Io, source: std.Io.File, destination: ?std.Io.File) !Digest {
+noinline fn copyAndHash(io: std.Io, source: std.Io.File, destination: ?std.Io.File) !Digest {
     const stat = try source.stat(io);
     if (stat.kind != .file or stat.nlink != 1 or stat.size > max_index_bytes) return error.UnsupportedIndex;
     var hash = Sha256.init(.{});

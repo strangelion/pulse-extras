@@ -16,6 +16,7 @@ def is_doc(path: str) -> bool:
 # build, process and other extensions remain full-scope.
 COMPANION_HOST_PATHS = frozenset({
     "extensions/companion/main.zig",
+    "extensions/companion/format_errors.zig",
     "shared/companion_extension.zig",
     "shared/companion_runtime_owner.zig",
     "shared/companion_runtime_store.zig",

@@ -120,9 +120,8 @@ pub const Jj = struct {
         if (workspace.kind != .jj) return error.Unsupported;
 
         self.operation = .{};
-        var pin_command: contract.DetailCommand = .{};
         const pin = blk: {
-            var outcome = try self.query(try pin_command.build(.jj, self.executable.slice(), workspace.root.slice(), &.{ .kind = .jj_pin }));
+            var outcome = try self.queryDetail(workspace.root.slice(), &.{ .kind = .jj_pin });
             defer outcome.deinit();
             if (!outcome.succeeded()) return mapFailure(outcome.stderr);
             const text = std.mem.trim(u8, outcome.stdout, " \r\n\t");
@@ -130,16 +129,14 @@ pub const Jj = struct {
             break :blk contract.Text.init(text) catch return error.Parse;
         };
         const revision = blk: {
-            var command: contract.DetailCommand = .{};
-            var outcome = try self.query(try command.build(.jj, self.executable.slice(), workspace.root.slice(), &.{ .kind = .jj_status_revision, .operation = pin }));
+            var outcome = try self.queryDetail(workspace.root.slice(), &.{ .kind = .jj_status_revision, .operation = pin });
             defer outcome.deinit();
             if (!outcome.succeeded()) return mapFailure(outcome.stderr);
             const parsed = parseRevision(outcome.stdout) catch return error.Parse;
             if (parsed.commit_id == null or parsed.change_id.slice().len == 0) return error.Parse;
             break :blk parsed;
         };
-        var diff_command: contract.DetailCommand = .{};
-        var diff_out = try self.query(try diff_command.build(.jj, self.executable.slice(), workspace.root.slice(), &.{ .kind = .jj_status_diff, .operation = pin, .revision = revision.commit_id }));
+        var diff_out = try self.queryDetail(workspace.root.slice(), &.{ .kind = .jj_status_diff, .operation = pin, .revision = revision.commit_id });
         defer diff_out.deinit();
 
         var snapshot = contract.Snapshot{
@@ -166,7 +163,15 @@ pub const Jj = struct {
         return snapshot;
     }
 
-    fn query(self: *Jj, argv: []const []const u8) contract.Error!run.Outcome {
+    noinline fn queryDetail(self: *Jj, root: []const u8, request: *const contract.DetailRequest) contract.Error!run.Outcome {
+        const alloc = self.runner.memory.allocator();
+        const command = alloc.create(contract.DetailCommand) catch return error.OutOfMemory;
+        defer alloc.destroy(command);
+        command.* = .{};
+        return self.query(try command.build(.jj, self.executable.slice(), root, request));
+    }
+
+    noinline fn query(self: *Jj, argv: []const []const u8) contract.Error!run.Outcome {
         return self.execution.execute(self.runner, .{
             .argv = argv,
             .timeout_ns = 10 * std.time.ns_per_s,

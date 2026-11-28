@@ -54,7 +54,14 @@ separate from the slug.
 | OpenPets Classic V1/V2 directory or supported native ZIP | Existing validated package route; native V2 wardrobe/activity metadata is preserved where supported. |
 | Shimeji image set (directory or ZIP) | Recognizes numbered shimeji1.png–shimeji46.png / shime1.png–shime46.png; maps available poses onto Classic V1. No Java application, XML action interpreter or original Shimeji behavior engine is executed. |
 | Animated GIF (file, directory or ZIP) | Bounded frame decoding and mapping to Classic V1 animation rows; original GIF timing/behavior is not a guaranteed exact reproduction. |
-| PNG (file, directory or ZIP) | Direct 1536×1872 Classic V1 PNG atlas, naturally sorted frame sequence, or single static image; 8-bit non-interlaced decoder. |
+| PNG (file, directory or ZIP) | Direct 1536×1872 Classic V1 PNG atlas, naturally sorted frame sequence, or single static image; supports 8-bit and 16-bit (downscaled to 8-bit) as well as non-interlaced and Adam7 interlaced PNGs, skipping macOS `__MACOSX`/`._*` archive metadata. |
+
+When running on Pulse 1.0.62+, Companion prefers the official `pulse.pickers` v1
+`open_files` API (retaining the isolated Win32 helper fallback), exposes both
+folder and file browse commands inside `pulse.dialogs` v2, and publishes a
+header status pill plus read-only contextual side preview via
+`pulse.settings_pages` v2 (gracefully skipped on V1-only hosts). Pure error
+translation and formatting helpers live in `extensions/companion/format_errors.zig`.
 
 Conversion produces pet.json and a 1536×1872 lossless VP8L spritesheet.webp
 in exclusively owned private staging, then goes through the same approved
