@@ -100,7 +100,7 @@ const Instance = struct {
     picker: ?pickers.Table = null,
     picker_api: ?pickers.Table = null,
     dialog_v2_table: ?dialogs_v2.Table = null,
-    dialog_command_subscription: u64 = 0,
+    dialog_command_subscriptions: [2]u64 = @splat(0),
     dialog_picker_disabled: bool = false,
     picker_for_dialog: bool = false,
     picker_request: u64 = 0,
@@ -567,25 +567,20 @@ fn fillMarketQueue(instance: *const Instance, content: *Content) ui.Node {
 // Pulse 1.0.62 embedded Preview 3 ui_model.h SHA-256:
 // a07f8449a6cd6801877813d30c0b7a6a3755a659c0f0154e093540fde140e792
 // The public pinned build has COUNT=41. The later SDK adds IMAGE=44
-// without changing the node layout. Keep this opt-in adapter local until
-// the newer SDK becomes the public baseline.
-const preview3_image_type: u32 = 44;
 const preview3_fixture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAASElEQVR42mN88fkPAzUACwMDg37pAfyKrBzX4Fcw3WsKEwOVwKhBowYNKoNYGBgYsh8SyG75T0/hV/B9NLBHDRquBjFSqzoCAFBxDz4y6Mz0AAAAAElFTkSuQmCC";
 
 comptime {
     if (@sizeOf(usize) == 8) {
-        if (@sizeOf(ui.Node) != 1296 or @alignOf(ui.Node) != 8 or
+        if (ui.NodeKind.image != 44 or @sizeOf(ui.Node) != 1296 or @alignOf(ui.Node) != 8 or
             @offsetOf(ui.Node, "type") != 4 or @offsetOf(ui.Node, "text") != 24 or
             @offsetOf(ui.Node, "glyph") != 168 or @offsetOf(ui.Node, "kind") != 768 or
             @offsetOf(ui.Node, "min_height") != 952 or @sizeOf(ui.TableV1) != 72)
-            @compileError("Preview 3 image adapter ABI mismatch");
+            @compileError("Image node ABI mismatch");
     }
 }
 
-// Matches ModelNode::Image in the verified SDK. Source syntax is a host
-// acceptance question, not implied by this field mapping.
 fn preview3Image(id: []const u8, source: []const u8, alt: []const u8) ui.Node {
-    var node = ui.node(preview3_image_type);
+    var node = ui.node(ui.NodeKind.image);
     node.id = abi.view(id);
     node.glyph = .{ .present = 1, .value = abi.view(source) };
     node.kind = .{ .present = 1, .value = abi.view("contain") };
@@ -2939,9 +2934,10 @@ fn importRequestFromStates(states: []const ui.State) !library.ImportRequest {
 fn importClosed(user: ?*anyopaque, dialog: u64, status: abi.Status, button: abi.StringView, states: [*c]const ui.State, count: u32) callconv(.c) void {
     const instance: *Instance = @ptrCast(@alignCast(user orelse return));
     if (dialog == 0 or dialog != instance.import_dialog) return;
-    if (instance.dialog_command_subscription != 0) {
-        const subscription = instance.dialog_command_subscription;
-        instance.dialog_command_subscription = 0;
+    for (&instance.dialog_command_subscriptions) |*slot| {
+        if (slot.* == 0) continue;
+        const subscription = slot.*;
+        slot.* = 0;
         if (instance.dialog_v2_table) |table| {
             if (table.unsubscribe_command) |unsubscribe| {
                 const result = unsubscribe(table.context, subscription);
@@ -3036,25 +3032,48 @@ fn pickerCompleted(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
     showImportWithSelection(instance, &selection);
 }
 
+fn importFileFilters() [2]pickers.Filter {
+    return .{
+        pickers.filter("桌宠压缩包与图像 (*.zip;*.gif;*.png)", "*.zip;*.gif;*.png"),
+        pickers.filter("所有文件 (*.*)", "*.*"),
+    };
+}
+
 fn importDialogCommand(user: ?*anyopaque, dialog: u64, command: abi.StringView) callconv(.c) void {
     const instance: *Instance = @ptrCast(@alignCast(user orelse return));
-    if (!instance.active or dialog == 0 or dialog != instance.import_dialog or instance.picker_request != 0 or !std.mem.eql(u8, abi.slice(command) orelse "", "browse")) return;
+    if (!instance.active or dialog == 0 or dialog != instance.import_dialog or instance.picker_request != 0) return;
+    const cmd = abi.slice(command) orelse return;
+    const want_file = std.mem.eql(u8, cmd, "browse-file");
+    if (!want_file and !std.mem.eql(u8, cmd, "browse")) return;
     const table = instance.picker_api orelse return;
-    const pick = table.pick_folders orelse return;
     var request_id: u64 = 0;
-    const request: pickers.Request = .{ .title = abi.view("选择桌宠素材文件夹"), .ok_label = abi.view("选择") };
     instance.picker_for_dialog = true;
-    const status = pick(table.context, &request, pickerCompleted, instance, &request_id);
+    const status = if (want_file) blk: {
+        const open_files = table.open_files orelse {
+            instance.picker_for_dialog = false;
+            return;
+        };
+        const filters = importFileFilters();
+        const request = pickers.openFileRequest("选择桌宠 ZIP、GIF 或 PNG 文件", "选择", &filters);
+        break :blk open_files(table.context, &request, pickerCompleted, instance, &request_id);
+    } else blk: {
+        const pick = table.pick_folders orelse {
+            instance.picker_for_dialog = false;
+            return;
+        };
+        const request = pickers.folderRequest("选择桌宠素材文件夹", "选择");
+        break :blk pick(table.context, &request, pickerCompleted, instance, &request_id);
+    };
     if (status != abi.ok or request_id == 0) {
         instance.picker_for_dialog = false;
-        diag.status("companion-dialog-folder-picker", status);
-        instance.library_status = "宿主未能打开文件夹选择器；可手动填写路径";
+        diag.status(if (want_file) "companion-dialog-file-picker" else "companion-dialog-folder-picker", status);
+        instance.library_status = if (want_file) "宿主未能打开文件选择器；可手动填写路径" else "宿主未能打开文件夹选择器；可手动填写路径";
         refresh(instance);
         return;
     }
     instance.picker = table;
     instance.picker_request = request_id;
-    instance.library_status = "正在选择素材文件夹";
+    instance.library_status = if (want_file) "正在选择桌宠 ZIP / 动图文件" else "正在选择素材文件夹";
     refresh(instance);
 }
 
@@ -3063,7 +3082,7 @@ fn browseImport(instance: *Instance) void {
     if (instance.picker_api) |picker| {
         if (picker.pick_folders) |pick| {
             if (picker.cancel != null) {
-                const request: pickers.Request = .{ .title = abi.view("选择桌宠素材文件夹"), .ok_label = abi.view("选择") };
+                const request = pickers.folderRequest("选择桌宠素材文件夹", "选择");
                 var id: u64 = 0;
                 const status = pick(picker.context, &request, pickerCompleted, instance, &id);
                 if (status == abi.ok and id != 0) {
@@ -3095,7 +3114,29 @@ fn browseImport(instance: *Instance) void {
 
 fn browseImportFile(instance: *Instance) void {
     if (!instance.active or instance.task_id != 0 or runtimeBusy(instance) or instance.import_dialog != 0 or instance.picker_request != 0 or instance.fallback_pick or instance.dialogs == null or instance.tasks == null or instance.dispatch == null or config.helper_sha256.len != 64 or config.runtime_sha256.len != 64) return;
-    // Direct ZIP / GIF / PNG picker runs inside the approved isolated helper.
+    if (instance.picker_api) |picker| {
+        if (picker.open_files) |open_files| {
+            if (picker.cancel != null) {
+                const filters = importFileFilters();
+                const request = pickers.openFileRequest("选择桌宠 ZIP、GIF 或 PNG 文件", "选择", &filters);
+                var id: u64 = 0;
+                const status = open_files(picker.context, &request, pickerCompleted, instance, &id);
+                if (status == abi.ok and id != 0) {
+                    instance.picker = picker;
+                    instance.picker_for_dialog = false;
+                    instance.picker_request = id;
+                    refresh(instance);
+                    return;
+                }
+                if (status != abi.error_unavailable) {
+                    instance.library_status = "宿主文件选择器未接受请求；请手动填写";
+                    refresh(instance);
+                    return;
+                }
+            }
+        }
+    }
+    // Fallback for hosts without pulse.pickers.open_files: isolated approved helper.
     instance.fallback_pick = true;
     instance.fallback_pick_file = true;
     instance.picked_folder = null;
@@ -3112,11 +3153,22 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     if (!instance.active or instance.section != .library or instance.task_id != 0 or runtimeBusy(instance) or instance.import_dialog != 0 or instance.picker_request != 0) return;
     const dialogs = instance.dialogs orelse return;
     const embedded_picker = instance.dialog_v2_table != null and instance.picker_api != null and !instance.dialog_picker_disabled;
-    var fields = [_]ui.Node{ inputField("import.path", "素材文件夹、ZIP 或图像", "本地绝对路径，如 C:\\Pets\\shimeji.zip 或 .gif / .png"), inputField("import.id", "来源 ID（可选）", "留空自动识别；原生素材使用 pet.json 中的 id"), ui.node(ui.NodeKind.button) };
+    const embedded_file_picker = embedded_picker and instance.picker_api.?.open_files != null;
+    var fields = [_]ui.Node{ inputField("import.path", "素材文件夹、ZIP 或图像", "本地绝对路径，如 C:\\Pets\\shimeji.zip 或 .gif / .png"), inputField("import.id", "来源 ID（可选）", "留空自动识别；原生素材使用 pet.json 中的 id"), ui.node(ui.NodeKind.stack) };
+    var picker_buttons = [_]ui.Node{
+        action("import.browse", "浏览文件夹…", "browse", instance.picker_request == 0),
+        action("import.browse-file", "选择 ZIP/动图…", "browse-file", instance.picker_request == 0),
+    };
     var root = ui.node(ui.NodeKind.stack);
     root.id = abi.view("import.form");
     root.gap = .{ .present = 1, .value = 8 };
-    if (embedded_picker) fields[2] = action("import.browse", "浏览文件夹…", "browse", instance.picker_request == 0);
+    if (embedded_picker) {
+        if (embedded_file_picker) {
+            fields[2] = horizontal("import.picker-bar", &picker_buttons);
+        } else {
+            fields[2] = picker_buttons[0];
+        }
+    }
     ui.withChildren(&root, fields[0..if (embedded_picker) @as(usize, 3) else 2]);
     const states = [_]ui.State{
         .{ .key = abi.view("import.path"), .value = abi.view(selection.path[0..selection.len]) },
@@ -3127,10 +3179,11 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     tree.root = &root;
     tree.states = &states;
     tree.state_count = states.len;
-    const dialog_commands = [_]abi.StringView{abi.view("browse")};
-    if (embedded_picker) {
+    const dialog_commands = [_]abi.StringView{ abi.view("browse"), abi.view("browse-file") };
+    const command_count: usize = if (!embedded_picker) 0 else if (embedded_file_picker) 2 else 1;
+    if (command_count != 0) {
         tree.commands = &dialog_commands;
-        tree.command_count = dialog_commands.len;
+        tree.command_count = @intCast(command_count);
     }
     const buttons = [_]raw.PulseDialogButton{
         .{ .size = @sizeOf(raw.PulseDialogButton), .kind = raw.PULSE_DIALOG_BUTTON_PRIMARY, .id = abi.view("import"), .text = abi.view("导入") },
@@ -3172,13 +3225,28 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
         if (embedded_picker) {
             const table = instance.dialog_v2_table.?;
             const subscribe = table.subscribe_command.?;
-            var subscription: u64 = 0;
-            const status = subscribe(table.context, id, abi.view("browse"), importDialogCommand, instance, &subscription);
-            if (status == abi.ok and subscription != 0) {
-                instance.dialog_command_subscription = subscription;
-            } else {
+            var subscribed_ok = true;
+            for (dialog_commands[0..command_count], 0..) |cmd, idx| {
+                var subscription: u64 = 0;
+                const status = subscribe(table.context, id, cmd, importDialogCommand, instance, &subscription);
+                if (status == abi.ok and subscription != 0) {
+                    instance.dialog_command_subscriptions[idx] = subscription;
+                } else {
+                    subscribed_ok = false;
+                    break;
+                }
+            }
+            if (!subscribed_ok) {
                 // Never leave a visible command without a live callback.
                 instance.dialog_picker_disabled = true;
+                for (&instance.dialog_command_subscriptions) |*slot| {
+                    if (slot.* == 0) continue;
+                    const sub = slot.*;
+                    slot.* = 0;
+                    if (table.unsubscribe_command) |unsubscribe| {
+                        _ = unsubscribe(table.context, sub);
+                    }
+                }
                 if (table.close) |close_dialog| {
                     if (close_dialog(table.context, id) == abi.ok) {
                         instance.import_dialog = 0;
@@ -3916,14 +3984,15 @@ fn close(instance: *Instance) host_mod.Error!void {
         instance.picker = null;
     }
     if (instance.import_dialog != 0) {
-        if (instance.dialog_command_subscription != 0) {
+        for (&instance.dialog_command_subscriptions) |*slot| {
+            if (slot.* == 0) continue;
             const table = instance.dialog_v2_table orelse return error.State;
             const unsubscribe = table.unsubscribe_command orelse return error.Unavailable;
-            host_mod.mapStatus(unsubscribe(table.context, instance.dialog_command_subscription)) catch |err| switch (err) {
+            host_mod.mapStatus(unsubscribe(table.context, slot.*)) catch |err| switch (err) {
                 error.State => {},
                 else => return err,
             };
-            instance.dialog_command_subscription = 0;
+            slot.* = 0;
         }
         const close_status = if (instance.import_dialog_v2) blk: {
             const table = instance.dialog_v2_table orelse return error.State;

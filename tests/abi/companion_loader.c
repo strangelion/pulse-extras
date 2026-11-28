@@ -34,9 +34,16 @@ static const char *commands[] = {
     "companion.library.select", "companion.library.advanced", "companion.library.load-alternate", "companion.library.pick-1", "companion.library.pick-2", "companion.library.pick-3", "companion.library.pick-4", "companion.library.pick-5", "companion.library.pick-6", "companion.library.pick-7", "companion.library.pick-8", "companion.library.pick-9", "companion.library.pick-10", "companion.library.pick-11", "companion.library.pick-12", "companion.library.pick-13", "companion.library.pick-14", "companion.library.pick-15", "companion.library.pick-16", "companion.library.import-file"
 };
 #define COMMAND_COUNT (sizeof(commands) / sizeof(commands[0]))
-/* Optional 1.0.61 picker ABI: independent C layout matching the supplied
- * SDK pickers.h (SHA-256 103b59a0289caf0096f00e35dc53b6ff6e8759e3c83438b2a463ca855a5fbf46).
- * The old public header baseline has no picker declarations. */
+/* Independent C layout assertions matching Pulse v1.0.62 pickers.h & dialogs.h. */
+typedef struct {
+    uint32_t size, reserved;
+    PulseStringView label, pattern;
+} PickerFilter;
+typedef struct {
+    uint32_t size, flags, default_filter_index, filter_count;
+    PulseStringView title, ok_label, initial_path;
+    const PickerFilter *filters;
+} OpenFilesRequest;
 typedef struct {
     uint32_t size, flags;
     PulseStringView title, ok_label, initial_path;
@@ -52,12 +59,14 @@ typedef void (PULSE_CALL *FolderCallback)(void *, const FolderResult *);
 typedef struct {
     uint32_t size, version;
     void *context;
-    void *open_files, *save_file;
+    PulseStatus (PULSE_CALL *open_files)(void *, const OpenFilesRequest *, FolderCallback, void *, uint64_t *);
+    void *save_file;
     PulseStatus (PULSE_CALL *pick_folders)(void *, const FolderRequest *, FolderCallback, void *, uint64_t *);
     void *quick_pick;
     PulseStatus (PULSE_CALL *cancel)(void *, uint64_t);
 } FolderTable;
-_Static_assert(sizeof(FolderTable) == 56 && sizeof(FolderRequest) == 56 && sizeof(FolderResult) == 64, "picker ABI");
+_Static_assert(sizeof(PickerFilter) == 40 && sizeof(OpenFilesRequest) == 72 &&
+    sizeof(FolderTable) == 56 && sizeof(FolderRequest) == 56 && sizeof(FolderResult) == 64, "picker ABI");
 typedef void (PULSE_CALL *DialogCommandFn)(void *, uint64_t, PulseStringView);
 typedef struct {
     uint32_t size, version;
@@ -100,11 +109,12 @@ typedef struct {
     PulseTaskWorkFn task_work;
     void *task_user;
     uint64_t dialog, picker;
+    int picker_is_file;
     FolderCallback picker_callback;
     void *picker_user;
     DialogCommandFn dialog_command;
     void *dialog_command_user;
-    uint64_t dialog_command_subscription;
+    uint64_t dialog_command_subscription, dialog_file_subscription;
     unsigned dialog_states_updated;
     uint64_t search_token, running_search_token, library_selection_token;
     PulseUiStateChangedFn library_selection_changed;
@@ -701,13 +711,13 @@ static PulseStatus PULSE_CALL show_dialog(void *ctx, const PulseDialogRequest *r
     REQUIRE(request->button_count == 2 && request->cancel_button == 1 && request->model);
     REQUIRE(request->model->state_count == 2 && request->model->states);
     if (f->dialogs_v2) {
-        REQUIRE(request->model->command_count == 1 && request->model->commands);
-        REQUIRE(same(request->model->commands[0], "browse"));
+        REQUIRE(request->model->command_count == 2 && request->model->commands);
+        REQUIRE(same(request->model->commands[0], "browse") && same(request->model->commands[1], "browse-file"));
     } else {
         REQUIRE(request->model->command_count == 0);
     }
     REQUIRE(same(request->model->states[0].key, "import.path"));
-    REQUIRE(same(request->model->states[0].value, "C:\\fixture\\cat"));
+    REQUIRE(same(request->model->states[0].value, "C:\\fixture\\cat") || same(request->model->states[0].value, "C:\\fixture\\shimeji.zip"));
     REQUIRE(same(request->model->states[1].key, "import.id") && request->model->states[1].value.length == 0);
     f->dialog = ++f->next; *id = f->dialog;
     f->dialog_closed = closed; f->dialog_user = user;
@@ -716,26 +726,44 @@ static PulseStatus PULSE_CALL show_dialog(void *ctx, const PulseDialogRequest *r
 static PulseStatus PULSE_CALL set_dialog_states(void *ctx, uint64_t dialog, const PulseUiState *states, uint32_t count) {
     Fixture *f = ctx;
     REQUIRE(dialog && dialog == f->dialog && states && count == 2);
-    REQUIRE(same(states[0].key, "import.path") && same(states[0].value, "C:\\fixture\\cat"));
+    REQUIRE(same(states[0].key, "import.path") &&
+        (same(states[0].value, "C:\\fixture\\cat") || same(states[0].value, "C:\\fixture\\shimeji.zip")));
     REQUIRE(same(states[1].key, "import.id") && states[1].value.length == 0);
     ++f->dialog_states_updated;
     return PULSE_OK;
 }
 static PulseStatus PULSE_CALL subscribe_dialog_command(void *ctx, uint64_t dialog, PulseStringView command, DialogCommandFn callback, void *user, uint64_t *id) {
     Fixture *f = ctx;
-    REQUIRE(f->dialogs_v2 && dialog == f->dialog && same(command, "browse") && callback && user && id && !f->dialog_command);
+    REQUIRE(f->dialogs_v2 && dialog == f->dialog && callback && user && id);
+    if (same(command, "browse")) {
+        REQUIRE(!f->dialog_command_subscription);
+        f->dialog_command = callback;
+        f->dialog_command_user = user;
+        f->dialog_command_subscription = ++f->next;
+        *id = f->dialog_command_subscription;
+        return PULSE_OK;
+    }
+    REQUIRE(same(command, "browse-file") && !f->dialog_file_subscription);
     f->dialog_command = callback;
     f->dialog_command_user = user;
-    f->dialog_command_subscription = ++f->next;
-    *id = f->dialog_command_subscription;
+    f->dialog_file_subscription = ++f->next;
+    *id = f->dialog_file_subscription;
     return PULSE_OK;
 }
 static PulseStatus PULSE_CALL unsubscribe_dialog_command(void *ctx, uint64_t id) {
     Fixture *f = ctx;
-    REQUIRE(id && id == f->dialog_command_subscription);
-    f->dialog_command = NULL;
-    f->dialog_command_user = NULL;
-    f->dialog_command_subscription = 0;
+    REQUIRE(id != 0);
+    if (id == f->dialog_command_subscription) {
+        f->dialog_command_subscription = 0;
+    } else if (id == f->dialog_file_subscription) {
+        f->dialog_file_subscription = 0;
+    } else {
+        REQUIRE(0);
+    }
+    if (!f->dialog_command_subscription && !f->dialog_file_subscription) {
+        f->dialog_command = NULL;
+        f->dialog_command_user = NULL;
+    }
     return PULSE_OK;
 }
 static PulseStatus PULSE_CALL update_dialog_model(void *ctx, uint64_t dialog, const PulseUiModelTree *model) {
@@ -758,21 +786,32 @@ static PulseStatus PULSE_CALL close_dialog(void *ctx, uint64_t dialog) {
     callback(user, dialog, PULSE_OK, view("cancel"), NULL, 0);
     return PULSE_OK;
 }
+static PulseStatus PULSE_CALL open_files(void *ctx, const OpenFilesRequest *request, FolderCallback callback, void *user, uint64_t *id) {
+    Fixture *f = ctx;
+    REQUIRE(!f->picker && request && request->size == sizeof(*request) && !request->flags &&
+        request->filter_count == 2 && request->filters && request->filters[0].size == sizeof(PickerFilter) &&
+        callback && user && id);
+    f->picker = ++f->next; *id = f->picker;
+    f->picker_is_file = 1;
+    f->picker_callback = callback; f->picker_user = user;
+    return PULSE_OK;
+}
 static PulseStatus PULSE_CALL pick_folders(void *ctx, const FolderRequest *request, FolderCallback callback, void *user, uint64_t *id) {
     Fixture *f = ctx;
     REQUIRE(!f->picker && request && request->size == sizeof(*request) && !request->flags && callback && user && id);
     f->picker = ++f->next; *id = f->picker;
+    f->picker_is_file = 0;
     f->picker_callback = callback; f->picker_user = user;
     return PULSE_OK;
 }
 static PulseStatus picker_reply(Fixture *f, uint32_t outcome) {
     REQUIRE(f->picker && f->picker_callback);
-    PulseStringView path = view("C:\\fixture\\cat");
+    PulseStringView path = view(f->picker_is_file ? "C:\\fixture\\shimeji.zip" : "C:\\fixture\\cat");
     FolderResult reply = {.size=sizeof(reply), .outcome=outcome, .request_id=f->picker,
         .path_count=outcome == 0 ? 1u : 0u, .paths=outcome == 0 ? &path : NULL};
     FolderCallback callback = f->picker_callback;
     void *user = f->picker_user;
-    f->picker = 0; f->picker_callback = NULL; f->picker_user = NULL;
+    f->picker = 0; f->picker_is_file = 0; f->picker_callback = NULL; f->picker_user = NULL;
     callback(user, &reply);
     return PULSE_OK;
 }
@@ -800,7 +839,7 @@ static PulseStatus PULSE_CALL query(void *ctx, PulseStringView name, uint32_t ve
     }
     if (f->bundled && same(name, "pulse.pickers")) {
         REQUIRE(size >= sizeof(FolderTable));
-        FolderTable t = {.size=sizeof(t), .version=1, .context=f, .pick_folders=pick_folders, .cancel=cancel_picker};
+        FolderTable t = {.size=sizeof(t), .version=1, .context=f, .open_files=open_files, .pick_folders=pick_folders, .cancel=cancel_picker};
         memcpy(out, &t, sizeof(t)); return PULSE_OK;
     }
     if (same(name, PULSE_DIALOGS_INTERFACE_NAME)) {
@@ -968,20 +1007,28 @@ static int picker_compat_session(PulsePluginEntryV1Fn entry, int use_v2) {
     for (unsigned i = 0; i < 100 && f.task; ++i) { Sleep(20); pump(&f); }
     CHECK(!f.task);
     if (use_v2) {
-        CHECK(click(&f, 19) == 0 && f.dialog && f.dialog_command && f.dialog_command_subscription);
+        CHECK(click(&f, 19) == 0 && f.dialog && f.dialog_command && f.dialog_command_subscription && f.dialog_file_subscription);
         f.dialog_command(f.dialog_command_user, f.dialog, view("browse"));
-        CHECK(f.picker && f.dialog);
+        CHECK(f.picker && !f.picker_is_file && f.dialog);
         CHECK(picker_reply(&f, 1) == PULSE_OK && !f.picker && f.dialog && f.dialog_states_updated == 0);
         f.dialog_command(f.dialog_command_user, f.dialog, view("browse"));
-        CHECK(f.picker && f.dialog);
+        CHECK(f.picker && !f.picker_is_file && f.dialog);
         CHECK(picker_reply(&f, 0) == PULSE_OK && !f.picker && f.dialog && f.dialog_states_updated == 1);
+        f.dialog_command(f.dialog_command_user, f.dialog, view("browse-file"));
+        CHECK(f.picker && f.picker_is_file && f.dialog);
+        CHECK(picker_reply(&f, 0) == PULSE_OK && !f.picker && f.dialog && f.dialog_states_updated == 2);
     } else {
-        CHECK(click(&f, 21) == 0 && f.picker && !f.dialog);
+        CHECK(click(&f, 21) == 0 && f.picker && !f.picker_is_file && !f.dialog);
         CHECK(picker_reply(&f, 1) == PULSE_OK && !f.picker && !f.dialog);
-        CHECK(click(&f, 21) == 0 && f.picker);
+        CHECK(click(&f, 21) == 0 && f.picker && !f.picker_is_file);
+        CHECK(picker_reply(&f, 0) == PULSE_OK && !f.picker && f.dialog);
+        CHECK(close_dialog(&f, f.dialog) == PULSE_OK && !f.dialog);
+        CHECK(click(&f, 107) == 0 && f.picker && f.picker_is_file && !f.dialog);
+        CHECK(picker_reply(&f, 1) == PULSE_OK && !f.picker && !f.dialog);
+        CHECK(click(&f, 107) == 0 && f.picker && f.picker_is_file);
         CHECK(picker_reply(&f, 0) == PULSE_OK && !f.picker && f.dialog);
     }
-    CHECK(close_dialog(&f, f.dialog) == PULSE_OK && !f.dialog && !f.dialog_command_subscription);
+    CHECK(close_dialog(&f, f.dialog) == PULSE_OK && !f.dialog && !f.dialog_command_subscription && !f.dialog_file_subscription);
     out.deactivate(out.instance);
     out.destroy(out.instance);
     CHECK(!f.page && !f.pending && !f.worker && !f.queued && !f.picker);

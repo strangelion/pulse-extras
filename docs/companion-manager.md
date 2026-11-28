@@ -583,6 +583,19 @@ A failed partially extracted native ZIP is not reinterpreted as a converted
 format. Verify renamed ZIP/folder, ID left blank, explicit match/mismatch,
 Unicode paths and cleanup after failed decode on the installed host.
 
+### Native v1.0.62 picker adoption and format decoder hardening
+
+Companion now uses the pinned `v1.0.62` `PulsePickersV1.open_files` (with
+`*.zip;*.gif;*.png` filter), `PulseDialogsV2`, and `PULSE_UI_MODEL_IMAGE`
+directly via `pulse_raw` wrappers, keeping the isolated helper picker as the
+graceful fallback when an older host omits `open_files`. V2 import dialogs
+expose both folder (`browse`) and file (`browse-file`) commands. Format
+conversion fixes standard Shimeji-ee `shime1.png`–`shime46.png` matching,
+single-file/large-entry ZIP conversion fallback within `max_source_bytes`,
+AppleDouble/`__MACOSX` filtering, deterministic zero-initialized GIF LZW
+output with heap-allocated tables, and 16-bit / Adam7 interlaced PNG decoding.
+Real-host UI acceptance on Pulse 1.0.62 remains pending.
+
 ### Built-in daily-use artwork — Dango Cat / 团子猫
 
 The default builtin runtime (including the existing builtin startup plan ID)

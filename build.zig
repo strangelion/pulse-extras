@@ -104,7 +104,10 @@ const Modules = struct {
             .root_source_file = b.path("shared/pulse/pickers_compat.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "pulse_abi", .module = abi }},
+            .imports = &.{
+                .{ .name = "pulse_raw", .module = raw },
+                .{ .name = "pulse_abi", .module = abi },
+            },
         });
         const dialogs_v2 = b.createModule(.{
             .root_source_file = b.path("shared/pulse/dialogs_v2_compat.zig"),

@@ -34,6 +34,7 @@ pub const NodeKind = struct {
     pub const tree: u32 = raw.PULSE_UI_MODEL_TREE;
     pub const data_table: u32 = raw.PULSE_UI_MODEL_DATA_TABLE;
     pub const split_pane: u32 = raw.PULSE_UI_MODEL_SPLIT_PANE;
+    pub const image: u32 = raw.PULSE_UI_MODEL_IMAGE;
 };
 
 pub const Node = raw.PulseUiModelNode;
