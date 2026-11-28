@@ -16,9 +16,9 @@ From the repository root:
 
 ```powershell
 python scripts/fetch_pet_test_asset.py --pet hoodie-cat
-zig build pet-demo -Doptimize=ReleaseSafe -Dpet-libwebp=true
-.\zig-out\bin\pulse-pet-demo.exe --check-package "$PWD\zig-out\test-assets\hoodie-cat" hoodie-cat
-.\zig-out\bin\pulse-pet-demo.exe --package "$PWD\zig-out\test-assets\hoodie-cat" hoodie-cat
+zig build pet -Doptimize=ReleaseSafe -Dpet-libwebp=true
+.\zig-out\bin\pulse-pet.exe --check-package "$PWD\zig-out\test-assets\hoodie-cat" hoodie-cat
+.\zig-out\bin\pulse-pet.exe --package "$PWD\zig-out\test-assets\hoodie-cat" hoodie-cat
 ```
 
 Right-click the pet, select a fixed outfit, then select Automatic (schedule).

@@ -448,3 +448,24 @@ ordinary standalone checkout with the restricted core config and a complete
 index. It refuses conflicts, worktrees, nested checkouts, attributes and
 unsupported layouts. Actual Pulse acceptance remains deferred. An abandoned
 lock requires separate recovery and is retained by subsequent operations.
+
+### Native UI and owner-thread correctness (2026-11-28)
+
+The settings page groups Projects, Tools & Clients and General, with an
+always-visible status/task bar, searchable paginated bookmarks and explicit
+review cards. The panel groups workspace/trust, count summary, changed
+files and detail/history operations with localized labels. Existing native
+commands and review gates remain authoritative; settings paths are not
+automatic execution grants. Repository-boundary checks return to metadata
+preview on a change of scope. The Git index-specific config validator
+admits bounded inert clone metadata while rejecting executable/config
+indirection and unsupported semantics; the strict read-only profile remains
+separate (e29ba65). The SDK upgrade accepts original 96-byte task snapshot
+prefixes as well as the 216-byte current layout; task release still requires
+terminal evidence and successful host release.
+
+Owner-thread frame work uses heap-owned rendering, snapshot pointer access,
+non-inlined rendering sections and in-place authorization manifest setup.
+See [measured fixed frames](performance.md#measured-native-fixed-stack-reductions-2026-11-28)
+and [shared runtime](shared-runtime.md). The last settings/session refactor
+(15da437) requires its own CI result; installed host acceptance is still pending.

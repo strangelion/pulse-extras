@@ -31,11 +31,11 @@ be compiled against their exact digests; otherwise the panel reports
 `未打包运行时；无法启动桌宠` and start stays disabled. Build the bundled
 files first, then rebuild the entry with both pins:
 
-    zig build pet-demo -Doptimize=ReleaseSafe
+    zig build pet -Doptimize=ReleaseSafe
     zig build companion-runtime-bridge -Doptimize=ReleaseSafe
     zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe `
         -Dcompanion-runtime-sha256=<sha256 of pulse_companion_runtime.dll> `
-        -Dcompanion-helper-sha256=<sha256 of pulse-pet-demo.exe>
+        -Dcompanion-helper-sha256=<sha256 of pulse-pet.exe>
 
 `build.zig` rejects any non-empty digest that is not exactly 64 hex characters,
 so a CRLF-contaminated value fails at configure time instead of silently
@@ -200,14 +200,18 @@ or auto-merge before these controls are implemented and reviewed.
 
 ### Public-host manifest compatibility
 
-The pinned public Pulse 1.0.60 manifest parser at SDK revision
+Current pin: public v1.0.62 (see sdk/upstream.toml), with the Companion
+release manifest declaring startup activation. The official candidate
+packaging gate passed on 46147067051. Use the exact current pin and
+pulse-pet.exe digest; do not manually strip manifest fields. Old-host
+installation acceptance is separate from prefix ABI compatibility.
+
+Historical constraint before the SDK upgrade: the public Pulse 1.0.60 manifest parser at SDK revision
 `b32436831a066e18448b2810bef4bf989024fc68` accepts only
 `apiVersion`, `id`, `name`, `resources` and `native`.
-The later locally captured 1.0.61 SDK supports the `activation` field;
-do not include it in formal release templates until a compatible public
-host and schema are reviewed and pinned. Development/test templates retain
-their explicit startup activation for newer-host acceptance; they are not
-the public release templates. No automatic field stripping or validation
+The later locally captured 1.0.61 SDK supported the `activation` field;
+formal templates then omitted it pending a compatible public pin.
+That historical restriction is superseded for the current v1.0.62 candidate. No automatic field stripping or validation
 bypass is used. Confirm actual settings-page startup behavior on the
 target host before stable promotion. Release CI retains official author
 tool logs and isolated installer logs as a seven-day diagnostic artifact,

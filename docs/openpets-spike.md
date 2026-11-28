@@ -37,12 +37,27 @@ limit and 48 MiB tracked quota are distinct. Crash opt-in is a separately
 bounded watcher candidate; see manager for failure status and limits.
 Independent stress children are not supervised by Pulse.
 
+## Local format conversion
+
+Native Classic V1/V2 packages keep their normal validation path. The
+multi-format importer in shared/companion/pet_formats.zig recognizes
+Shimeji numbered PNGs, GIF, static/sequence PNG and Classic V1 PNG atlas
+inputs in bounded local folders/ZIPs and direct GIF/PNG files. It maps
+them into a data-only Classic V1 atlas (1536×1872, 192×208 cells, lossless
+VP8L) and generated metadata before normal admission. It does not execute
+source animation scripts or emulate a full third-party runtime; V2
+wardrobe/activities remain a native Classic feature, not a conversion promise.
+See [format matrix, limits and installed acceptance](companion-manager.md#local-formats-and-import-2026-11-28).
+
 ## Build and test
 
+The installed helper is zig-out/bin/pulse-pet.exe. The legacy pet-demo
+build target is an alias for pet, not a second executable.
+
 ```powershell
-zig build pet-demo -Doptimize=ReleaseSafe --summary all
+zig build pet -Doptimize=ReleaseSafe --summary all
 python scripts/install_pet_webp.py
-zig build pet-demo -Doptimize=ReleaseSafe -Dpet-libwebp=true --summary all
+zig build pet -Doptimize=ReleaseSafe -Dpet-libwebp=true --summary all
 ```
 
 See [performance.md](performance.md) for measured independent hidden

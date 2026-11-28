@@ -133,7 +133,7 @@ permitted test assets, small mixed sessions and only then bounded stress.
 | --- | --- |
 | Install/enable/open | Correct dev ID, settings entry and four sections; missing/unapproved runtime rejected. |
 | Native UI | Light/dark, narrow/scroll, high DPI, keyboard navigation, popup and menu cancellation. |
-| Library | Verified import, duplicate/cancel, profiles, search, quarantine/restore and explicit cleanup only of owned test assets. |
+| Library | Native Classic V1/V2 folder/ZIP, Shimeji image ZIP/folder, direct GIF, static PNG, PNG atlas/frame sequence; verify source remains untouched, playback, V2 wardrobe preservation, duplicate/cancel, malformed/oversized rejection or documented skip, profiles, search, quarantine/restore and explicit cleanup only of owned test assets. |
 | Market | User-triggered search/filter/detail and parallel queue; cancel/failure/offline; no install without consent. |
 | IMAGE diagnostic | Four colored squares (blue/green, purple/orange) render; acceptance without pixels is NOT a pass. Reject/blank fallback restores text; browser handoff only on explicit click. |
 | Runtime | First-frame ACK, batched plan and cancellation, targeted/all stop, actual hide/show; compare manual overrides with minimize/restore. |

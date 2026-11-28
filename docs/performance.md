@@ -135,11 +135,11 @@ No 1024-real-process or INT_MAX capacity claim.
 On Windows with the pinned Zig and Python versions:
 
 ```powershell
-zig build pet-demo -Doptimize=ReleaseSafe --summary all
+zig build pet -Doptimize=ReleaseSafe --summary all
 python tests/companion/pet_stress.py --count 100 --seconds 30 --output zig-out/stress-synthetic
 python scripts/install_pet_webp.py
 python scripts/install_pet_webp.py --check
-zig build pet-demo -Doptimize=ReleaseSafe -Dpet-libwebp=true --summary all
+zig build pet -Doptimize=ReleaseSafe -Dpet-libwebp=true --summary all
 python tests/companion/pet_stress_fixtures.py zig-out/bench-fixtures
 python tests/companion/pet_stress.py --count 100 --seconds 30 --package zig-out/bench-fixtures/fixture-v1 fixture-v1 --webp 2 zig-out/bench-fixtures/fixture-v2.webp --output zig-out/stress-mixed
 ```
@@ -184,3 +184,31 @@ both the archive and source tree before compilation and never download. If a
 staged source differs, move it aside and rerun the installer; a corrupt archive
 must likewise be moved aside before downloading again. The default WIC build
 requires neither Python for this check nor libwebp.
+
+## Measured native fixed-stack reductions (2026-11-28)
+
+These are PE x64 unwind fixed-frame measurements in ReleaseSafe Windows CI,
+not process working set or maximum nested call-chain use. Compare the
+[v1.0.62 candidate](https://github.com/strangelion/pulse-extras/actions/runs/46147067057),
+[full optimization regression](https://github.com/strangelion/pulse-extras/actions/runs/46149190634)
+and [VCS follow-up](https://github.com/strangelion/pulse-extras/actions/runs/46149556838).
+
+| Function / profile | Before (bytes) | After (bytes) |
+| --- | ---: | ---: |
+| Share desktop render | 400184 | 21144 |
+| Companion readPinned, normal | 336696 | Not listed above 16 KiB |
+| Companion readPinned, bundled | 337832 | Not listed above 16 KiB |
+| VCS localCommand | 54664 | 24792 |
+| VCS buildInteractive | 180696 | No independent large-frame record |
+
+Frames above 128 KiB (including Zig standard library): Share desktop 18→17,
+Companion normal 20→18, bundled 23→20, VCS 20→19. The remaining measured
+project targets included VCS settings build (254408), authorization session
+create (136056), Companion importPackageControlled (181080), loadInventory
+(177288) and saveInventory (87304). Commit 15da437 changes these paths;
+its new measured results are not yet recorded. Symbolization of pulse-pet.exe
+remains unresolved in the cited bundled run. Repeated ~512/464 KiB frames
+were attributed to std/Io/Threaded.zig, not removed project functions.
+These figures cannot certify installed Pulse callback safety or the 1024
+pet capacity. Measure converted imports' decoded peak, throughput and
+resource release separately. See [stack audit](testing.md#native-fixed-stack-inventory).

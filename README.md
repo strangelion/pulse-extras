@@ -8,8 +8,10 @@ Independent modular native extensions for [Pulse File Manager](https://github.co
 
 Unsigned previews of [Companion 1.0.0](https://github.com/strangelion/pulse-extras/releases/tag/companion/v1.0.0)
 and [VCS 1.0.0](https://github.com/strangelion/pulse-extras/releases/tag/vcs/v1.0.0)
-are available. The current main includes newer VCS candidates that are not in
-those packages. Neither stable signing nor official registry acceptance is
+are available. Current main includes newer VCS, Companion and Share candidates that are not in
+those published packages. The build SDK is pinned to Pulse v1.0.62; the
+candidate regression and packaging passed, while installed-host acceptance
+is separate. Neither stable signing nor official registry acceptance is
 claimed. The ABI Probe and Hello Panel have separate recorded real-host
 evidence; see [host compatibility](docs/host-compatibility.md).
 Current stage order, actual blockers and exit criteria are in the
@@ -24,7 +26,8 @@ Current stage order, actual blockers and exit criteria are in the
 | Data | Database and scientific data preview | Planned |
 | DevKit | Project and toolchain management | Planned |
 | Compare | Recursive directory comparison | Planned |
-| Companion | Optional lightweight desktop pets / OpenPets compatibility | 1.0.0 unsigned preview; basic import/download reported working after local packaged install; full host lifecycle, stress and resource acceptance pending ([manager](docs/companion-manager.md), [measurements](docs/performance.md)) |
+| Companion | Lightweight native desktop pets; OpenPets Classic V1/V2, Shimeji image sets, GIF and PNG imports | 1.0.0 unsigned preview; basic import/download reported working after local packaged install; new format conversion and lifecycle fixes are source candidates; full host lifecycle, stress and resource acceptance pending ([manager](docs/companion-manager.md), [measurements](docs/performance.md)) |
+| Share | Standalone native Windows sharing application and Pulse adapter; paired TCP/QUIC, batch transfer and opt-in content services | Source candidate; [scope and acceptance](docs/share/README.md) |
 | Forge | Reusable authoring components, bounded recipes and maintenance tooling | Design only; external Agents first, independent product conditional ([design](docs/forge-architecture.md)) |
 
 ## Build and test

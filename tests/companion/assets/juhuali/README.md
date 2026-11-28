@@ -16,9 +16,10 @@ The full upstream license is retained in LICENSE. Default CI and demo remain
 self-contained using original geometric pixels. Actual rendering depends on
 the local WIC codec and the strict atlas subset; verify on Windows.
 
-From the repository root after building pulse-pet-demo.exe:
+From the repository root (build the standalone helper first):
 
 ```powershell
+zig build pet -Doptimize=ReleaseSafe
 python scripts/fetch_pet_test_asset.py
-.\pulse-pet-demo.exe --webp-v2 "$PWD\zig-out\test-assets\juhuali\spritesheet.webp"
+.\zig-out\bin\pulse-pet.exe --webp-v2 "$PWD\zig-out\test-assets\juhuali\spritesheet.webp"
 ```

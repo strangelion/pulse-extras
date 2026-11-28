@@ -55,7 +55,18 @@ No published branch matches the host: `main` has 16 interfaces and
 `sdk/preview3-dialogs` has 20. The 1.0.61 SDK is therefore newer than any
 public revision; the host binary is the only authoritative source.
 
-## Decision
+## Current published SDK (2026-11-28)
+
+PR #3 moved main to v1.0.62 (revision edaa34117f76188801e9a90c741924fea31804e3),
+SDK Preview 3 / ABI 1, x64 Windows MSVC, with 30 pinned headers.
+Full regression and official unsigned candidate packaging passed
+[46147067051](https://github.com/strangelion/pulse-extras/actions/runs/46147067051).
+The older snapshot-prefix fix passed full regression
+[46149347014](https://github.com/strangelion/pulse-extras/actions/runs/46149347014).
+The current pin retains host_verified=false: no fresh real-host lifecycle
+claim, and no change to the historical 2026-11-24 evidence below.
+
+## Decision (historical 2026-11-24)
 
 - **Build baseline stays on the published v1.0.60 SDK.** It is fetchable,
   hash-pinned, CI-reproducible and licensed for redistribution. No unpublished

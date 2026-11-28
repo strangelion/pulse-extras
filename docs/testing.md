@@ -293,3 +293,19 @@ information (PDB/DWARF). It reports symbolizer availability and unresolved frame
 explicitly; these never waive the unwind gate. Reports use the exact compiled
 image and record its SHA-256 rather than using a rebuilt approximation. A resolved symbol is not proof of
 reachability from a host callback. No debug server or download is configured.
+
+### Current Companion format and optimization coverage (2026-11-28)
+
+The multi-format importer (4564d23) is included in the existing Zig test target.
+Its dedicated unit tests cover lossless VP8L preflight, animated GIF frame extraction
+and safe source-ID derivation; picker output and supported suffix tests cover the
+file-selection boundary. Native package, worker ownership, and staged import
+fixtures remain separate. This is not a claim of installed-host testing of every
+Shimeji/PNG/GIF asset. Follow the [format acceptance matrix](companion-manager.md#local-formats-and-import-2026-11-28).
+The helper binary is pulse-pet.exe (zig build pet; pet-demo is a build alias).
+The current SDK pin is v1.0.62. The candidate package/full regression passed
+[46147067051](https://github.com/strangelion/pulse-extras/actions/runs/46147067051);
+legacy 96-byte task-snapshot callbacks are exercised by the Zig and C fixtures
+in the subsequent green [46149347014](https://github.com/strangelion/pulse-extras/actions/runs/46149347014).
+Measured reductions and remaining targets are in [performance](performance.md#measured-native-fixed-stack-reductions-2026-11-28).
+No new workflow or redundant full build is required by these documentation updates.

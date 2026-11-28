@@ -581,7 +581,7 @@ the official verified, unsigned Share package, manifest, release evidence
 and SHA256SUMS. The version is a candidate label, not a published release.
 No signing secrets or local compilers are required. Install only into a
 test profile with explicit native consent. The public SDK and installer
-remain pinned to Pulse 1.0.60; separately record actual host 1.0.62
+are now pinned to Pulse 1.0.62; separately record actual installed-host
 compatibility. Do not enable the development and formal packages together.
 
 The existing Extension release workflow supports the share product after
@@ -596,3 +596,16 @@ full regression, and SDK pull requests always run full regression. A failed requ
 regression blocks packaging. All packages still undergo official format verification
 and digest checks; skipping regression is not proof of passing regression.
 The existing upstream-candidate-packages artifact name is retained for compatibility.
+
+### Desktop correctness and native stack follow-up (2026-11-28)
+
+The standalone desktop now includes in-window task/diagnostic feedback,
+more legible progress and byte counts, selection/field isolation and
+Win32 interaction corrections (896da1b, 401b52c). Native pairing and
+transport choices remain explicit; no automatic fallback to a different
+peer/protocol. The 2c87a18 render refactor splits the tree into arena-owned
+sections and writes nodes directly into bounded allocations; the synchronous
+native copy completes before arena release. The measured render frame fell
+from 400184 to 21144 bytes; see [performance](../performance.md#measured-native-fixed-stack-reductions-2026-11-28).
+Actual desktop layout, clipboard consent and physical transfer acceptance
+remain separate from the green regression. No extra CI workflow was added.

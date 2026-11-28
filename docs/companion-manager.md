@@ -26,7 +26,7 @@ exact-artifact measurement or a claim that every host case was run. See [roadmap
 | Area | Candidate implementation / remaining boundary |
 | --- | --- |
 | Native settings | Library, Running, Market, Global; public UI model, bounded native controls and async collection. Preview 3 IMAGE probe/fallback; actual rendering NOT VERIFIED. |
-| Asset library | Classic V1/V2 data-only import, bounded validation, fingerprints, managed catalog, search/tags/favorites, profiles, quarantine/restore and explicit verified cleanup. External sources untouched; no arbitrary execution. |
+| Asset library | Classic V1/V2 data-only import and bounded Shimeji/GIF/PNG-to-Classic V1 conversion, folder/file selection, validation, fingerprints, managed catalog, search/tags/favorites, profiles, quarantine/restore and explicit verified cleanup. External sources untouched; no arbitrary execution. |
 | Market | Explicit official HTTPS search/filter/detail, base/full install, eight-item queue, bounded concurrency and verified staging; serialized catalog publication. Real network and cancellation/cleanup behavior need acceptance. |
 | Runtime | Digest-pinned helper/runtime, independent Job Object per renderer, 1024 storage slots, configured count/commit budget, readiness ACK, bounded polling, stable session IDs, hide/show, per-instance/all stop. No arbitrary PID attach/kill or automatic restart. |
 | Policy | Saved bounded startup plans, activation opt-in, host-owned login startup, minimize compatibility probe, manual visibility override, configurable batch/grace/deadline. Default off for automatic/minimize/history/dumps. |
@@ -38,6 +38,54 @@ No new speculative product features in D. Close blocking safety/correctness
 defects, verify existing features, document unsupported SDK capabilities
 instead of adding private hooks. The cross-add-on binary runtime remains
 [deferred RT2+](shared-runtime.md#deferred-shared-binary-dependency-multi-add-on-coexistence).
+
+## Local formats and import (2026-11-28)
+
+From Library → Import, choose an existing folder or select a ZIP, GIF or PNG
+file; an absolute path is also supported. The file selector is an approved
+separate helper (60-second limit), not COM inside the Pulse DLL. Select or
+review the source ID before importing; a safe slug may be derived from the
+filename/folder. Non-ASCII-only names and reserved builtin fall back to
+pet-import. Stable numeric inventory IDs and content fingerprints remain
+separate from the slug.
+
+| Source | Current implementation boundary |
+| --- | --- |
+| OpenPets Classic V1/V2 directory or supported native ZIP | Existing validated package route; native V2 wardrobe/activity metadata is preserved where supported. |
+| Shimeji image set (directory or ZIP) | Recognizes numbered shimeji1.png–shimeji46.png / shime1.png–shime46.png; maps available poses onto Classic V1. No Java application, XML action interpreter or original Shimeji behavior engine is executed. |
+| Animated GIF (file, directory or ZIP) | Bounded frame decoding and mapping to Classic V1 animation rows; original GIF timing/behavior is not a guaranteed exact reproduction. |
+| PNG (file, directory or ZIP) | Direct 1536×1872 Classic V1 PNG atlas, naturally sorted frame sequence, or single static image; 8-bit non-interlaced decoder. |
+
+Conversion produces pet.json and a 1536×1872 lossless VP8L spritesheet.webp
+in exclusively owned private staging, then goes through the same approved
+package validation, fingerprinting and inventory transaction as native
+imports. Source files are read-only. Unsupported images or entries can be
+skipped or rejected; the picker extension filter alone is not proof of
+validity. Limits for the conversion path: 64 MiB source/collected encoded
+image bytes, 16 MiB per image, PNG dimensions up to 2048×2048, GIF up to
+1024×1024, at most 64 animation frames, 512 ZIP entries inspected and at
+most 80 image blobs retained, folder traversal at most two nested levels.
+These are input limits, not a measured aggregate decoded-memory quota.
+JPEG, standalone WebP selection, arbitrary executable/script pets and
+full Shimeji engine compatibility are not promised. See [runtime](openpets-spike.md).
+
+The 4564d23 candidate also adds the file picker command, fixes COM
+initialization handling, startup-batch readiness, settings state and
+renderer lifecycle paths. The subsequent ceacae8 fix retains ownership on
+failed teardown and invalidates loaded settings on failed SET; these are
+correctness requirements, not permission to bypass host errors.
+The bundled helper is now pulse-pet.exe, built with zig build pet
+(pet-demo remains a build-step alias only). Existing published 1.0.0
+packages do not retroactively gain these changes.
+
+The 1.0.62 candidate full regression and package passed
+[46147067051](https://github.com/strangelion/pulse-extras/actions/runs/46147067051);
+the format module has VP8L preflight, GIF frame and source-ID unit tests.
+Installed-host acceptance must additionally cover permitted Shimeji ZIP
+and folder, direct animated GIF, static PNG, PNG atlas/sequence, native V2
+wardrobe preservation, malformed/oversized inputs, duplicate import,
+cancellation/cleanup, actual playback and resource peak. Do not claim
+every real format/asset has passed just from green unit tests.
 
 ## Safety and resource contracts
 
@@ -449,8 +497,10 @@ Keep private transaction failures distinct from successful scratch deletion;
 stop batch on an ambiguous transaction. Never delete pending/final assets.
 Local ZIP import now accepts a typed absolute path or selected ZIP context,
 uses the existing strict bounded ZIP extraction in local-import-work,
-then invokes the same approved helper and inventory transaction. The folder
-picker is retained; ZIP path entry is supported even without a file picker.
+then invokes the same approved helper and inventory transaction. At this historical checkpoint the folder
+picker was retained and ZIP path entry worked without a file picker.
+The current implementation adds a dedicated file picker and conversion
+formats; see Local formats and import above.
 Source ZIP is borrowed read-only. Existing residual scratch is not adopted
 or recursively deleted. Real Windows install and local ZIP require retest.
 
