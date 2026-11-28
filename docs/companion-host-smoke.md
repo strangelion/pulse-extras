@@ -204,3 +204,9 @@ The extension-owned worker must be joined before deactivate returns;
 confirm no child processes remain and no late callbacks run. Collect
 companion-runtime-worker-start/end and phase/ready/terminal logs rather
 than session task-step logs (finite market tasks still report steps).
+
+Automatic-ID acceptance: select or type a renamed native ZIP/folder with the
+ID blank; verify the catalog preserves its metadata ID, including V2 outfits.
+Test explicit matching and mismatching IDs, converted Unicode names, malformed
+metadata, failed decompression and the retained-frame resource limit without
+publishing partial assets or modifying original files.

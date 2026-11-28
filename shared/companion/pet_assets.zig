@@ -73,6 +73,24 @@ fn safePetId(id: []const u8) bool {
     return true;
 }
 
+/// Discover only an identity from bounded untrusted metadata. This never
+/// authorizes a package: parseMetadata and the fingerprint helper must still
+/// validate the complete package against the returned ID.
+pub fn discoverSourceId(allocator: std.mem.Allocator, input: []const u8, requested: []const u8, out: *[64]u8) ![]const u8 {
+    if (input.len == 0 or input.len > max_metadata_bytes or !std.unicode.utf8ValidateSlice(input)) return error.InvalidMetadata;
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, input, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidMetadata,
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidMetadata;
+    const id = parsed.value.object.get("id") orelse return error.InvalidMetadata;
+    if (id != .string or !safePetId(id.string)) return error.InvalidMetadata;
+    if (requested.len != 0 and !std.mem.eql(u8, requested, id.string)) return error.SourceIdMismatch;
+    @memcpy(out[0..id.string.len], id.string);
+    return out[0..id.string.len];
+}
+
 /// Owns the layout and validated activity metadata. Caller supplies a
 /// bounded scratch allocator. Wardrobe metadata and activity variants are
 /// validated; actual wardrobe rendering is a separate capability gate.
@@ -311,4 +329,15 @@ test "gaze anchors require normalized finite numeric coordinates" {
         prefix ++ ",\"gazeAnchor\":{\"x\":-0.1,\"y\":0}}",
         prefix ++ ",\"gazeAnchor\":{\"x\":1,\"y\":1.01}}",
     }) |input| try t.expectError(error.InvalidMetadata, parseMetadata(t.allocator, input, "a"));
+}
+
+test "native source discovery does not depend on the archive filename" {
+    var out: [64]u8 = undefined;
+    const input = "{\"id\":\"original-cat\",\"displayName\":\"Cat\"}";
+    try std.testing.expectEqualStrings("original-cat", try discoverSourceId(std.testing.allocator, input, "", &out));
+    try std.testing.expectEqualStrings("original-cat", try discoverSourceId(std.testing.allocator, input, "original-cat", &out));
+    try std.testing.expectError(error.SourceIdMismatch, discoverSourceId(std.testing.allocator, input, "renamed", &out));
+    for ([_][]const u8{ "{}", "{\"id\":\"builtin\"}", "{\"id\":\"../cat\"}", "{\"id\":1}", "{\"id\":\"cat\",\"id\":\"other\"}" }) |invalid| {
+        try std.testing.expectError(error.InvalidMetadata, discoverSourceId(std.testing.allocator, invalid, "", &out));
+    }
 }

@@ -352,8 +352,9 @@ fn extractEntry(source: FileSource, entry: *const Entry, output: ?std.Io.File) !
     switch (entry.method) {
         0 => try copyPayload(source.io, &input.reader, output, entry),
         8 => {
-            var window: [std.compress.flate.max_window_len]u8 = undefined;
-            var decoder = std.compress.flate.Decompress.init(&input.reader, .raw, &window);
+            const window = try std.heap.page_allocator.create([std.compress.flate.max_window_len]u8);
+            defer std.heap.page_allocator.destroy(window);
+            var decoder = std.compress.flate.Decompress.init(&input.reader, .raw, window);
             try copyPayload(source.io, &decoder.reader, output, entry);
         },
         else => return error.UnsupportedArchive,

@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const library = @import("companion/pet_library_read.zig");
 const runtime = @import("companion_runtime_owner.zig");
+const initial_runtime_owner: runtime.Owner = .{};
 const group = @import("companion_group.zig");
 const model = @import("companion/pet_manager.zig");
 const inventory = @import("companion/pet_inventory.zig");
@@ -117,7 +118,7 @@ pub fn checkRuntime(hex: []const u8) !void {
     const root = try packageRoot(&path);
     // No children in this one-shot check. Keep the owner stable until close.
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| {
         owner.close() catch return error.CleanupFailed;
         std.heap.page_allocator.destroy(owner);
@@ -156,7 +157,7 @@ pub fn editPreferenceDefault(hex: []const u8, edit: *const PreferenceEdit) !void
     var path: [1024]u16 = undefined;
     const root = try packageRoot(&path);
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!void, err);
         break :blk applyEdit(owner, edit);
@@ -208,7 +209,7 @@ pub fn applyRemovalDefault(hex: []const u8, request: *const RemovalRequest, canc
     var path: [1024]u16 = undefined;
     const root = try packageRoot(&path);
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!void, err);
         _ = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!void, err);
@@ -231,7 +232,7 @@ pub fn scanRecoveryDefault(hex: []const u8) !RecoverySnapshot {
     var path: [1024]u16 = undefined;
     const root = try packageRoot(&path);
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!RecoverySnapshot, err);
         _ = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!RecoverySnapshot, err);
@@ -269,7 +270,7 @@ pub fn marketDefault(runtime_hex: []const u8, helper_hex: []const u8, request: *
     var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     defer threaded.deinit();
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!void, err);
         const private = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!void, err);
@@ -290,7 +291,7 @@ pub const ImportRequest = struct {
 
     pub fn init(source: []const u8, id: []const u8) !ImportRequest {
         if (source.len < 4 or source.len > 4096 or !std.ascii.isAlphabetic(source[0]) or source[1] != ':' or source[2] != '\\' or
-            std.mem.indexOfScalar(u8, source, 0) != null or !std.unicode.utf8ValidateSlice(source) or !inventory.validSource(id)) return error.InvalidSource;
+            std.mem.indexOfAny(u8, source, "\x00\r\n") != null or !std.unicode.utf8ValidateSlice(source) or (id.len != 0 and !inventory.validSource(id))) return error.InvalidSource;
         var request: ImportRequest = .{};
         @memcpy(request.source[0..source.len], source);
         @memcpy(request.source_id[0..id.len], id);
@@ -441,7 +442,7 @@ pub fn importDefaultReported(runtime_hex: []const u8, helper_hex: []const u8, re
     var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     defer threaded.deinit();
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!ImportResult, err);
         const private = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!ImportResult, err);
@@ -476,7 +477,7 @@ pub fn describeDefault(runtime_hex: []const u8, helper_hex: []const u8, request:
     var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     defer threaded.deinit();
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!AssetDetail, err);
         const private = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!AssetDetail, err);
@@ -488,6 +489,8 @@ pub fn describeDefault(runtime_hex: []const u8, helper_hex: []const u8, request:
 }
 
 test "import request copies bounded local path and valid metadata identity" {
+    const automatic = try ImportRequest.init("C:\\素材\\renamed.zip", "");
+    try std.testing.expectEqual(@as(usize, 0), automatic.id_len);
     const request = try ImportRequest.init("C:\\素材\\cat", "cat");
     try std.testing.expectEqualStrings("C:\\素材\\cat", request.source[0..request.source_len]);
     try std.testing.expectError(error.InvalidSource, ImportRequest.init("relative", "cat"));
@@ -980,7 +983,7 @@ pub fn runBuiltin(session: *Session, runtime_hex: []const u8, helper_hex: []cons
     const len = root.len + suffix.len;
     helper[len] = 0;
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     defer session.clearLive();
     const started_at = GetTickCount64();
     const outcome = runOwned(owner, session, root, digest, helper[0..len :0], &helper_digest, canceled, context);
@@ -1058,7 +1061,7 @@ pub fn appendDiagnosticHistory(runtime_hex: []const u8, output: []u8) !usize {
     var path: [1024]u16 = undefined;
     const root = try packageRoot(&path);
     const owner = try std.heap.page_allocator.create(runtime.Owner);
-    owner.* = .{};
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!usize, err);
         _ = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!usize, err);

@@ -77,3 +77,9 @@ artwork automatically. Prefer synthetic fixtures for CI.
 No new renderer backend, experimental command surface or product scope
 is needed to complete D. Preserve regression tests and historical
 evidence; retire only verified obsolete execution paths.
+
+Source identity is discovered in the worker, not from the selected ZIP name.
+A blank ID reads the original native pet.json identity; converted inputs use
+a derived slug. Explicit native IDs must match. The 64 MiB retained-frame
+budget and bounded heap Deflate windows reduce import memory pressure without
+changing native Classic package validation. These are not measured peak RSS.

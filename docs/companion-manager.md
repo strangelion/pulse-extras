@@ -43,10 +43,10 @@ instead of adding private hooks. The cross-add-on binary runtime remains
 
 From Library → Import, choose an existing folder or select a ZIP, GIF or PNG
 file; an absolute path is also supported. The file selector is an approved
-separate helper (60-second limit), not COM inside the Pulse DLL. Select or
-review the source ID before importing; a safe slug may be derived from the
-filename/folder. Non-ASCII-only names and reserved builtin fall back to
-pet-import. Stable numeric inventory IDs and content fingerprints remain
+separate helper (60-second limit), not COM inside the Pulse DLL. Leave the source ID blank to identify native OpenPets from the bounded
+pet.json metadata or derive an ID for converted inputs from the source
+filename/folder. A nonempty explicit native ID must match the metadata.
+Non-ASCII-only converted names and reserved builtin fall back to pet-import. Stable numeric inventory IDs and content fingerprints remain
 separate from the slug.
 
 | Source | Current implementation boundary |
@@ -65,7 +65,11 @@ validity. Limits for the conversion path: 64 MiB source/collected encoded
 image bytes, 16 MiB per image, PNG dimensions up to 2048×2048, GIF up to
 1024×1024, at most 64 animation frames, 512 ZIP entries inspected and at
 most 80 image blobs retained, folder traversal at most two nested levels.
-These are input limits, not a measured aggregate decoded-memory quota.
+The conversion also caps retained decoded RGBA frame bytes at 64 MiB;
+this is not a total process memory ceiling (encoded inputs, atlas, temporary
+decode buffers and metadata also occupy memory). Deflate windows use bounded
+heap storage and allocation/resource failures propagate instead of silently
+retrying a different format.
 JPEG, standalone WebP selection, arbitrary executable/script pets and
 full Shimeji engine compatibility are not promised. See [runtime](openpets-spike.md).
 
@@ -568,3 +572,13 @@ The installed Pulse 1.0.62 native catalog exposes no public assistant
 conversation interface. A future implementation can attach a public Pulse
 adapter when available, or use a separately configured provider. Keep
 assistant replies as text and do not interpret them as actions or settings.
+
+### Automatic source identity follow-up
+
+Picker, context selection and typed paths share the same optional-ID contract.
+A renamed native ZIP keeps its pet.json ID, V2 metadata and fingerprints;
+wrong explicit ID is a clear error, not a rewrite. The native metadata probe
+is read-only and bounded to 128 KiB and does not replace full helper admission.
+A failed partially extracted native ZIP is not reinterpreted as a converted
+format. Verify renamed ZIP/folder, ID left blank, explicit match/mismatch,
+Unicode paths and cleanup after failed decode on the installed host.

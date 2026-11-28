@@ -2448,7 +2448,10 @@ fn workFailureText(err: anyerror) []const u8 {
         error.UnsupportedFormat, error.InvalidFormat => "未识别的桌宠格式；请提供 OpenPets、Shimeji、GIF 或 PNG 素材",
         error.ResourceLimit => "素材尺寸、帧数或体积超过安全上限",
         error.UnsafePath, error.DuplicatePath => "压缩包内包含不安全或重复的路径，已拒绝导入",
-        error.InvalidSource => "路径或来源 ID 无效；来源 ID 仅支持小写字母、数字与短横线",
+        error.InvalidSource => "路径或来源 ID 无效；可留空自动识别，手动 ID 仅支持小写字母、数字、短横线和下划线",
+        error.InvalidMetadata => "原生素材 pet.json 缺少有效 ID 或元数据无效",
+        error.SourceIdMismatch => "手动来源 ID 与 pet.json 不一致；请留空自动识别",
+        error.OutOfMemory => "导入内存不足；请减少素材大小或关闭其他应用后重试",
         error.ActiveInstances => "存在运行中的桌宠实例；请先停止全部桌宠再操作",
         error.UnknownAsset => "素材不存在或已被移除；请刷新列表",
         error.UnverifiedAsset, error.NeedsRevalidation => "素材校验摘要不完整或已过期，需要重新验证",
@@ -2900,21 +2903,11 @@ fn startPreference(instance: *Instance, action_kind: library.PreferenceAction) v
 const Selection = struct {
     path: [4096]u8 = undefined,
     len: usize = 0,
-    id: [64]u8 = undefined,
-    id_len: usize = 0,
 
     fn fromPath(self: *Selection, path: []const u8) void {
         if (path.len < 4 or path.len > self.path.len or !std.ascii.isAlphabetic(path[0]) or path[1] != ':' or path[2] != '\\' or !std.unicode.utf8ValidateSlice(path) or std.mem.indexOfAny(u8, path, "\x00\r\n") != null) return;
         @memcpy(self.path[0..path.len], path);
         self.len = path.len;
-        const name = if (std.mem.lastIndexOfScalar(u8, path, '\\')) |last| path[last + 1 ..] else path;
-        const leaf = if (library.isSupportedFilePath(name)) name[0 .. name.len - 4] else name;
-        if (library.validSourceId(leaf)) {
-            @memcpy(self.id[0..leaf.len], leaf);
-            self.id_len = leaf.len;
-        } else {
-            self.id_len = library.deriveSourceId(leaf, &self.id);
-        }
     }
 
     fn capture(user: ?*anyopaque, snapshot: [*c]const raw.PulseContextSelectionSnapshot) callconv(.c) void {
@@ -2923,22 +2916,25 @@ const Selection = struct {
         const entry = &snapshot[0].entries[0];
         if (entry.size < @sizeOf(raw.PulseContextSelectionEntry)) return;
         const path = abi.slice(entry.path) orelse return;
-        if ((entry.flags & raw.PULSE_CONTEXT_ENTRY_DIRECTORY) == 0) {
-            if (library.isSupportedFilePath(path)) self.fromPath(path);
-            return;
-        }
-        if (path.len < 4 or path.len > self.path.len or !std.unicode.utf8ValidateSlice(path) or std.mem.indexOfScalar(u8, path, 0) != null) return;
-        @memcpy(self.path[0..path.len], path);
-        self.len = path.len;
-        const name = abi.slice(entry.name) orelse return;
-        if (library.validSourceId(name)) {
-            @memcpy(self.id[0..name.len], name);
-            self.id_len = name.len;
-        } else {
-            self.id_len = library.deriveSourceId(name, &self.id);
-        }
+        if ((entry.flags & raw.PULSE_CONTEXT_ENTRY_DIRECTORY) != 0 or library.isSupportedFilePath(path)) self.fromPath(path);
     }
 };
+
+fn importRequestFromStates(states: []const ui.State) !library.ImportRequest {
+    if (states.len != 2) return error.InvalidSource;
+    var path: ?[]const u8 = null;
+    var id: ?[]const u8 = null;
+    for (states) |state| {
+        const key = abi.slice(state.key) orelse return error.InvalidSource;
+        if (std.mem.eql(u8, key, "import.path") and path == null) {
+            path = abi.slice(state.value) orelse return error.InvalidSource;
+        } else if (std.mem.eql(u8, key, "import.id") and id == null) {
+            // Empty ABI string views have null data and length zero.
+            id = if (state.value.length == 0) "" else abi.slice(state.value) orelse return error.InvalidSource;
+        } else return error.InvalidSource;
+    }
+    return library.ImportRequest.init(path orelse return error.InvalidSource, id orelse return error.InvalidSource);
+}
 
 fn importClosed(user: ?*anyopaque, dialog: u64, status: abi.Status, button: abi.StringView, states: [*c]const ui.State, count: u32) callconv(.c) void {
     const instance: *Instance = @ptrCast(@alignCast(user orelse return));
@@ -2965,14 +2961,8 @@ fn importClosed(user: ?*anyopaque, dialog: u64, status: abi.Status, button: abi.
         refresh(instance);
         return;
     }
-    var path: ?[]const u8 = null;
-    var id: ?[]const u8 = null;
-    for (states[0..count]) |state| {
-        const key = abi.slice(state.key) orelse continue;
-        if (std.mem.eql(u8, key, "import.path") and path == null) path = abi.slice(state.value) else if (std.mem.eql(u8, key, "import.id") and id == null) id = abi.slice(state.value);
-    }
-    instance.import_request = library.ImportRequest.init(path orelse "", id orelse "") catch {
-        instance.library_status = "请输入本地绝对文件夹、ZIP、GIF 或 PNG 路径及有效来源 ID（小写字母/数字/短横线）";
+    instance.import_request = importRequestFromStates(states[0..count]) catch {
+        instance.library_status = "请输入本地绝对文件夹、ZIP、GIF 或 PNG 路径；来源 ID 可留空自动识别";
         refresh(instance);
         return;
     };
@@ -3031,11 +3021,11 @@ fn pickerCompleted(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
         const set_states = table.set_states orelse return;
         const states = [_]ui.State{
             .{ .key = abi.view("import.path"), .value = abi.view(selection.path[0..selection.len]) },
-            .{ .key = abi.view("import.id"), .value = abi.view(selection.id[0..selection.id_len]) },
+            .{ .key = abi.view("import.id"), .value = abi.view("") },
         };
         const status = set_states(table.context, instance.import_dialog, &states, states.len);
         if (status == abi.ok) {
-            instance.library_status = "已填入所选目录；请确认素材 ID 后导入";
+            instance.library_status = "已填入所选目录；来源 ID 留空即可自动识别";
         } else {
             diag.status("companion-dialog-set-picker-result", status);
             instance.library_status = "目录已选中，但表单更新失败；请手动填写";
@@ -3122,7 +3112,7 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     if (!instance.active or instance.section != .library or instance.task_id != 0 or runtimeBusy(instance) or instance.import_dialog != 0 or instance.picker_request != 0) return;
     const dialogs = instance.dialogs orelse return;
     const embedded_picker = instance.dialog_v2_table != null and instance.picker_api != null and !instance.dialog_picker_disabled;
-    var fields = [_]ui.Node{ inputField("import.path", "素材文件夹、ZIP 或图像", "本地绝对路径，如 C:\\Pets\\shimeji.zip 或 .gif / .png"), inputField("import.id", "来源 ID", "小写字母/数字/短横线，OpenPets 填 pet.json 中的 id"), ui.node(ui.NodeKind.button) };
+    var fields = [_]ui.Node{ inputField("import.path", "素材文件夹、ZIP 或图像", "本地绝对路径，如 C:\\Pets\\shimeji.zip 或 .gif / .png"), inputField("import.id", "来源 ID（可选）", "留空自动识别；原生素材使用 pet.json 中的 id"), ui.node(ui.NodeKind.button) };
     var root = ui.node(ui.NodeKind.stack);
     root.id = abi.view("import.form");
     root.gap = .{ .present = 1, .value = 8 };
@@ -3130,7 +3120,7 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     ui.withChildren(&root, fields[0..if (embedded_picker) @as(usize, 3) else 2]);
     const states = [_]ui.State{
         .{ .key = abi.view("import.path"), .value = abi.view(selection.path[0..selection.len]) },
-        .{ .key = abi.view("import.id"), .value = abi.view(selection.id[0..selection.id_len]) },
+        .{ .key = abi.view("import.id"), .value = abi.view("") },
     };
     var tree = std.mem.zeroes(ui.Tree);
     tree.size = @sizeOf(ui.Tree);
@@ -3149,7 +3139,7 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     const request: raw.PulseDialogRequest = .{
         .size = @sizeOf(raw.PulseDialogRequest),
         .title = abi.view("导入桌宠素材"),
-        .message = abi.view("支持 OpenPets（文件夹/ZIP）、Shimeji（含 shimeji*.png 的文件夹/ZIP）、GIF 动图或 PNG 精灵图/序列帧；仅复制并转换至私有库，不修改源文件。"),
+        .message = abi.view("支持 OpenPets（文件夹/ZIP）、Shimeji（含 shimeji*.png 的文件夹/ZIP）、GIF 动图或 PNG 精灵图/序列帧；来源 ID 留空自动识别；仅复制并转换至私有库，不修改源文件。"),
         .width = 580,
         .height = 176,
         .default_button = 0,
@@ -4421,22 +4411,34 @@ test "import toolbar initializes every visible node for both picker modes" {
     }
 }
 
-test "selection derives valid source IDs for ZIP, GIF, PNG, and Shimeji paths" {
-    var sel: Selection = .{};
-    sel.fromPath("C:\\Pets\\My Shimeji Cat.zip");
-    try std.testing.expectEqualStrings("C:\\Pets\\My Shimeji Cat.zip", sel.path[0..sel.len]);
-    try std.testing.expectEqualStrings("my-shimeji-cat", sel.id[0..sel.id_len]);
-    try std.testing.expect(library.validSourceId(sel.id[0..sel.id_len]));
+test "import form accepts canonical empty ABI ID but rejects missing or malformed fields" {
+    var states = [_]ui.State{
+        .{ .key = abi.view("import.path"), .value = abi.view("C:\\Pets\\renamed.zip") },
+        .{ .key = abi.view("import.id"), .value = abi.view("") },
+    };
+    const request = try importRequestFromStates(&states);
+    try std.testing.expectEqual(@as(usize, 0), request.id_len);
+    try std.testing.expectError(error.InvalidSource, importRequestFromStates(states[0..1]));
+    states[1].value = .{ .data = null, .length = 1 };
+    try std.testing.expectError(error.InvalidSource, importRequestFromStates(&states));
+    states[1].value = abi.view("builtin");
+    try std.testing.expectError(error.InvalidSource, importRequestFromStates(&states));
+    states[1].value = abi.view("original-cat");
+    const explicit = try importRequestFromStates(&states);
+    try std.testing.expectEqualStrings("original-cat", explicit.source_id[0..explicit.id_len]);
+}
 
-    var gif_sel: Selection = .{};
-    gif_sel.fromPath("D:\\素材\\可爱猫.gif");
-    try std.testing.expectEqualStrings("D:\\素材\\可爱猫.gif", gif_sel.path[0..gif_sel.len]);
-    try std.testing.expect(gif_sel.id_len > 0);
-    try std.testing.expect(library.validSourceId(gif_sel.id[0..gif_sel.id_len]));
-
-    var exact_sel: Selection = .{};
-    exact_sel.fromPath("C:\\Pets\\hoodie-cat.png");
-    try std.testing.expectEqualStrings("hoodie-cat", exact_sel.id[0..exact_sel.id_len]);
+test "selection preserves the path without forcing a filename-derived ID" {
+    for ([_][]const u8{ "C:\\Pets\\My Shimeji Cat.zip", "D:\\素材\\可爱猫.gif", "C:\\Pets\\hoodie-cat.png", "C:\\Pets\\renamed" }) |path| {
+        var selection: Selection = .{};
+        selection.fromPath(path);
+        try std.testing.expectEqualStrings(path, selection.path[0..selection.len]);
+        const request = try library.ImportRequest.init(selection.path[0..selection.len], "");
+        try std.testing.expectEqual(@as(usize, 0), request.id_len);
+    }
+    var invalid: Selection = .{};
+    invalid.fromPath("relative.zip");
+    try std.testing.expectEqual(@as(usize, 0), invalid.len);
 }
 
 test "workFailureText translates common failures into readable Chinese" {

@@ -10,6 +10,7 @@ const inventory = @import("companion/pet_inventory.zig");
 const process = @import("pulse_process");
 const zip = @import("companion/pet_zip.zig");
 const formats = @import("companion/pet_formats.zig");
+const assets = @import("companion/pet_assets.zig");
 
 pub const Report = struct {
     fault: ?importing.Fault = null,
@@ -92,6 +93,18 @@ fn leafName(path: []const u8) []const u8 {
     return if (std.mem.lastIndexOfAny(u8, path, "\\/")) |sep| path[sep + 1 ..] else path;
 }
 
+fn readNativeSourceId(io: std.Io, dir: std.Io.Dir, requested: []const u8, out: *[64]u8) ![]const u8 {
+    const file = try dir.openFile(io, "pet.json", .{ .follow_symlinks = false });
+    defer file.close(io);
+    const stat = try file.stat(io);
+    if (stat.kind != .file or stat.size == 0 or stat.size > assets.max_metadata_bytes) return error.InvalidMetadata;
+    const allocator = std.heap.page_allocator;
+    const bytes = try allocator.alloc(u8, @intCast(stat.size));
+    defer allocator.free(bytes);
+    if ((try file.readPositionalAll(io, bytes, 0)) != bytes.len) return error.InvalidMetadata;
+    return assets.discoverSourceId(allocator, bytes, requested, out);
+}
+
 // A user-selected ZIP, GIF, or PNG is borrowed read-only. All extracted or
 // converted files are created exclusively in a private staging directory,
 // never beside the source file.
@@ -99,6 +112,8 @@ pub fn runArchive(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe
     report.* = .{};
     try cancel.check();
     const direct_image = isDirectImagePath(source);
+    var converted_id_buf: [64]u8 = undefined;
+    const converted_id = try formats.conversionSourceId(source, source_id, &converted_id_buf);
     const archive = try std.Io.Dir.openFileAbsolute(io, source, .{ .follow_symlinks = false });
     defer archive.close(io);
     const stat = try archive.stat(io);
@@ -118,21 +133,33 @@ pub fn runArchive(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe
         defer scratch.close(io);
         var used_converted = false;
         const result: anyerror!Result = inner: {
+            var native_id_buf: [64]u8 = undefined;
+            var resolved_id = converted_id;
             if (direct_image) {
                 used_converted = true;
-                _ = formats.convertSingleFileToClassic(io, std.heap.page_allocator, archive, leafName(source), scratch, source_id) catch |err| break :inner err;
+                _ = formats.convertSingleFileToClassic(io, std.heap.page_allocator, archive, leafName(source), scratch, converted_id) catch |err| break :inner err;
             } else if (stage.extract(io, archive, scratch)) |_| {
-                used_converted = false;
-            } else |_| {
+                const native = scratch.openDir(io, "unpacked", .{ .follow_symlinks = false }) catch |err| break :inner err;
+                defer native.close(io);
+                resolved_id = readNativeSourceId(io, native, source_id, &native_id_buf) catch |err| break :inner err;
+            } else |extract_err| {
+                const had_owned_root = stage.root_created;
                 stage.cleanup(io, scratch) catch |clean_err| {
                     report.cleanup = clean_err;
                     break :inner error.CleanupFailed;
                 };
+                // Once strict extraction began, a corrupt/incomplete native package
+                // cannot be retried as another format. Resource/I/O failures also
+                // must not trigger a second expensive decode attempt.
+                switch (extract_err) {
+                    error.InvalidArchive, error.UnsupportedArchive, error.UnsafePath, error.DuplicatePath => if (had_owned_root) break :inner extract_err,
+                    else => break :inner extract_err,
+                }
                 used_converted = true;
-                _ = formats.convertZipToClassic(io, std.heap.page_allocator, archive, scratch, source_id) catch |err| break :inner err;
+                _ = formats.convertZipToClassic(io, std.heap.page_allocator, archive, scratch, converted_id) catch |err| break :inner err;
             }
             cancel.check() catch |err| break :inner err;
-            break :inner runReported(io, owner, private, exe, digest, extracted, source_id, cancel, report);
+            break :inner runReported(io, owner, private, exe, digest, extracted, resolved_id, cancel, report);
         };
         if (result) |_| {} else |err| {
             if (report.cause == null) report.cause = err;
@@ -170,14 +197,15 @@ fn hasNativeOpenPetsFiles(io: std.Io, dir: std.Io.Dir) bool {
 pub fn runDirectoryAuto(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe: [:0]const u16, digest: [32]u8, source: []const u8, source_id: []const u8, cancel: Cancel, report: *Report) !Result {
     report.* = .{};
     try cancel.check();
-    const source_dir = std.Io.Dir.openDirAbsolute(io, source, .{ .follow_symlinks = false }) catch {
-        return runReported(io, owner, private, exe, digest, source, source_id, cancel, report);
-    };
-    if (hasNativeOpenPetsFiles(io, source_dir)) {
-        source_dir.close(io);
-        return runReported(io, owner, private, exe, digest, source, source_id, cancel, report);
-    }
+    const source_dir = try std.Io.Dir.openDirAbsolute(io, source, .{ .iterate = true, .follow_symlinks = false });
     defer source_dir.close(io);
+    var id_buf: [64]u8 = undefined;
+    if (hasNativeOpenPetsFiles(io, source_dir)) {
+        const native_id = try readNativeSourceId(io, source_dir, source_id, &id_buf);
+        try cancel.check();
+        return runReported(io, owner, private, exe, digest, source, native_id, cancel, report);
+    }
+    const resolved_id = try formats.conversionSourceId(source, source_id, &id_buf);
     const work = try owner.createLocalImportWork();
     var path_buf: [4096]u8 = undefined;
     const len = try std.unicode.utf16LeToUtf8(&path_buf, work);
@@ -188,9 +216,9 @@ pub fn runDirectoryAuto(io: std.Io, owner: *runtime.Owner, private: [:0]const u1
         const scratch = std.Io.Dir.cwd().openDir(io, path, .{ .follow_symlinks = false }) catch |err| break :blk err;
         defer scratch.close(io);
         const result: anyerror!Result = inner: {
-            _ = formats.convertDirectoryToClassic(io, std.heap.page_allocator, source_dir, scratch, source_id) catch |err| break :inner err;
+            _ = formats.convertDirectoryToClassic(io, std.heap.page_allocator, source_dir, scratch, resolved_id) catch |err| break :inner err;
             cancel.check() catch |err| break :inner err;
-            break :inner runReported(io, owner, private, exe, digest, extracted, source_id, cancel, report);
+            break :inner runReported(io, owner, private, exe, digest, extracted, resolved_id, cancel, report);
         };
         if (result) |_| {} else |err| {
             if (report.cause == null) report.cause = err;

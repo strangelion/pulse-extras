@@ -708,7 +708,7 @@ static PulseStatus PULSE_CALL show_dialog(void *ctx, const PulseDialogRequest *r
     }
     REQUIRE(same(request->model->states[0].key, "import.path"));
     REQUIRE(same(request->model->states[0].value, "C:\\fixture\\cat"));
-    REQUIRE(same(request->model->states[1].value, "cat"));
+    REQUIRE(same(request->model->states[1].key, "import.id") && request->model->states[1].value.length == 0);
     f->dialog = ++f->next; *id = f->dialog;
     f->dialog_closed = closed; f->dialog_user = user;
     return PULSE_OK;
@@ -717,7 +717,7 @@ static PulseStatus PULSE_CALL set_dialog_states(void *ctx, uint64_t dialog, cons
     Fixture *f = ctx;
     REQUIRE(dialog && dialog == f->dialog && states && count == 2);
     REQUIRE(same(states[0].key, "import.path") && same(states[0].value, "C:\\fixture\\cat"));
-    REQUIRE(same(states[1].key, "import.id") && same(states[1].value, "cat"));
+    REQUIRE(same(states[1].key, "import.id") && states[1].value.length == 0);
     ++f->dialog_states_updated;
     return PULSE_OK;
 }

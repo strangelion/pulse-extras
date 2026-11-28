@@ -12,6 +12,8 @@ pub const max_image_bytes: usize = 16 * 1024 * 1024;
 pub const max_image_dim: u32 = 2048;
 pub const max_gif_dim: u32 = 1024;
 pub const max_frames: usize = 64;
+// Aggregate retained RGBA frames, independent of compressed source limits.
+pub const max_retained_frame_bytes: usize = 64 * 1024 * 1024;
 pub const max_zip_entries: usize = 512;
 
 pub const atlas_w: u32 = assets.frame_width * assets.columns; // 1536
@@ -370,8 +372,9 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     defer allocator.free(raw);
 
     var input = std.Io.Reader.fixed(idat.items);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var decomp = std.compress.flate.Decompress.init(&input, .zlib, &window);
+    const window = allocator.create([std.compress.flate.max_window_len]u8) catch return error.OutOfMemory;
+    defer allocator.destroy(window);
+    var decomp = std.compress.flate.Decompress.init(&input, .zlib, window);
     decomp.reader.readSliceAll(raw) catch return error.CorruptPayload;
 
     const pixels = allocator.alloc(u8, @as(usize, width) * @as(usize, height) * 4) catch return error.OutOfMemory;
@@ -666,6 +669,7 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
             }
         }
 
+        if (canvas_bytes > max_retained_frame_bytes / (frames.items.len + 1)) return error.ResourceLimit;
         const copy = allocator.dupe(u8, canvas) catch return error.OutOfMemory;
         frames.append(allocator, .{ .width = canvas_w, .height = canvas_h, .pixels = copy }) catch {
             allocator.free(copy);
@@ -861,6 +865,24 @@ pub fn deriveSourceId(raw_name: []const u8, out: *[64]u8) usize {
     return len;
 }
 
+/// Resolve a converted source ID before staging. Keep explicit valid IDs;
+/// derive a bounded slug only when the user left the field empty.
+pub fn conversionSourceId(path: []const u8, requested: []const u8, out: *[64]u8) ![]const u8 {
+    if (requested.len != 0) {
+        if (!inventory.validSource(requested)) return error.InvalidSource;
+        @memcpy(out[0..requested.len], requested);
+        return out[0..requested.len];
+    }
+    var trimmed = path;
+    while (trimmed.len != 0 and (trimmed[trimmed.len - 1] == '\\' or trimmed[trimmed.len - 1] == '/')) trimmed = trimmed[0 .. trimmed.len - 1];
+    return out[0..deriveSourceId(trimmed, out)];
+}
+
+fn retainFrameBytes(used: *usize, size: usize) Error!void {
+    if (used.* > max_retained_frame_bytes or size > max_retained_frame_bytes - used.*) return error.ResourceLimit;
+    used.* += size;
+}
+
 fn parseShimejiIndex(leaf: []const u8) ?u8 {
     if (leaf.len < 12 or !std.ascii.endsWithIgnoreCase(leaf, ".png")) return null;
     if (!std.ascii.startsWithIgnoreCase(leaf, "shimeji") and !std.ascii.startsWithIgnoreCase(leaf, "shime")) return null;
@@ -940,14 +962,20 @@ fn convertBlobsToClassic(
     var shimeji_slots: [47]?Image = @splat(null);
     defer for (&shimeji_slots) |*s| if (s.*) |*img| img.deinit(allocator);
     var shimeji_count: usize = 0;
+    var retained: usize = 0;
     for (blobs) |blob| {
         const leaf = if (std.mem.lastIndexOfAny(u8, blob.name, "\\/")) |sep| blob.name[sep + 1 ..] else blob.name;
         if (parseShimejiIndex(leaf)) |idx| {
             if (shimeji_slots[idx] == null) {
                 if (decodePng(allocator, blob.bytes)) |img| {
+                    errdefer allocator.free(img.pixels);
+                    try retainFrameBytes(&retained, img.pixels.len);
                     shimeji_slots[idx] = img;
                     shimeji_count += 1;
-                } else |_| {}
+                } else |err| switch (err) {
+                    error.OutOfMemory, error.ResourceLimit => return err,
+                    else => {},
+                }
             }
         }
     }
@@ -1002,7 +1030,13 @@ fn convertBlobsToClassic(
 
     // Check if there is a direct 1536x1872 Classic v1 PNG spritesheet.
     for (png_indices.items) |pi| {
-        const img = decodePng(allocator, blobs[pi].bytes) catch continue;
+        const bytes = blobs[pi].bytes;
+        // Only potential atlas dimensions need a full decode on this pass.
+        if (bytes.len < 24 or readU32Be(bytes, 16) != atlas_w or readU32Be(bytes, 20) != atlas_h) continue;
+        const img = decodePng(allocator, bytes) catch |err| switch (err) {
+            error.OutOfMemory, error.ResourceLimit => return err,
+            else => continue,
+        };
         if (img.width == atlas_w and img.height == atlas_h) {
             var owned = img;
             defer owned.deinit(allocator);
@@ -1025,8 +1059,13 @@ fn convertBlobsToClassic(
     for (png_indices.items) |pi| {
         if (frames.items.len >= max_frames) break;
         if (decodePng(allocator, blobs[pi].bytes)) |img| {
+            errdefer allocator.free(img.pixels);
+            try retainFrameBytes(&retained, img.pixels.len);
             try frames.append(allocator, img);
-        } else |_| {}
+        } else |err| switch (err) {
+            error.OutOfMemory, error.ResourceLimit => return err,
+            else => {},
+        }
     }
     if (frames.items.len == 0) return error.InvalidFormat;
 
@@ -1147,8 +1186,9 @@ pub fn convertZipToClassic(
             @memcpy(out_buf, comp_slice);
         } else {
             var reader = std.Io.Reader.fixed(comp_slice);
-            var window: [std.compress.flate.max_window_len]u8 = undefined;
-            var decomp = std.compress.flate.Decompress.init(&reader, .raw, &window);
+            const window = try allocator.create([std.compress.flate.max_window_len]u8);
+            defer allocator.destroy(window);
+            var decomp = std.compress.flate.Decompress.init(&reader, .raw, window);
             decomp.reader.readSliceAll(out_buf) catch {
                 allocator.free(out_buf);
                 continue;
@@ -1162,6 +1202,7 @@ pub fn convertZipToClassic(
         }
         total_extracted += uncomp_size;
         const name_dup = try allocator.dupe(u8, name);
+        errdefer allocator.free(name_dup);
         try blobs.append(allocator, .{ .name = name_dup, .bytes = out_buf });
         if (blobs.items.len >= max_frames + 16) break;
     }
@@ -1206,7 +1247,7 @@ fn collectDirImages(
         if (blobs.items.len >= max_frames + 16) break;
         if (entry.kind == .directory) {
             if (depth < 2 and !std.mem.eql(u8, entry.name, "__MACOSX")) {
-                const sub = dir.openDir(io, entry.name, .{ .follow_symlinks = false }) catch continue;
+                const sub = dir.openDir(io, entry.name, .{ .iterate = true, .follow_symlinks = false }) catch continue;
                 defer sub.close(io);
                 var next_prefix_buf: [256]u8 = undefined;
                 const next_prefix = if (prefix.len == 0)
@@ -1233,11 +1274,13 @@ fn collectDirImages(
             allocator.free(buf);
             continue;
         }
+        errdefer allocator.free(buf);
         total_read.* += buf.len;
         const full_name = if (prefix.len == 0)
             try allocator.dupe(u8, entry.name)
         else
             try std.fmt.allocPrint(allocator, "{s}/{s}", .{ prefix, entry.name });
+        errdefer allocator.free(full_name);
         try blobs.append(allocator, .{ .name = full_name, .bytes = buf });
     }
 }
@@ -1305,4 +1348,16 @@ test "GIF89a animated decoder extracts multi-frame RGBA and builds valid Classic
     defer std.testing.allocator.free(meta);
     const parsed = try assets.parseMetadata(std.testing.allocator, meta, "nyan");
     try std.testing.expectEqual(assets.Layout.v1, parsed.layout);
+}
+
+test "converted IDs and cumulative retained frame budget are bounded" {
+    var out: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("my-cat", try conversionSourceId("C:\\Pets\\My Cat.zip", "", &out));
+    try std.testing.expectEqualStrings("pet-import", try conversionSourceId("C:\\Pets\\猫.png", "", &out));
+    try std.testing.expectEqualStrings("explicit_id", try conversionSourceId("C:\\Pets\\renamed.zip", "explicit_id", &out));
+    try std.testing.expectError(error.InvalidSource, conversionSourceId("C:\\Pets\\cat.zip", "builtin", &out));
+    var used: usize = max_retained_frame_bytes - 4;
+    try retainFrameBytes(&used, 4);
+    try std.testing.expectError(error.ResourceLimit, retainFrameBytes(&used, 1));
+    try std.testing.expectEqual(max_retained_frame_bytes, used);
 }

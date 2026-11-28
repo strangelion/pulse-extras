@@ -212,3 +212,12 @@ were attributed to std/Io/Threaded.zig, not removed project functions.
 These figures cannot certify installed Pulse callback safety or the 1024
 pet capacity. Measure converted imports' decoded peak, throughput and
 resource release separately. See [stack audit](testing.md#native-fixed-stack-inventory).
+
+The next full optimization run [46150621589](https://github.com/strangelion/pulse-extras/actions/runs/46150621589)
+passed all lanes. VCS has 17 fixed frames above 128 KiB (standard library),
+bundled Companion has 18, and the previously identified project functions
+above 128 KiB no longer appear in those reports. The remaining measured
+import frames include extractEntry (85496) and decodePng (70472). The local
+import follow-up moves Deflate windows to bounded heap storage, avoids a full
+PNG decode just to identify atlas dimensions, and limits retained RGBA frames
+to 64 MiB. Actual new frame sizes and memory peak require new measurement.
