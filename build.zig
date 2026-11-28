@@ -22,7 +22,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [44]std.Build.Module.Import = undefined,
+    all: [45]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -291,6 +291,21 @@ const Modules = struct {
                 .{ .name = "vcs_detect", .module = vcs_detect },
             },
         });
+        const vcs_host_integrations = b.createModule(.{
+            .root_source_file = b.path("shared/vcs/host_integrations.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "pulse_raw", .module = raw },
+                .{ .name = "pulse_abi", .module = abi },
+                .{ .name = "pulse_host", .module = host },
+                .{ .name = "pulse_diagnostics", .module = diagnostics },
+                .{ .name = "vcs_identity", .module = vcs_identity },
+                .{ .name = "vcs_provider", .module = vcs_provider },
+                .{ .name = "vcs_panel", .module = vcs_panel },
+                .{ .name = "vcs_host_query", .module = vcs_host_query },
+            },
+        });
         const vcs_git = b.createModule(.{
             .root_source_file = b.path("shared/vcs/providers/git.zig"),
             .target = target,
@@ -446,6 +461,7 @@ const Modules = struct {
             .{ .name = "vcs_session", .module = vcs_session },
             .{ .name = "vcs_panel", .module = vcs_panel },
             .{ .name = "vcs_host_query", .module = vcs_host_query },
+            .{ .name = "vcs_host_integrations", .module = vcs_host_integrations },
             .{ .name = "vcs_git", .module = vcs_git },
             .{ .name = "vcs_approval", .module = vcs_approval },
             .{ .name = "vcs_windows_evidence", .module = vcs_windows_evidence },
@@ -833,6 +849,7 @@ pub fn build(b: *std.Build) void {
         "shared/vcs/snapshot.zig",
         "shared/vcs/session.zig",
         "shared/vcs/panel.zig",
+        "shared/vcs/host_integrations.zig",
         "shared/vcs/host_query.zig",
         "shared/vcs/approval.zig",
         "shared/vcs/windows_evidence.zig",

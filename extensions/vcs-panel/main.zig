@@ -7,6 +7,7 @@ const abi = @import("pulse_abi");
 const host_mod = @import("pulse_host");
 const async_host = @import("pulse_async_host");
 const host_query = @import("vcs_host_query");
+const host_integrations = @import("vcs_host_integrations");
 const diag = @import("pulse_diagnostics");
 const approval = @import("vcs_approval");
 const source = @import("vcs_native_source");
@@ -24,6 +25,7 @@ const Instance = struct {
     host: host_mod.Host,
     settings: ?*settings_mod.Settings = null,
     binding: ?*host_query.Binding = null,
+    integrations: ?*host_integrations.Integrations = null,
     session: ?approval.NativeSession = null,
     session_revoked: bool = false,
     active: bool = false,
@@ -121,6 +123,23 @@ const Instance = struct {
         self.openFromMenu() catch |err| diag.status("vcs-selected-folder-panel", @intFromError(err));
     }
 
+    fn onStatusBarClick(user: *anyopaque) void {
+        const self: *Instance = @ptrCast(@alignCast(user));
+        self.openFromMenu() catch |err| diag.status("vcs-statusbar-open", @intFromError(err));
+    }
+
+    fn onWorkspaceFileEvent(user: *anyopaque) void {
+        const self: *Instance = @ptrCast(@alignCast(user));
+        if (!self.active) return;
+        if (self.binding) |binding| binding.requestFileEventRefresh();
+    }
+
+    fn onBindingRendered(user: ?*anyopaque) void {
+        const self: *Instance = @ptrCast(@alignCast(user orelse return));
+        const binding = self.binding orelse return;
+        if (self.integrations) |integ| integ.syncFromBinding(binding);
+    }
+
     fn sameTools(a: settings_mod.Tools, b: settings_mod.Tools) bool {
         for (a, b) |lhs, rhs| {
             if (lhs == null and rhs == null) continue;
@@ -184,6 +203,19 @@ const Instance = struct {
                 binding.language = settings.stored.locale.language();
             }
         }
+        if (self.integrations == null) {
+            if (allocator.create(host_integrations.Integrations)) |integ| {
+                integ.initInPlace(self, &onStatusBarClick, &onWorkspaceFileEvent);
+                self.integrations = integ;
+            } else |_| {
+                diag.event("vcs-integrations-allocation-failed");
+            }
+        }
+        if (self.integrations) |integ| {
+            integ.open(self.host, binding.language);
+            binding.on_rendered = &onBindingRendered;
+            binding.on_rendered_user = self;
+        }
         if (!self.session_revoked) {
             const input_value = source.acquire(allocator) catch |err| blk: {
                 if (comptime @hasDecl(source, "configurePreview")) {
@@ -214,11 +246,21 @@ const Instance = struct {
         // Start only from the owner after the borrowed initial context call
         // returned. Later navigation uses bounded dispatch/manual Check.
         if (self.session != null or binding.metadata_only) try binding.pump();
+        if (self.integrations) |integ| integ.syncFromBinding(binding);
         self.active = true;
     }
 
     fn stop(self: *Instance) host_mod.Error!void {
         self.active = false;
+        if (self.binding) |binding| {
+            binding.on_rendered = null;
+            binding.on_rendered_user = null;
+        }
+        if (self.integrations) |integ| {
+            try integ.close();
+            self.integrations = null;
+            allocator.destroy(integ);
+        }
         if (self.session) |*session| session.stopAdmission();
         if (self.binding) |binding| {
             try binding.requestStop();
@@ -396,6 +438,11 @@ fn destroy(raw: ?*anyopaque) callconv(.c) void {
         // At final destroy the SDK stop boundary suppresses callbacks and
         // joins host-owned task work. The source must own no live producers.
         // Never use this retirement path for ordinary deactivate.
+        if (self.integrations) |integ| {
+            integ.retireAtHostDestroy();
+            self.integrations = null;
+            allocator.destroy(integ);
+        }
         if (self.binding) |binding| {
             binding.retireAtHostDestroy() catch |retire_err| {
                 diag.status("vcs-destroy-drain-failed", @intFromError(retire_err));

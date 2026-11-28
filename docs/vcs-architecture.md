@@ -469,3 +469,29 @@ non-inlined rendering sections and in-place authorization manifest setup.
 See [measured fixed frames](performance.md#measured-native-fixed-stack-reductions-2026-11-28)
 and [shared runtime](shared-runtime.md). The last settings/session refactor
 (15da437) requires its own CI result; installed host acceptance is still pending.
+
+### Optional Pulse v1.0.62 file-manager integrations
+
+When running on a host exposing the v1.0.62 optional interfaces, `pulse_vcs_panel`
+negotiates them via `queryOptional` and degrades silently on V1-only hosts:
+
+- `pulse.settings_pages` v2 (`extensions/vcs-panel/settings.zig`): publishes a
+  header status pill (`set_status`) and read-only contextual side preview
+  (`set_side_preview`) summarizing the active Projects / Tools / General tab.
+- `pulse.statusbar` v1 (`shared/vcs/host_integrations.zig`): displays a compact
+  branch/change chip (`vcs.status`, tone `SUCCESS`/`WARNING`/`DANGER`/`MUTED`)
+  whose click handler focuses or refreshes the VCS panel.
+- `pulse.fileevents` v1 (`shared/vcs/host_integrations.zig`): listens for Pulse
+  file operations and requests a coalesced, non-blocking refresh ONLY when an
+  affected path lies within the currently active trusted repository root (never
+  runs VCS binaries on untrusted or metadata-only preview workspaces).
+- `pulse.columns` v1 (`shared/vcs/host_integrations.zig`): registers a
+  display-only `vcs.file-status` column and `vcs.file-badge` icon overlay backed
+  exclusively by a mutex-protected copy of the active trusted `Binding`'s
+  `FileList` snapshot (strictly zero subprocess execution in `PulseColumnQueryFn`,
+  honors `is_cancelled`, unlocks before calling host `set_text`/`set_badge`, and
+  unregisters both providers before teardown).
+
+Unit tests cover the mock host tables and fallback path; real installed Pulse
+1.0.62 host acceptance remains deferred to the consolidated acceptance round.
+

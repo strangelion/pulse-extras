@@ -629,6 +629,8 @@ pub const Binding = struct {
     accepting: bool = false,
     poisoned: bool = false,
     last_error: ?host_mod.Error = null,
+    on_rendered: ?*const fn (?*anyopaque) void = null,
+    on_rendered_user: ?*anyopaque = null,
 
     const initial: Binding = .{
         .controller = .{ .query = .{ .task = undefined } },
@@ -1636,10 +1638,22 @@ pub const Binding = struct {
             if (err == error.State) self.accepting = false;
             return err;
         };
+        if (self.on_rendered) |cb| cb(self.on_rendered_user);
         if (navigation_error) |err| {
             self.last_error = err;
             return err;
         }
+    }
+
+    /// Coalesced, non-blocking refresh triggered by a host file event inside
+    /// the currently trusted workspace root. Never runs on preview/locked state.
+    pub fn requestFileEventRefresh(self: *Binding) void {
+        if (!self.accepting or self.approval_locked or self.metadata_only) return;
+        if (self.navigation.pending or self.resolution.task.occupied()) return;
+        if (self.controller.current.phase != .ready or self.controller.current.stale) return;
+        if (self.controller.query.task.occupied()) return;
+        self.controller.command(panel.command_refresh) catch return;
+        self.render() catch {};
     }
 
     fn closeModel(self: *Binding) host_mod.Error!void {
