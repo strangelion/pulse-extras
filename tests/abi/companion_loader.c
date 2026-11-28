@@ -88,6 +88,7 @@ typedef struct {
     int auto_dispatch, bundled, dialogs_v2, start_enabled, stop_enabled, first_frame, two_ready, only_second;
     unsigned running_rows;
     unsigned image_seen, reject_image, image_rejected;
+    unsigned settings_status_calls, settings_preview_calls;
     HANDLE worker;
     volatile LONG cancel_flag;
     CRITICAL_SECTION dispatch_lock;
@@ -820,12 +821,33 @@ static PulseStatus PULSE_CALL cancel_picker(void *ctx, uint64_t id) {
     REQUIRE(id && id == f->picker);
     return picker_reply(f, 1);
 }
+static PulseStatus PULSE_CALL set_settings_status(void *ctx, uint64_t page, uint32_t kind, PulseStringView text) {
+    Fixture *f = ctx;
+    REQUIRE(page && page == f->page && kind <= PULSE_SETTINGS_STATUS_ERROR);
+    (void)text;
+    ++f->settings_status_calls;
+    return PULSE_OK;
+}
+static PulseStatus PULSE_CALL set_settings_side_preview(void *ctx, uint64_t page, const PulseUiModelTree *tree, uint32_t width_dip) {
+    Fixture *f = ctx;
+    REQUIRE(page && page == f->page && tree && tree->root && width_dip == 300);
+    ++f->settings_preview_calls;
+    return PULSE_OK;
+}
 static PulseStatus PULSE_CALL query(void *ctx, PulseStringView name, uint32_t version, void *out, uint32_t size) {
     Fixture *f = ctx;
     REQUIRE(out);
     if (same(name, PULSE_SETTINGS_PAGES_INTERFACE_NAME)) {
         if (f->fallback) return PULSE_ERROR_UNAVAILABLE;
-        REQUIRE(size >= sizeof(PulseSettingsPagesV1));
+        if (version == 2) {
+            if (!f->dialogs_v2) return PULSE_ERROR_UNAVAILABLE;
+            REQUIRE(size >= sizeof(PulseSettingsPagesV2));
+            PulseSettingsPagesV2 t = {.size=sizeof(t), .version=2, .context=f,
+                .create=create, .query=query_page, .remove=remove_page,
+                .set_status=set_settings_status, .set_side_preview=set_settings_side_preview};
+            memcpy(out, &t, sizeof(t)); return PULSE_OK;
+        }
+        REQUIRE(version == 1 && size >= sizeof(PulseSettingsPagesV1));
         PulseSettingsPagesV1 t = {.size=sizeof(t), .version=1, .context=f,
             .create=create, .query=query_page, .remove=remove_page};
         memcpy(out, &t, sizeof(t)); return PULSE_OK;
@@ -1007,6 +1029,7 @@ static int picker_compat_session(PulsePluginEntryV1Fn entry, int use_v2) {
     for (unsigned i = 0; i < 100 && f.task; ++i) { Sleep(20); pump(&f); }
     CHECK(!f.task);
     if (use_v2) {
+        CHECK(f.settings_status_calls > 0 && f.settings_preview_calls > 0);
         CHECK(click(&f, 19) == 0 && f.dialog && f.dialog_command && f.dialog_command_subscription && f.dialog_file_subscription);
         f.dialog_command(f.dialog_command_user, f.dialog, view("browse"));
         CHECK(f.picker && !f.picker_is_file && f.dialog);
@@ -1018,6 +1041,7 @@ static int picker_compat_session(PulsePluginEntryV1Fn entry, int use_v2) {
         CHECK(f.picker && f.picker_is_file && f.dialog);
         CHECK(picker_reply(&f, 0) == PULSE_OK && !f.picker && f.dialog && f.dialog_states_updated == 2);
     } else {
+        CHECK(f.settings_status_calls == 0 && f.settings_preview_calls == 0);
         CHECK(click(&f, 21) == 0 && f.picker && !f.picker_is_file && !f.dialog);
         CHECK(picker_reply(&f, 1) == PULSE_OK && !f.picker && !f.dialog);
         CHECK(click(&f, 21) == 0 && f.picker && !f.picker_is_file);

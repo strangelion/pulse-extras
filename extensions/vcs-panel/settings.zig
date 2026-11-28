@@ -1113,6 +1113,7 @@ pub const Settings = struct {
     grant_job: ?GrantJob = null,
     grant_revoke_pending: bool = false,
     pages: ?raw.PulseSettingsPagesV1 = null,
+    pages_v2: ?raw.PulseSettingsPagesV2 = null,
     resources: ?raw.PulseResourcesV1 = null,
     panel: ?ui.Panel = null,
     page: u64 = 0,
@@ -1252,6 +1253,11 @@ pub const Settings = struct {
         const query = pages.query orelse return error.Unavailable;
         if (pages.remove == null or resources.settings_get == null or resources.settings_set == null or resources.cancel_request == null) return error.Unavailable;
         self.pages = pages;
+        if (self.host.queryOptional(raw.PulseSettingsPagesV2, raw.PULSE_SETTINGS_PAGES_INTERFACE_NAME, raw.PULSE_SETTINGS_PAGES_VERSION_2)) |optional| {
+            if (optional) |v2| {
+                if (v2.set_status != null or v2.set_side_preview != null) self.pages_v2 = v2;
+            }
+        } else |_| {}
         self.resources = resources;
         self.route.configure(self.host);
         if (self.host.queryOptional(pickers.Table, pickers.name, pickers.version)) |optional| {
@@ -1286,6 +1292,185 @@ pub const Settings = struct {
         for (commands) |command| _ = try self.panel.?.subscribeCommand(command, onCommand, self);
         self.active = true;
         self.reload();
+        self.syncSidePreview();
+    }
+
+    const SidePreviewFrame = struct {
+        nodes: [10]ui.Node = undefined,
+        root: ui.Node = undefined,
+        card: ui.Node = undefined,
+        tree: ui.Tree = undefined,
+        lines: [8][256]u8 = undefined,
+        line_count: usize = 0,
+
+        fn addText(self: *SidePreviewFrame, id: []const u8, body: []const u8, role: ?[]const u8) void {
+            if (self.line_count >= self.nodes.len or body.len == 0) return;
+            self.nodes[self.line_count] = Content.textNode(id, body, role);
+            self.line_count += 1;
+        }
+
+        fn fmtLine(self: *SidePreviewFrame, slot: usize, comptime fmt: []const u8, args: anytype) []const u8 {
+            return std.fmt.bufPrint(&self.lines[slot], fmt, args) catch "";
+        }
+    };
+
+    noinline fn buildSidePreview(self: *const Settings, frame: *SidePreviewFrame) void {
+        frame.line_count = 0;
+        const lang = self.stored.locale.language();
+        const card_title: []const u8 = switch (self.section) {
+            .projects => blk: {
+                var favs: usize = 0;
+                for (self.stored.projects[0..self.stored.count]) |*p| {
+                    if (p.favorite) favs += 1;
+                }
+                frame.addText("vcs.preview.total", frame.fmtLine(0, "{s}: {d}/{d} ({s}: {d})", .{
+                    tr(lang, "Bookmarks", "项目书签"),
+                    self.stored.count,
+                    max_projects,
+                    tr(lang, "Favorites", "收藏"),
+                    favs,
+                }), null);
+                if (self.search.len != 0) {
+                    frame.addText("vcs.preview.filter", frame.fmtLine(1, "{s}: {s}", .{
+                        tr(lang, "Filter", "筛选"),
+                        self.search.slice(),
+                    }), "caption");
+                }
+                if (self.edit_key) |key| {
+                    if (self.stored.find(&key)) |idx| {
+                        const project = &self.stored.projects[idx];
+                        frame.addText("vcs.preview.proj", frame.fmtLine(2, "{s} ({s})", .{
+                            project.displayName(),
+                            if (project.kind) |k| k.displayName() else tr(lang, "Unknown", "未知"),
+                        }), null);
+                        frame.addText("vcs.preview.root", project.root.slice(), "caption");
+                        if (project.tags.len != 0) {
+                            frame.addText("vcs.preview.tags", frame.fmtLine(3, "{s}: {s}", .{
+                                tr(lang, "Tags", "标签"),
+                                project.tags.slice(),
+                            }), "caption");
+                        }
+                        if (project.remote.len != 0) {
+                            frame.addText("vcs.preview.remote", project.remote.slice(), "caption");
+                        }
+                    }
+                } else if (self.local_summary) |*summary| {
+                    const cur = &summary.value;
+                    frame.addText("vcs.preview.local", frame.fmtLine(2, "{s}: {s}", .{
+                        if (cur.kind) |k| k.displayName() else tr(lang, "Workspace", "工作区"),
+                        if (cur.reference.len != 0) cur.reference.slice() else tr(lang, "(unborn)", "(无引用)"),
+                    }), null);
+                    frame.addText("vcs.preview.counts", frame.fmtLine(3, "M:{d} S:{d} U:{d} C:{d}", .{
+                        cur.changes.modified,
+                        cur.changes.staged,
+                        cur.changes.untracked,
+                        cur.changes.conflicted,
+                    }), "caption");
+                } else {
+                    frame.addText("vcs.preview.hint", tr(lang, "Bookmarks are read-only hints and never auto-grant execution trust.", "项目书签仅为只读提示，不会自动授予执行信任。"), "caption");
+                }
+                break :blk tr(lang, "Project Summary", "项目摘要");
+            },
+            .tools => blk: {
+                var configured_tools: usize = 0;
+                for (self.stored.tools) |tool| {
+                    if (tool != null) configured_tools += 1;
+                }
+                var configured_clients: usize = 0;
+                for (self.stored.client_paths) |client| {
+                    if (client != null) configured_clients += 1;
+                }
+                frame.addText("vcs.preview.tools", frame.fmtLine(0, "{s}: {d}/4", .{
+                    tr(lang, "Configured VCS binaries", "已配置 VCS 可执行文件"),
+                    configured_tools,
+                }), null);
+                frame.addText("vcs.preview.clients", frame.fmtLine(1, "{s}: {d}/2", .{
+                    tr(lang, "External clients", "外部客户端"),
+                    configured_clients,
+                }), "caption");
+                frame.addText("vcs.preview.safety", tr(lang, "Explicit full executable paths only; never searches PATH implicitly.", "仅接受显式完整可执行路径，不隐式搜索 PATH。"), "caption");
+                break :blk tr(lang, "Tools Overview", "工具概览");
+            },
+            .general => blk: {
+                const locale_label: []const u8 = switch (self.stored.locale) {
+                    .auto => tr(lang, "Auto (OS language)", "自动（跟随系统）"),
+                    .en => "English",
+                    .zh => "简体中文",
+                };
+                frame.addText("vcs.preview.locale", frame.fmtLine(0, "{s}: {s}", .{
+                    tr(lang, "UI Language", "界面语言"),
+                    locale_label,
+                }), null);
+                frame.addText("vcs.preview.version", frame.fmtLine(1, "{s}: v{d}", .{
+                    tr(lang, "Settings revision", "配置版本"),
+                    self.stored.version,
+                }), "caption");
+                frame.addText("vcs.preview.projects", frame.fmtLine(2, "{s}: {d}", .{
+                    tr(lang, "Saved bookmarks", "已保存书签"),
+                    self.stored.count,
+                }), "caption");
+                break :blk tr(lang, "General Summary", "常规摘要");
+            },
+        };
+        frame.card = ui.node(ui.NodeKind.group);
+        frame.card.id = abi.view("vcs.side-preview.card");
+        frame.card.text = .{ .present = 1, .value = abi.view(card_title) };
+        frame.card.bordered = .{ .present = 1, .value = 1 };
+        frame.card.gap = .{ .present = 1, .value = 6 };
+        ui.withChildren(&frame.card, frame.nodes[0..frame.line_count]);
+
+        frame.root = ui.node(ui.NodeKind.stack);
+        frame.root.id = abi.view("vcs.side-preview.root");
+        frame.root.gap = .{ .present = 1, .value = 8 };
+        ui.withChildren(&frame.root, (&frame.card)[0..1]);
+
+        frame.tree = std.mem.zeroes(ui.Tree);
+        frame.tree.size = @sizeOf(ui.Tree);
+        frame.tree.root = &frame.root;
+    }
+
+    noinline fn syncSidePreview(self: *Settings) void {
+        const pages_v2 = self.pages_v2 orelse return;
+        if (!self.active or self.page == 0) return;
+        const lang = self.stored.locale.language();
+        if (pages_v2.set_status) |set_status| {
+            const busy = self.pending != 0 or self.picker_request != 0 or self.checkingProject() or self.externalBusy() or self.route.busy();
+            const is_err = self.poisoned or switch (self.status) {
+                .sync_failed, .render_failed, .command_failed, .grants_failed, .remotes_failed, .client_failed, .browser_failed, .route_failed, .identity_failed => true,
+                else => false,
+            };
+            const is_warn = switch (self.status) {
+                .conflict, .invalid, .rejected => true,
+                else => false,
+            };
+            const kind: u32 = if (busy)
+                raw.PULSE_SETTINGS_STATUS_SAVING
+            else if (is_err)
+                raw.PULSE_SETTINGS_STATUS_ERROR
+            else if (is_warn)
+                raw.PULSE_SETTINGS_STATUS_WARNING
+            else if (self.loaded)
+                raw.PULSE_SETTINGS_STATUS_SAVED
+            else
+                raw.PULSE_SETTINGS_STATUS_NONE;
+            const text: []const u8 = if (busy)
+                tr(lang, "Syncing", "同步中")
+            else if (is_err)
+                tr(lang, "Error", "错误")
+            else if (is_warn)
+                tr(lang, "Attention", "需注意")
+            else if (self.loaded)
+                tr(lang, "Synced", "已同步")
+            else
+                "";
+            _ = set_status(pages_v2.context, self.page, kind, abi.view(text));
+        }
+        if (pages_v2.set_side_preview) |set_preview| {
+            const frame = std.heap.page_allocator.create(SidePreviewFrame) catch return;
+            defer std.heap.page_allocator.destroy(frame);
+            self.buildSidePreview(frame);
+            _ = set_preview(pages_v2.context, self.page, &frame.tree, 280);
+        }
     }
 
     fn render(self: *Settings) void {
@@ -1306,6 +1491,7 @@ pub const Settings = struct {
             return;
         };
         self.render_ok = true;
+        self.syncSidePreview();
     }
 
     // Only replace the saved field, or all fields on explicit reload.
@@ -2327,6 +2513,7 @@ pub const Settings = struct {
             self.wake = null;
         }
         self.pages = null;
+        self.pages_v2 = null;
         self.resources = null;
         self.picker = null;
         self.route.table = null;
@@ -2359,6 +2546,8 @@ pub const Settings = struct {
         self.grant_job = null;
         self.grant_review = null;
         self.grant_revoke_pending = false;
+        self.pages = null;
+        self.pages_v2 = null;
         self.panel = null;
         self.page = 0;
         self.pending = 0;
@@ -3035,4 +3224,80 @@ test "settings tabs, search reset, provider kind cycling, and grant_review reset
     try owner.clearSelection();
     try std.testing.expect(owner.grant_review == null);
     try std.testing.expect(owner.index_review == null);
+}
+
+test "VCS settings V2 side preview and status pill reflect sections and status" {
+    const Hook = struct {
+        status_calls: usize = 0,
+        preview_calls: usize = 0,
+        last_kind: u32 = 0,
+        last_width: u32 = 0,
+
+        fn setStatus(ctx: ?*anyopaque, page: u64, kind: u32, text: abi.StringView) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 9) return abi.error_argument;
+            _ = text;
+            self.status_calls += 1;
+            self.last_kind = kind;
+            return abi.ok;
+        }
+
+        fn setPreview(ctx: ?*anyopaque, page: u64, tree: ?*const raw.PulseUiModelTree, width_dip: u32) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 9 or tree == null or tree.?.root == null) return abi.error_argument;
+            self.preview_calls += 1;
+            self.last_width = width_dip;
+            return abi.ok;
+        }
+    };
+    const root = if (builtin.os.tag == .windows) "C:\\work\\repo" else "/work/repo";
+    var item = try Project.make(root, "https://github.com/org/repo");
+    item.favorite = true;
+    item.kind = .git;
+    var hook: Hook = .{};
+    var fixture: SettingsFixture = .{ .input = "" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .render_ok = true,
+        .page = 9,
+        .pages_v2 = .{
+            .size = @sizeOf(raw.PulseSettingsPagesV2),
+            .version = raw.PULSE_SETTINGS_PAGES_VERSION_2,
+            .context = &hook,
+            .set_status = &Hook.setStatus,
+            .set_side_preview = &Hook.setPreview,
+        },
+    };
+    owner.stored.projects[0] = item;
+    owner.stored.count = 1;
+    owner.stored.version = 3;
+    owner.edit_key = item.key;
+
+    const frame = try std.testing.allocator.create(Settings.SidePreviewFrame);
+    defer std.testing.allocator.destroy(frame);
+    for ([_]Section{ .projects, .tools, .general }) |sec| {
+        owner.section = sec;
+        owner.buildSidePreview(frame);
+        try std.testing.expect(frame.line_count > 0);
+        owner.syncSidePreview();
+    }
+    try std.testing.expectEqual(@as(usize, 3), hook.status_calls);
+    try std.testing.expectEqual(@as(usize, 3), hook.preview_calls);
+    try std.testing.expectEqual(@as(u32, 280), hook.last_width);
+    try std.testing.expectEqual(@as(u32, raw.PULSE_SETTINGS_STATUS_SAVED), hook.last_kind);
+
+    owner.status = .conflict;
+    owner.syncSidePreview();
+    try std.testing.expectEqual(@as(u32, raw.PULSE_SETTINGS_STATUS_WARNING), hook.last_kind);
+
+    owner.status = .sync_failed;
+    owner.syncSidePreview();
+    try std.testing.expectEqual(@as(u32, raw.PULSE_SETTINGS_STATUS_ERROR), hook.last_kind);
 }

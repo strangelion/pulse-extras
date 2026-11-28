@@ -35,6 +35,7 @@ const commands = [_][]const u8{ "companion.library", "companion.running", "compa
 const Instance = struct {
     host: host_mod.Host,
     pages: ?raw.PulseSettingsPagesV1 = null,
+    pages_v2: ?raw.PulseSettingsPagesV2 = null,
     page: u64 = 0,
     panel: ?ui.Panel = null,
     resources: ?raw.PulseResourcesV1 = null,
@@ -1355,6 +1356,159 @@ fn rejectMarketImage(instance: *Instance) void {
     instance.market_image_rejected = true;
 }
 
+const SidePreviewFrame = struct {
+    nodes: [10]ui.Node = undefined,
+    root: ui.Node = undefined,
+    card: ui.Node = undefined,
+    tree: ui.Tree = undefined,
+    lines: [8][192]u8 = undefined,
+    line_count: usize = 0,
+
+    fn addText(self: *SidePreviewFrame, id: []const u8, body: []const u8, is_caption: bool) void {
+        if (self.line_count >= self.nodes.len) return;
+        self.nodes[self.line_count] = if (is_caption) captionLabel(id, body) else label(id, body);
+        self.line_count += 1;
+    }
+
+    fn fmtLine(self: *SidePreviewFrame, slot: usize, comptime fmt: []const u8, args: anytype) []const u8 {
+        return std.fmt.bufPrint(&self.lines[slot], fmt, args) catch "";
+    }
+};
+
+noinline fn fillSidePreview(instance: *const Instance, frame: *SidePreviewFrame) void {
+    frame.line_count = 0;
+    const card_title: []const u8 = switch (instance.section) {
+        .library => blk: {
+            if (librarySelectedIndex(instance)) |idx| {
+                const row = &instance.library_snapshot.rows[idx];
+                frame.addText("preview.lib.id", frame.fmtLine(0, "#{d} · {s}", .{ row.id, row.sourceId() }), false);
+                frame.addText("preview.lib.fav", frame.fmtLine(1, "收藏：{s} · 校验：{s}", .{
+                    if (row.favorite) "已收藏" else "否",
+                    if (row.paired) "双摘要记录" else "待核验",
+                }), true);
+                frame.addText("preview.lib.profile", frame.fmtLine(2, "默认配置：{d}% · {s} · {s}", .{
+                    row.default_profile.scale,
+                    if (row.default_profile.topmost) "置顶" else "普通层级",
+                    if (row.default_profile.reduced) "低动态" else "标准动画",
+                }), true);
+                if (row.tag_count != 0) {
+                    frame.addText("preview.lib.tags", frame.fmtLine(3, "标签（{d}）：{s}", .{ row.tag_count, row.first_tag[0..row.first_tag_len] }), true);
+                }
+                if (instance.library_detail) |*detail| {
+                    if (detail.id == row.id) {
+                        frame.addText("preview.lib.detail", frame.fmtLine(4, "已核验：{s} · V{d} · {d} 动作", .{ detail.detail.name[0..detail.detail.name_len], detail.detail.version, detail.detail.activities }), true);
+                    }
+                }
+            } else {
+                frame.addText("preview.lib.empty", "未选中素材", false);
+                frame.addText("preview.lib.summary", frame.fmtLine(0, "本地已索引 {d} 项 · 运行中 {d} 个实例", .{ instance.library_snapshot.total, instance.running_rows.count }), true);
+                frame.addText("preview.lib.hint", "支持导入 OpenPets、Shimeji (shime*.png)、GIF 动图和 PNG 精灵图。", true);
+            }
+            break :blk "素材预览";
+        },
+        .running => blk: {
+            var hidden_count: usize = 0;
+            for (instance.running_rows.sources[0..instance.running_rows.count]) |src| {
+                if (src.visibility == .hidden) hidden_count += 1;
+            }
+            frame.addText("preview.run.count", frame.fmtLine(0, "运行中：{d} / {d} 实例", .{ instance.running_rows.count, instance.runtime_limits.instances }), false);
+            frame.addText("preview.run.hidden", frame.fmtLine(1, "已隐藏：{d} · 内存上限：{d} MiB", .{ hidden_count, instance.runtime_limits.commit_mib }), true);
+            frame.addText("preview.run.policy", frame.fmtLine(2, "自动恢复：{s} · 并发上限：{d}", .{
+                if (instance.runtime_policy.automatic) "开启" else "关闭",
+                instance.saved,
+            }), true);
+            frame.addText("preview.run.status", instance.runtime_status, true);
+            break :blk "运行摘要";
+        },
+        .market => blk: {
+            if (instance.market_image_test) {
+                frame.nodes[frame.line_count] = preview3Image("preview.market.img", preview3_fixture, "预览测试图");
+                frame.line_count += 1;
+            }
+            if (instance.market_snapshot.result) |*result| {
+                const written = @min(result.summary.written, instance.market_snapshot.rows.len);
+                if (instance.market_selected) |sel| {
+                    if (sel < written) {
+                        const row = &instance.market_snapshot.rows[sel];
+                        frame.addText("preview.mkt.name", row.displayName(), false);
+                        frame.addText("preview.mkt.source", frame.fmtLine(0, "来源 ID：{s}", .{row.sourceId()}), true);
+                        if (instance.market_detail) |*detail| {
+                            frame.addText("preview.mkt.ver", frame.fmtLine(1, "V{d} · {s} · {s}", .{
+                                detail.version,
+                                if (detail.compatible) "初步兼容" else "暂不兼容",
+                                if (detail.installable) "可申请安装" else "仅查看",
+                            }), true);
+                        }
+                    } else {
+                        frame.addText("preview.mkt.total", frame.fmtLine(0, "目录匹配 {d} 项", .{result.summary.total}), false);
+                    }
+                } else {
+                    frame.addText("preview.mkt.total", frame.fmtLine(0, "目录匹配 {d} 项 · 队列 {d} 项", .{ result.summary.total, instance.market_queue.count }), false);
+                }
+            } else {
+                frame.addText("preview.mkt.idle", instance.market_status, true);
+            }
+            break :blk "市场预览";
+        },
+        .global => blk: {
+            frame.addText("preview.glb.conc", frame.fmtLine(0, "市场下载并发：{d}", .{instance.saved}), false);
+            frame.addText("preview.glb.limits", frame.fmtLine(1, "实例上限：{d} · 内存上限：{d} MiB", .{ instance.runtime_limits.instances, instance.runtime_limits.commit_mib }), true);
+            frame.addText("preview.glb.diag", instance.diagnostic_status, true);
+            break :blk "全局配置摘要";
+        },
+    };
+    frame.card = ui.node(ui.NodeKind.group);
+    frame.card.id = abi.view("companion.side-preview.card");
+    frame.card.text = .{ .present = 1, .value = abi.view(card_title) };
+    frame.card.gap = .{ .present = 1, .value = 6 };
+    ui.withChildren(&frame.card, frame.nodes[0..frame.line_count]);
+
+    frame.root = ui.node(ui.NodeKind.stack);
+    frame.root.id = abi.view("companion.side-preview.root");
+    frame.root.gap = .{ .present = 1, .value = 8 };
+    ui.withChildren(&frame.root, (&frame.card)[0..1]);
+
+    frame.tree = std.mem.zeroes(ui.Tree);
+    frame.tree.size = @sizeOf(ui.Tree);
+    frame.tree.root = &frame.root;
+}
+
+noinline fn syncSidePreview(instance: *Instance) void {
+    const pages_v2 = instance.pages_v2 orelse return;
+    if (!instance.active or instance.page == 0) return;
+    if (pages_v2.set_status) |set_status| {
+        const busy = instance.pending != 0 or instance.task_id != 0 or runtimeBusy(instance);
+        const has_err = instance.work_error != null or instance.runtime_error != null;
+        const kind: u32 = if (busy)
+            raw.PULSE_SETTINGS_STATUS_SAVING
+        else if (has_err)
+            raw.PULSE_SETTINGS_STATUS_ERROR
+        else if (config.runtime_sha256.len != 64)
+            raw.PULSE_SETTINGS_STATUS_WARNING
+        else if (instance.loaded)
+            raw.PULSE_SETTINGS_STATUS_SAVED
+        else
+            raw.PULSE_SETTINGS_STATUS_NONE;
+        const pill: []const u8 = if (busy)
+            "处理中"
+        else if (has_err)
+            "上次操作失败"
+        else if (config.runtime_sha256.len != 64)
+            "未打包运行时"
+        else if (instance.loaded)
+            "已同步"
+        else
+            "";
+        _ = set_status(pages_v2.context, instance.page, kind, abi.view(pill));
+    }
+    if (pages_v2.set_side_preview) |set_preview| {
+        const frame = allocator.create(SidePreviewFrame) catch return;
+        defer allocator.destroy(frame);
+        fillSidePreview(instance, frame);
+        _ = set_preview(pages_v2.context, instance.page, &frame.tree, 300);
+    }
+}
+
 fn refresh(instance: *Instance) void {
     if (!instance.active) return;
     if (instance.panel) |*panel| {
@@ -1397,6 +1551,7 @@ fn refresh(instance: *Instance) void {
             } else return;
         };
         instance.library_render_ok = instance.section == .library and instance.library_loaded;
+        syncSidePreview(instance);
     }
 }
 
@@ -4062,6 +4217,7 @@ fn close(instance: *Instance) host_mod.Error!void {
     instance.page = 0;
     instance.panel = null;
     instance.pages = null;
+    instance.pages_v2 = null;
     instance.subscriptions = @splat(0);
     instance.resources = null;
     instance.loaded = false;
@@ -4103,6 +4259,10 @@ fn open(instance: *Instance) host_mod.Error!void {
         try host_mod.mapStatus(query_status);
         if (table.size < @sizeOf(ui.TableV1) or table.version < ui.version_1) return error.Abi;
         instance.panel = .{ .table = table, .id = instance.page };
+        instance.pages_v2 = try instance.host.queryOptional(raw.PulseSettingsPagesV2, raw.PULSE_SETTINGS_PAGES_INTERFACE_NAME, raw.PULSE_SETTINGS_PAGES_VERSION_2);
+        if (instance.pages_v2) |pages_v2| {
+            if (pages_v2.set_status == null and pages_v2.set_side_preview == null) instance.pages_v2 = null;
+        }
     } else {
         diag.event("companion-workspace-fallback");
         instance.panel = try ui.Panel.open(instance.host, title, &tree);
@@ -4158,6 +4318,7 @@ fn open(instance: *Instance) host_mod.Error!void {
     }
     if (instance.resources != null) {
         load(instance);
+        syncSidePreview(instance);
     } else {
         instance.status = "宿主设置接口不可用";
         refresh(instance);
@@ -4860,4 +5021,64 @@ test "native policy fields use canonical booleans and reject injected records" {
     }
     try std.testing.expectEqual(ui.NodeKind.checkbox, content.policy_nodes[0].type);
     try std.testing.expectEqual(@as(u32, 0), content.policy_nodes[0].enabled.value);
+}
+
+test "settings V2 side preview builds read-only summaries across all sections" {
+    const Hook = struct {
+        status_calls: usize = 0,
+        preview_calls: usize = 0,
+        last_kind: u32 = 0,
+        last_width: u32 = 0,
+        last_children: u32 = 0,
+
+        fn setStatus(ctx: ?*anyopaque, page: u64, kind: u32, text: abi.StringView) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 42) return abi.error_argument;
+            _ = text;
+            self.status_calls += 1;
+            self.last_kind = kind;
+            return abi.ok;
+        }
+
+        fn setPreview(ctx: ?*anyopaque, page: u64, tree: ?*const raw.PulseUiModelTree, width_dip: u32) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 42 or tree == null or tree.?.root == null) return abi.error_argument;
+            self.preview_calls += 1;
+            self.last_width = width_dip;
+            self.last_children = tree.?.root.*.children.count;
+            return abi.ok;
+        }
+    };
+    var hook: Hook = .{};
+    const instance = try std.testing.allocator.create(Instance);
+    defer std.testing.allocator.destroy(instance);
+    instance.* = .{
+        .host = undefined,
+        .active = true,
+        .loaded = true,
+        .page = 42,
+        .pages_v2 = .{
+            .size = @sizeOf(raw.PulseSettingsPagesV2),
+            .version = raw.PULSE_SETTINGS_PAGES_VERSION_2,
+            .context = &hook,
+            .set_status = &Hook.setStatus,
+            .set_side_preview = &Hook.setPreview,
+        },
+    };
+    const frame = try std.testing.allocator.create(SidePreviewFrame);
+    defer std.testing.allocator.destroy(frame);
+    for ([_]Section{ .library, .running, .market, .global }) |sec| {
+        instance.section = sec;
+        fillSidePreview(instance, frame);
+        try std.testing.expect(frame.line_count > 0);
+        try std.testing.expectEqual(@as(u32, 1), frame.root.children.count);
+        syncSidePreview(instance);
+    }
+    try std.testing.expectEqual(@as(usize, 4), hook.status_calls);
+    try std.testing.expectEqual(@as(usize, 4), hook.preview_calls);
+    try std.testing.expectEqual(@as(u32, 300), hook.last_width);
+    try std.testing.expectEqual(@as(u32, 1), hook.last_children);
+    instance.work_error = error.InvalidFormat;
+    syncSidePreview(instance);
+    try std.testing.expectEqual(@as(u32, raw.PULSE_SETTINGS_STATUS_ERROR), hook.last_kind);
 }
