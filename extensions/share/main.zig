@@ -133,9 +133,15 @@ fn destroy(raw_instance: ?*anyopaque) callconv(.c) void {
     self.active = false;
     if (self.command_id != 0) self.menu.unregister(self.command_id) catch |err| switch (err) {
         error.State => {},
-        else => diag.status("share-command-unregister", @intFromError(err)),
+        else => {
+            diag.status("share-command-unregister", @intFromError(err));
+            return;
+        },
     };
-    self.legacy.close() catch |err| diag.status("share-legacy-destroy", @intFromError(err));
+    self.legacy.close() catch |err| {
+        diag.status("share-legacy-destroy", @intFromError(err));
+        return;
+    };
     if (self.task) |*task| task.retireAtHostDestroy();
     allocator.destroy(self);
 }

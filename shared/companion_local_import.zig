@@ -105,6 +105,17 @@ fn readNativeSourceId(io: std.Io, dir: std.Io.Dir, requested: []const u8, out: *
     return assets.discoverSourceId(allocator, bytes, requested, out);
 }
 
+fn shouldFallbackZipConvert(extract_err: anyerror, had_owned_root: bool, archive_size: u64) bool {
+    if (had_owned_root or archive_size > formats.max_source_bytes) return false;
+    return switch (extract_err) {
+        // Strict OpenPets inspection rejects single-file GIF/PNG ZIPs (count < 2)
+        // and large Shimeji packs (count > max_entries) with ResourceLimit before
+        // any extraction begins. Allow bounded non-native conversion in that case.
+        error.InvalidArchive, error.UnsupportedArchive, error.UnsafePath, error.DuplicatePath, error.ResourceLimit => true,
+        else => false,
+    };
+}
+
 // A user-selected ZIP, GIF, or PNG is borrowed read-only. All extracted or
 // converted files are created exclusively in a private staging directory,
 // never beside the source file.
@@ -149,12 +160,9 @@ pub fn runArchive(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe
                     break :inner error.CleanupFailed;
                 };
                 // Once strict extraction began, a corrupt/incomplete native package
-                // cannot be retried as another format. Resource/I/O failures also
-                // must not trigger a second expensive decode attempt.
-                switch (extract_err) {
-                    error.InvalidArchive, error.UnsupportedArchive, error.UnsafePath, error.DuplicatePath => if (had_owned_root) break :inner extract_err,
-                    else => break :inner extract_err,
-                }
+                // cannot be retried as another format. Oversized archives and I/O
+                // failures also must not trigger a second expensive decode attempt.
+                if (!shouldFallbackZipConvert(extract_err, had_owned_root, stat.size)) break :inner extract_err;
                 used_converted = true;
                 _ = formats.convertZipToClassic(io, std.heap.page_allocator, archive, scratch, converted_id) catch |err| break :inner err;
             }
@@ -332,4 +340,13 @@ pub fn describeManaged(io: std.Io, owner: *runtime.Owner, private: [:0]const u16
     try runner.checkDrained();
     try cancel.check();
     return outcome;
+}
+
+test "shouldFallbackZipConvert admits bounded pre-extraction format mismatches only" {
+    try std.testing.expect(shouldFallbackZipConvert(error.ResourceLimit, false, 1024));
+    try std.testing.expect(shouldFallbackZipConvert(error.UnsafePath, false, formats.max_source_bytes));
+    try std.testing.expect(!shouldFallbackZipConvert(error.ResourceLimit, false, formats.max_source_bytes + 1));
+    try std.testing.expect(!shouldFallbackZipConvert(error.ResourceLimit, true, 1024));
+    try std.testing.expect(!shouldFallbackZipConvert(error.Io, false, 1024));
+    try std.testing.expect(!shouldFallbackZipConvert(error.CorruptPayload, false, 1024));
 }

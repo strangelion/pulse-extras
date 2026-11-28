@@ -34,6 +34,7 @@ def is_companion(path: str) -> bool:
     return path.startswith(("shared/companion/", "tests/companion/")) or path in (
         "shared/companion_host.zig", "shared/companion_group.zig",
         "shared/companion_catalog_store.zig", "shared/companion_import_integration.zig",
+        "shared/companion_preferences_write.zig",
     )
 
 

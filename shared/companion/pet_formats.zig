@@ -278,7 +278,7 @@ fn paethPredictor(a: u8, b: u8, c: u8) u8 {
     return c;
 }
 
-/// Pure-Zig bounded PNG decoder (8-bit Gray/RGB/Indexed/GrayA/RGBA, non-interlaced).
+/// Pure-Zig bounded PNG decoder (8/16-bit Gray/RGB/Indexed/GrayA/RGBA, non-interlaced and Adam7).
 pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     if (bytes.len < 33 or bytes.len > max_image_bytes) return error.InvalidFormat;
     const sig = [_]u8{ 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
@@ -289,12 +289,13 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     var height: u32 = 0;
     var bit_depth: u8 = 0;
     var color_type: u8 = 0;
+    var interlace: u8 = 0;
     var got_ihdr = false;
     var palette: [256][3]u8 = @splat(.{ 0, 0, 0 });
     var palette_len: usize = 0;
     var trns_alpha: [256]u8 = @splat(255);
-    var trns_rgb: ?[3]u8 = null;
-    var trns_gray: ?u8 = null;
+    var trns_rgb: ?[3]u16 = null;
+    var trns_gray: ?u16 = null;
 
     var idat: std.ArrayListUnmanaged(u8) = .empty;
     defer idat.deinit(allocator);
@@ -320,11 +321,15 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
             color_type = data[9];
             const compression = data[10];
             const filter = data[11];
-            const interlace = data[12];
+            interlace = data[12];
             if (width == 0 or height == 0 or width > max_image_dim or height > max_image_dim) return error.ResourceLimit;
-            if (compression != 0 or filter != 0 or interlace != 0) return error.UnsupportedFormat;
-            if (bit_depth != 8 and !(color_type == 3 and (bit_depth == 1 or bit_depth == 2 or bit_depth == 4))) return error.UnsupportedFormat;
-            if (color_type != 0 and color_type != 2 and color_type != 3 and color_type != 4 and color_type != 6) return error.UnsupportedFormat;
+            if (compression != 0 or filter != 0 or (interlace != 0 and interlace != 1)) return error.UnsupportedFormat;
+            const valid_depth = switch (color_type) {
+                0, 2, 4, 6 => bit_depth == 8 or bit_depth == 16,
+                3 => bit_depth == 1 or bit_depth == 2 or bit_depth == 4 or bit_depth == 8,
+                else => false,
+            };
+            if (!valid_depth) return error.UnsupportedFormat;
             got_ihdr = true;
         } else if (std.mem.eql(u8, tag, "PLTE")) {
             if (!got_ihdr or len == 0 or len % 3 != 0 or len / 3 > 256) return error.InvalidFormat;
@@ -338,9 +343,13 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
                 if (len > 256) return error.InvalidFormat;
                 for (0..len) |i| trns_alpha[i] = data[i];
             } else if (color_type == 2 and len == 6) {
-                trns_rgb = .{ data[1], data[3], data[5] };
+                trns_rgb = .{
+                    (@as(u16, data[0]) << 8) | data[1],
+                    (@as(u16, data[2]) << 8) | data[3],
+                    (@as(u16, data[4]) << 8) | data[5],
+                };
             } else if (color_type == 0 and len == 2) {
-                trns_gray = data[1];
+                trns_gray = (@as(u16, data[0]) << 8) | data[1];
             }
         } else if (std.mem.eql(u8, tag, "IDAT")) {
             if (!got_ihdr) return error.InvalidFormat;
@@ -362,11 +371,31 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
         6 => 4,
         else => return error.UnsupportedFormat,
     };
-    const bits_per_pixel = channels * bit_depth;
-    const row_bytes: usize = (@as(usize, width) * bits_per_pixel + 7) / 8;
+    const bits_per_pixel: usize = channels * bit_depth;
     const filter_bpp: usize = @max(@as(usize, 1), bits_per_pixel / 8);
-    const raw_len: usize = @as(usize, height) * (1 + row_bytes);
-    if (raw_len > 32 * 1024 * 1024) return error.ResourceLimit;
+
+    const adam7_x0 = [_]usize{ 0, 4, 0, 2, 0, 1, 0 };
+    const adam7_y0 = [_]usize{ 0, 0, 4, 0, 2, 0, 1 };
+    const adam7_dx = [_]usize{ 8, 8, 4, 4, 2, 2, 1 };
+    const adam7_dy = [_]usize{ 8, 8, 8, 4, 4, 2, 2 };
+
+    var raw_len: usize = 0;
+    var max_row_bytes: usize = 0;
+    if (interlace == 0) {
+        const row_bytes: usize = (@as(usize, width) * bits_per_pixel + 7) / 8;
+        raw_len = @as(usize, height) * (1 + row_bytes);
+        max_row_bytes = row_bytes;
+    } else {
+        for (0..7) |pass| {
+            if (width <= adam7_x0[pass] or height <= adam7_y0[pass]) continue;
+            const pw: usize = (width - adam7_x0[pass] + adam7_dx[pass] - 1) / adam7_dx[pass];
+            const ph: usize = (height - adam7_y0[pass] + adam7_dy[pass] - 1) / adam7_dy[pass];
+            const row_bytes: usize = (pw * bits_per_pixel + 7) / 8;
+            raw_len += ph * (1 + row_bytes);
+            if (row_bytes > max_row_bytes) max_row_bytes = row_bytes;
+        }
+    }
+    if (raw_len > 36 * 1024 * 1024) return error.ResourceLimit;
 
     const raw = allocator.alloc(u8, raw_len) catch return error.OutOfMemory;
     defer allocator.free(raw);
@@ -380,84 +409,127 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     const pixels = allocator.alloc(u8, @as(usize, width) * @as(usize, height) * 4) catch return error.OutOfMemory;
     errdefer allocator.free(pixels);
 
-    const prev_row = allocator.alloc(u8, row_bytes) catch return error.OutOfMemory;
+    const prev_row = allocator.alloc(u8, max_row_bytes) catch return error.OutOfMemory;
     defer allocator.free(prev_row);
-    @memset(prev_row, 0);
-
-    const cur_row = allocator.alloc(u8, row_bytes) catch return error.OutOfMemory;
+    const cur_row = allocator.alloc(u8, max_row_bytes) catch return error.OutOfMemory;
     defer allocator.free(cur_row);
 
-    for (0..height) |y| {
-        const src_row = raw[y * (1 + row_bytes) ..];
-        const filter_type = src_row[0];
-        const filtered = src_row[1 .. 1 + row_bytes];
-        for (0..row_bytes) |i| {
-            const left: u8 = if (i >= filter_bpp) cur_row[i - filter_bpp] else 0;
-            const up: u8 = prev_row[i];
-            const up_left: u8 = if (i >= filter_bpp) prev_row[i - filter_bpp] else 0;
-            cur_row[i] = switch (filter_type) {
-                0 => filtered[i],
-                1 => filtered[i] +% left,
-                2 => filtered[i] +% up,
-                3 => filtered[i] +% @as(u8, @intCast((@as(u16, left) + @as(u16, up)) / 2)),
-                4 => filtered[i] +% paethPredictor(left, up, up_left),
-                else => return error.CorruptPayload,
-            };
-        }
+    const pass_count: usize = if (interlace == 0) 1 else 7;
+    var raw_off: usize = 0;
+    for (0..pass_count) |pass| {
+        const x0: usize = if (interlace == 0) 0 else adam7_x0[pass];
+        const y0: usize = if (interlace == 0) 0 else adam7_y0[pass];
+        const dx: usize = if (interlace == 0) 1 else adam7_dx[pass];
+        const dy: usize = if (interlace == 0) 1 else adam7_dy[pass];
+        if (width <= x0 or height <= y0) continue;
+        const pw: usize = if (interlace == 0) width else (width - x0 + dx - 1) / dx;
+        const ph: usize = if (interlace == 0) height else (height - y0 + dy - 1) / dy;
+        const row_bytes: usize = (pw * bits_per_pixel + 7) / 8;
+        @memset(prev_row[0..row_bytes], 0);
 
-        const dst_row = pixels[y * @as(usize, width) * 4 ..];
-        for (0..width) |x| {
-            const dst = dst_row[x * 4 ..][0..4];
-            switch (color_type) {
-                6 => @memcpy(dst, cur_row[x * 4 ..][0..4]),
-                2 => {
-                    const r = cur_row[x * 3];
-                    const g = cur_row[x * 3 + 1];
-                    const b = cur_row[x * 3 + 2];
-                    const a: u8 = if (trns_rgb) |t| (if (t[0] == r and t[1] == g and t[2] == b) 0 else 255) else 255;
-                    dst.* = .{ r, g, b, a };
-                },
-                0 => {
-                    const v = cur_row[x];
-                    const a: u8 = if (trns_gray) |t| (if (t == v) 0 else 255) else 255;
-                    dst.* = .{ v, v, v, a };
-                },
-                4 => {
-                    const v = cur_row[x * 2];
-                    dst.* = .{ v, v, v, cur_row[x * 2 + 1] };
-                },
-                3 => {
-                    const index: usize = switch (bit_depth) {
-                        8 => cur_row[x],
-                        4 => (cur_row[x / 2] >> @intCast(4 * (1 - (x & 1)))) & 0x0f,
-                        2 => (cur_row[x / 4] >> @intCast(2 * (3 - (x & 3)))) & 0x03,
-                        1 => (cur_row[x / 8] >> @intCast(7 - (x & 7))) & 0x01,
-                        else => 0,
-                    };
-                    if (index >= palette_len) return error.CorruptPayload;
-                    const rgb = palette[index];
-                    dst.* = .{ rgb[0], rgb[1], rgb[2], trns_alpha[index] };
-                },
-                else => return error.UnsupportedFormat,
+        for (0..ph) |py| {
+            const src_row = raw[raw_off..];
+            raw_off += 1 + row_bytes;
+            const filter_type = src_row[0];
+            const filtered = src_row[1 .. 1 + row_bytes];
+            for (0..row_bytes) |i| {
+                const left: u8 = if (i >= filter_bpp) cur_row[i - filter_bpp] else 0;
+                const up: u8 = prev_row[i];
+                const up_left: u8 = if (i >= filter_bpp) prev_row[i - filter_bpp] else 0;
+                cur_row[i] = switch (filter_type) {
+                    0 => filtered[i],
+                    1 => filtered[i] +% left,
+                    2 => filtered[i] +% up,
+                    3 => filtered[i] +% @as(u8, @intCast((@as(u16, left) + @as(u16, up)) / 2)),
+                    4 => filtered[i] +% paethPredictor(left, up, up_left),
+                    else => return error.CorruptPayload,
+                };
             }
+
+            const y: usize = y0 + py * dy;
+            const dst_row = pixels[y * @as(usize, width) * 4 ..];
+            for (0..pw) |px| {
+                const x: usize = x0 + px * dx;
+                const dst = dst_row[x * 4 ..][0..4];
+                switch (color_type) {
+                    6 => if (bit_depth == 8) {
+                        @memcpy(dst, cur_row[px * 4 ..][0..4]);
+                    } else {
+                        dst.* = .{ cur_row[px * 8], cur_row[px * 8 + 2], cur_row[px * 8 + 4], cur_row[px * 8 + 6] };
+                    },
+                    2 => if (bit_depth == 8) {
+                        const r = cur_row[px * 3];
+                        const g = cur_row[px * 3 + 1];
+                        const b = cur_row[px * 3 + 2];
+                        const a: u8 = if (trns_rgb) |t| (if (t[0] == r and t[1] == g and t[2] == b) 0 else 255) else 255;
+                        dst.* = .{ r, g, b, a };
+                    } else {
+                        const r16 = (@as(u16, cur_row[px * 6]) << 8) | cur_row[px * 6 + 1];
+                        const g16 = (@as(u16, cur_row[px * 6 + 2]) << 8) | cur_row[px * 6 + 3];
+                        const b16 = (@as(u16, cur_row[px * 6 + 4]) << 8) | cur_row[px * 6 + 5];
+                        const a: u8 = if (trns_rgb) |t| (if (t[0] == r16 and t[1] == g16 and t[2] == b16) 0 else 255) else 255;
+                        dst.* = .{ cur_row[px * 6], cur_row[px * 6 + 2], cur_row[px * 6 + 4], a };
+                    },
+                    0 => if (bit_depth == 8) {
+                        const v = cur_row[px];
+                        const a: u8 = if (trns_gray) |t| (if (t == v) 0 else 255) else 255;
+                        dst.* = .{ v, v, v, a };
+                    } else {
+                        const v16 = (@as(u16, cur_row[px * 2]) << 8) | cur_row[px * 2 + 1];
+                        const v = cur_row[px * 2];
+                        const a: u8 = if (trns_gray) |t| (if (t == v16) 0 else 255) else 255;
+                        dst.* = .{ v, v, v, a };
+                    },
+                    4 => if (bit_depth == 8) {
+                        const v = cur_row[px * 2];
+                        dst.* = .{ v, v, v, cur_row[px * 2 + 1] };
+                    } else {
+                        const v = cur_row[px * 4];
+                        dst.* = .{ v, v, v, cur_row[px * 4 + 2] };
+                    },
+                    3 => {
+                        const index: usize = switch (bit_depth) {
+                            8 => cur_row[px],
+                            4 => (cur_row[px / 2] >> @intCast(4 * (1 - (px & 1)))) & 0x0f,
+                            2 => (cur_row[px / 4] >> @intCast(2 * (3 - (px & 3)))) & 0x03,
+                            1 => (cur_row[px / 8] >> @intCast(7 - (px & 7))) & 0x01,
+                            else => 0,
+                        };
+                        if (index >= palette_len) return error.CorruptPayload;
+                        const rgb = palette[index];
+                        dst.* = .{ rgb[0], rgb[1], rgb[2], trns_alpha[index] };
+                    },
+                    else => return error.UnsupportedFormat,
+                }
+            }
+            @memcpy(prev_row[0..row_bytes], cur_row[0..row_bytes]);
         }
-        @memcpy(prev_row, cur_row);
     }
 
     return .{ .width = width, .height = height, .pixels = pixels };
 }
+
+const GifLzwTables = struct {
+    prefix: [4096]u16,
+    suffix: [4096]u8,
+    stack: [4096]u8,
+};
 
 fn decodeGifLzw(allocator: std.mem.Allocator, min_code_size: u8, subblocks: []const u8, expected: usize) Error![]u8 {
     if (min_code_size < 2 or min_code_size > 8) return error.CorruptPayload;
     const clear_code: u16 = @as(u16, 1) << @intCast(min_code_size);
     const eoi_code: u16 = clear_code + 1;
 
-    var prefix: [4096]u16 = undefined;
-    var suffix: [4096]u8 = undefined;
-    var stack: [4096]u8 = undefined;
+    const tables = allocator.create(GifLzwTables) catch return error.OutOfMemory;
+    defer allocator.destroy(tables);
+    const prefix = &tables.prefix;
+    const suffix = &tables.suffix;
+    const stack = &tables.stack;
 
     const out = allocator.alloc(u8, expected) catch return error.OutOfMemory;
     errdefer allocator.free(out);
+    // Zero-initialize so early EOI or truncated subblocks never expose uninitialized heap bytes.
+    @memset(out, 0);
     var out_pos: usize = 0;
 
     var code_size: u5 = @intCast(min_code_size + 1);
@@ -884,14 +956,31 @@ fn retainFrameBytes(used: *usize, size: usize) Error!void {
 }
 
 fn parseShimejiIndex(leaf: []const u8) ?u8 {
-    if (leaf.len < 12 or !std.ascii.endsWithIgnoreCase(leaf, ".png")) return null;
-    if (!std.ascii.startsWithIgnoreCase(leaf, "shimeji") and !std.ascii.startsWithIgnoreCase(leaf, "shime")) return null;
-    const prefix_len: usize = if (std.ascii.startsWithIgnoreCase(leaf, "shimeji")) 7 else 5;
+    if (!std.ascii.endsWithIgnoreCase(leaf, ".png")) return null;
+    const prefix_len: usize = if (std.ascii.startsWithIgnoreCase(leaf, "shimeji"))
+        7
+    else if (std.ascii.startsWithIgnoreCase(leaf, "shime"))
+        5
+    else
+        return null;
+    if (leaf.len <= prefix_len + 4) return null;
     const digits = leaf[prefix_len .. leaf.len - 4];
     if (digits.len == 0 or digits.len > 2) return null;
     const num = std.fmt.parseInt(u8, digits, 10) catch return null;
     if (num < 1 or num > 46) return null;
     return num;
+}
+
+fn isIgnoredArchiveEntry(name: []const u8) bool {
+    if (std.mem.indexOf(u8, name, "..") != null) return true;
+    var it = std.mem.splitAny(u8, name, "/\\");
+    var leaf: []const u8 = "";
+    while (it.next()) |seg| {
+        if (seg.len == 0) continue;
+        if (std.mem.eql(u8, seg, "__MACOSX")) return true;
+        leaf = seg;
+    }
+    return std.mem.startsWith(u8, leaf, "._");
 }
 
 fn naturalLess(a: []const u8, b: []const u8) bool {
@@ -1165,7 +1254,7 @@ pub fn convertZipToClassic(
         pos = name_start + name_len + extra_len + comment_len;
 
         if (name.len == 0 or name[name.len - 1] == '/') continue;
-        if (std.mem.indexOf(u8, name, "..") != null or std.mem.startsWith(u8, name, "__MACOSX/")) continue;
+        if (isIgnoredArchiveEntry(name)) continue;
         if (!std.ascii.endsWithIgnoreCase(name, ".png") and !std.ascii.endsWithIgnoreCase(name, ".gif")) continue;
         if (method != 0 and method != 8) continue;
         if (uncomp_size == 0 or uncomp_size > max_image_bytes or total_extracted + uncomp_size > max_source_bytes) continue;
@@ -1259,6 +1348,7 @@ fn collectDirImages(
             continue;
         }
         if (entry.kind != .file) continue;
+        if (std.mem.startsWith(u8, entry.name, "._")) continue;
         if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") and !std.ascii.endsWithIgnoreCase(entry.name, ".gif")) continue;
         const f = dir.openFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
         defer f.close(io);
@@ -1312,6 +1402,29 @@ test "deriveSourceId normalizes archive and image paths into valid OpenPets slug
     try std.testing.expect(inventory.validSource(out[0..deriveSourceId("C:\\Pets\\builtin.zip", &out)]));
 }
 
+test "parseShimejiIndex recognizes both shime*.png and shimeji*.png filenames" {
+    try std.testing.expectEqual(@as(?u8, 1), parseShimejiIndex("shime1.png"));
+    try std.testing.expectEqual(@as(?u8, 9), parseShimejiIndex("SHIME9.PNG"));
+    try std.testing.expectEqual(@as(?u8, 46), parseShimejiIndex("shime46.png"));
+    try std.testing.expectEqual(@as(?u8, 1), parseShimejiIndex("shimeji1.png"));
+    try std.testing.expectEqual(@as(?u8, 46), parseShimejiIndex("Shimeji46.PNG"));
+    try std.testing.expectEqual(@as(?u8, null), parseShimejiIndex("shime0.png"));
+    try std.testing.expectEqual(@as(?u8, null), parseShimejiIndex("shime47.png"));
+    try std.testing.expectEqual(@as(?u8, null), parseShimejiIndex("shime.png"));
+    try std.testing.expectEqual(@as(?u8, null), parseShimejiIndex("shime1-r.png"));
+    try std.testing.expectEqual(@as(?u8, null), parseShimejiIndex("frame1.png"));
+}
+
+test "isIgnoredArchiveEntry filters macOS metadata and traversal paths" {
+    try std.testing.expect(isIgnoredArchiveEntry("__MACOSX/shime1.png"));
+    try std.testing.expect(isIgnoredArchiveEntry("cat-pack/__MACOSX/img/shime1.png"));
+    try std.testing.expect(isIgnoredArchiveEntry("cat-pack/img/._shime1.png"));
+    try std.testing.expect(isIgnoredArchiveEntry("._cat.gif"));
+    try std.testing.expect(isIgnoredArchiveEntry("../escape.png"));
+    try std.testing.expect(!isIgnoredArchiveEntry("cat-pack/img/shime1.png"));
+    try std.testing.expect(!isIgnoredArchiveEntry("nyan.gif"));
+}
+
 test "GIF89a animated decoder extracts multi-frame RGBA and builds valid Classic v1 package" {
     // Minimal 2x2 2-frame GIF89a (red frame 0, transparent+blue frame 1).
     const gif = [_]u8{
@@ -1348,6 +1461,97 @@ test "GIF89a animated decoder extracts multi-frame RGBA and builds valid Classic
     defer std.testing.allocator.free(meta);
     const parsed = try assets.parseMetadata(std.testing.allocator, meta, "nyan");
     try std.testing.expectEqual(assets.Layout.v1, parsed.layout);
+}
+
+test "truncated GIF LZW stream leaves deterministic zeroed tail instead of uninitialized memory" {
+    // Only emits clear(4) + single color index 1 + eoi(5) for a 16-pixel frame.
+    const lzw = try decodeGifLzw(std.testing.allocator, 2, &[_]u8{ 0x4c, 0x01 }, 16);
+    defer std.testing.allocator.free(lzw);
+    try std.testing.expectEqual(@as(u8, 1), lzw[0]);
+    for (lzw[1..]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+}
+
+fn buildStoredTestPng(allocator: std.mem.Allocator, width: u32, height: u32, bit_depth: u8, color_type: u8, interlace: u8, raw: []const u8) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, &[_]u8{ 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a });
+
+    const appendChunk = struct {
+        fn call(alloc: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), tag: *const [4]u8, data: []const u8) !void {
+            var hdr: [4]u8 = undefined;
+            std.mem.writeInt(u32, &hdr, @intCast(data.len), .big);
+            try buf.appendSlice(alloc, &hdr);
+            try buf.appendSlice(alloc, tag);
+            try buf.appendSlice(alloc, data);
+            var crc = std.hash.Crc32.init();
+            crc.update(tag);
+            crc.update(data);
+            std.mem.writeInt(u32, &hdr, crc.final(), .big);
+            try buf.appendSlice(alloc, &hdr);
+        }
+    }.call;
+
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], width, .big);
+    std.mem.writeInt(u32, ihdr[4..8], height, .big);
+    ihdr[8] = bit_depth;
+    ihdr[9] = color_type;
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = interlace;
+    try appendChunk(allocator, &out, "IHDR", &ihdr);
+
+    // Uncompressed zlib wrapper (CMF=0x78, FLG=0x01, BFINAL stored block, Adler-32).
+    var zbuf: std.ArrayListUnmanaged(u8) = .empty;
+    defer zbuf.deinit(allocator);
+    try zbuf.appendSlice(allocator, &[_]u8{ 0x78, 0x01, 0x01 });
+    const len16: u16 = @intCast(raw.len);
+    var lbytes: [4]u8 = undefined;
+    std.mem.writeInt(u16, lbytes[0..2], len16, .little);
+    std.mem.writeInt(u16, lbytes[2..4], ~len16, .little);
+    try zbuf.appendSlice(allocator, &lbytes);
+    try zbuf.appendSlice(allocator, raw);
+    var s1: u32 = 1;
+    var s2: u32 = 0;
+    for (raw) |b| {
+        s1 = (s1 + b) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    var adler: [4]u8 = undefined;
+    std.mem.writeInt(u32, &adler, (s2 << 16) | s1, .big);
+    try zbuf.appendSlice(allocator, &adler);
+
+    try appendChunk(allocator, &out, "IDAT", zbuf.items);
+    try appendChunk(allocator, &out, "IEND", "");
+    return out.toOwnedSlice(allocator);
+}
+
+test "decodePng supports 16-bit RGBA and Adam7 interlaced PNGs" {
+    // 1x1 16-bit RGBA: (0x1234, 0x5678, 0x9abc, 0xdef0) -> (0x12, 0x56, 0x9a, 0xde)
+    const raw16 = [_]u8{ 0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0 };
+    const png16 = try buildStoredTestPng(std.testing.allocator, 1, 1, 16, 6, 0, &raw16);
+    defer std.testing.allocator.free(png16);
+    var img16 = try decodePng(std.testing.allocator, png16);
+    defer img16.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x12, 0x56, 0x9a, 0xde }, img16.pixels);
+
+    // 2x2 Adam7 interlaced 8-bit RGBA:
+    // Pass 1 (x0=0,y0=0): (0,0)=red
+    // Pass 6 (x0=1,y0=0): (1,0)=green
+    // Pass 7 (x0=0,y0=1,dx=1,dy=2): (0,1)=blue, (1,1)=white
+    const raw_adam7 = [_]u8{
+        0, 255, 0, 0, 255, // pass 1: (0,0)
+        0, 0, 255, 0, 255, // pass 6: (1,0)
+        0, 0, 0, 255, 255, 255, 255, 255, 255, // pass 7: (0,1), (1,1)
+    };
+    const png_a7 = try buildStoredTestPng(std.testing.allocator, 2, 2, 8, 6, 1, &raw_adam7);
+    defer std.testing.allocator.free(png_a7);
+    var img_a7 = try decodePng(std.testing.allocator, png_a7);
+    defer img_a7.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(u8, &[_]u8{
+        255, 0, 0,   255, 0,   255, 0,   255,
+        0,   0, 255, 255, 255, 255, 255, 255,
+    }, img_a7.pixels);
 }
 
 test "converted IDs and cumulative retained frame budget are bounded" {

@@ -1505,13 +1505,15 @@ pub const Binding = struct {
     }
 
     fn pathWithinRoot(path: []const u8, root: []const u8) bool {
-        if (path.len < root.len) return false;
+        if (root.len == 0 or path.len < root.len) return false;
         const same = if (@import("builtin").os.tag == .windows)
             std.ascii.eqlIgnoreCase(path[0..root.len], root)
         else
             std.mem.eql(u8, path[0..root.len], root);
         if (!same) return false;
-        return path.len == root.len or path[root.len] == '\\' or path[root.len] == '/';
+        if (path.len == root.len) return true;
+        const root_ends_sep = root[root.len - 1] == '\\' or root[root.len - 1] == '/';
+        return root_ends_sep or path[root.len] == '\\' or path[root.len] == '/';
     }
 
     /// An explicit owner event can advance a task and repaint. No wait or
@@ -2890,8 +2892,12 @@ test "pathWithinRoot enforces directory boundaries without false prefix matches"
     try std.testing.expect(Binding.pathWithinRoot("C:\\work\\repo", "C:\\work\\repo"));
     try std.testing.expect(Binding.pathWithinRoot("C:\\work\\repo\\sub\\dir", "C:\\work\\repo"));
     try std.testing.expect(Binding.pathWithinRoot("C:\\work\\repo\\", "C:\\work\\repo"));
+    try std.testing.expect(Binding.pathWithinRoot("C:\\work\\repo\\sub", "C:\\work\\repo\\"));
+    try std.testing.expect(Binding.pathWithinRoot("C:\\foo", "C:\\"));
+    try std.testing.expect(Binding.pathWithinRoot("/foo", "/"));
     try std.testing.expect(!Binding.pathWithinRoot("C:\\work\\repo2", "C:\\work\\repo"));
     try std.testing.expect(!Binding.pathWithinRoot("C:\\work\\other", "C:\\work\\repo"));
+    try std.testing.expect(!Binding.pathWithinRoot("C:\\work\\repo", ""));
     try std.testing.expect(Binding.pathWithinRoot("/work/repo/sub", "/work/repo"));
     try std.testing.expect(!Binding.pathWithinRoot("/work/repo-other", "/work/repo"));
 }
