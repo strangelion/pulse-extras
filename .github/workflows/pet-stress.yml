@@ -14,7 +14,7 @@ on:
       profile:
         description: Independent hidden benchmark (not Pulse-managed)
         type: choice
-        options: [synthetic-hidden, mixed-hidden]
+        options: [synthetic-hidden, mixed-hidden, builtin-hidden]
         default: mixed-hidden
 
 permissions:
@@ -49,7 +49,7 @@ jobs:
           $buildArgs = @('build', 'pet', '-Doptimize=ReleaseSafe', '--summary', 'all')
           if ($env:PET_PROFILE -eq 'mixed-hidden') {
             $buildArgs += '-Dpet-libwebp=true'
-          } elseif ($env:PET_PROFILE -ne 'synthetic-hidden') {
+          } elseif ($env:PET_PROFILE -notin @('synthetic-hidden', 'builtin-hidden')) {
             throw 'Invalid independent benchmark profile'
           }
           zig @buildArgs
@@ -66,6 +66,8 @@ jobs:
             python tests/companion/pet_stress_fixtures.py zig-out/stress-fixtures
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $petArgs += @('--package', 'zig-out/stress-fixtures/fixture-v1', 'fixture-v1', '--webp', '2', 'zig-out/stress-fixtures/fixture-v2.webp')
+          } elseif ($env:PET_PROFILE -eq 'synthetic-hidden') {
+            $petArgs += '--fixture-art'
           }
           python tests/companion/pet_stress.py @petArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

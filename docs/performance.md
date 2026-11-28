@@ -136,7 +136,7 @@ On Windows with the pinned Zig and Python versions:
 
 ```powershell
 zig build pet -Doptimize=ReleaseSafe --summary all
-python tests/companion/pet_stress.py --count 100 --seconds 30 --output zig-out/stress-synthetic
+python tests/companion/pet_stress.py --count 100 --seconds 30 --fixture-art --output zig-out/stress-synthetic
 python scripts/install_pet_webp.py
 python scripts/install_pet_webp.py --check
 zig build pet -Doptimize=ReleaseSafe -Dpet-libwebp=true --summary all
@@ -146,7 +146,7 @@ python tests/companion/pet_stress.py --count 100 --seconds 30 --package zig-out/
 
 Use fresh output paths, never overwrite another run's results. The separate
 Companion stress benchmark workflow allows manual synthetic-hidden or
-mixed-hidden profile/count/duration selection only. The lightweight
+mixed-hidden or builtin-hidden profile/count/duration selection only. The lightweight
 two-child codec/package/supervisor probe now runs in required Zig
 regression, not a separate push workflow. Logs and artifacts contain
 summary JSON, sampled resource CSV and shutdown diagnostics; see
@@ -221,3 +221,15 @@ import frames include extractEntry (85496) and decodePng (70472). The local
 import follow-up moves Deflate windows to bounded heap storage, avoids a full
 PNG decode just to identify atlas dimensions, and limits retained RGBA frames
 to 64 MiB. Actual new frame sizes and memory peak require new measurement.
+
+### Built-in artwork workload
+
+The original geometric 100-child results above remain historical. New
+normal launches render Dango Cat / 团子猫; the atlas byte size is unchanged,
+but generation cost and real visible drawing cost need measurement. To
+reproduce the shape-only historical workload add --fixture-art to the
+independent pet_stress.py invocation (manual synthetic-hidden profile).
+The existing manual benchmark also offers builtin-hidden for the new pet;
+run pet_stress.py without --fixture-art or external assets for that workload.
+The summary records artwork_profile. Do not compare as identical workloads.
+No additional automatic job or repeated build has been added.

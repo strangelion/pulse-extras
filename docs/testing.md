@@ -309,3 +309,10 @@ legacy 96-byte task-snapshot callbacks are exercised by the Zig and C fixtures
 in the subsequent green [46149347014](https://github.com/strangelion/pulse-extras/actions/runs/46149347014).
 Measured reductions and remaining targets are in [performance](performance.md#measured-native-fixed-stack-reductions-2026-11-28).
 No new workflow or redundant full build is required by these documentation updates.
+
+The built-in Dango Cat atlas uses the existing hidden pet --smoke invocation;
+its alpha boundaries, all 88 complete cells and distinct gaze/action poses
+are checked before the normal hidden lifecycle test. No new automatic lane
+or package build is introduced. The historical synthetic benchmark passes
+--fixture-art explicitly; builtin-hidden is a manual profile in the same
+workflow. Actual desktop visual acceptance remains separate.

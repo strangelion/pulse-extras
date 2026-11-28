@@ -157,6 +157,10 @@ def sources(a):
         result.append(["--webp-v"+version, str(Path(filename).resolve(strict=True))])
     for folder, pet_id in a.package or []:
         result.append(["--package", str(Path(folder).resolve(strict=True)), pet_id])
+    if a.fixture_art:
+        if result:
+            raise ValueError("Historical fixture artwork cannot be mixed with external sources")
+        return [["--fixture-art"]]
     return result or [[]]
 
 def read_log(path):
@@ -170,10 +174,11 @@ def run(a):
     output = a.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     summary = dict(requested=a.count, visible=a.visible, distinct_source_slots=len(assets),
+                   artwork_profile=("geometric-fixture" if a.fixture_art else "external" if a.webp or a.package else "builtin-dango-cat"),
                    scale=a.scale, seconds=a.seconds, logical_cpus=os.cpu_count() or 1,
                    initial_available_bytes=win.available(), samples=0, started=0,
                    ready=0, graceful=0, forced=0, failures=[], peak={})
-    required = ((64 if assets != [[]] else 32)*a.count + 512)*MIB
+    required = ((64 if a.webp or a.package else 32)*a.count + 512)*MIB
     event = None
     children = []
     prev = {}
@@ -335,6 +340,7 @@ def main():
     parser.add_argument("--webp", action="append", nargs=2, metavar=("VERSION", "FILE"))
     parser.add_argument("--package", action="append", nargs=2, metavar=("DIR", "ID"))
     parser.add_argument("--visible", action="store_true", help="show tiled windows")
+    parser.add_argument("--fixture-art", action="store_true", help="historical geometric art, not the default builtin pet")
     parser.add_argument("--output", type=Path, required=True, help="new non-existing directory")
     a = parser.parse_args()
     if os.name != "nt":

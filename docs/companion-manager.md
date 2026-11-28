@@ -582,3 +582,19 @@ is read-only and bounded to 128 KiB and does not replace full helper admission.
 A failed partially extracted native ZIP is not reinterpreted as a converted
 format. Verify renamed ZIP/folder, ID left blank, explicit match/mismatch,
 Unicode paths and cleanup after failed decode on the installed host.
+
+### Built-in daily-use artwork — Dango Cat / 团子猫
+
+The default builtin runtime (including the existing builtin startup plan ID)
+now draws an original cream-colored pixel cat with sage scarf and bell. It
+uses the existing Classic V2 cell layout and native surface: idle/blink,
+walk/run, wave, hop, disappointed, waiting/rest and review poses, plus
+16 cursor-gaze cells and a neutral reduced-motion pose. Existing drag,
+scale, show/hide and menu actions are unchanged. No external artwork,
+network request, extra decoder or script engine is introduced. The source
+art is [pet_builtin_art.h](../shared/companion/pet_builtin_art.h), created
+for this project with AI assistance and distributed under AGPL-3.0-only.
+The name describes the built-in artwork, not a new inventory ID. The old
+geometric art is retained only for explicitly selected historical stress
+fixtures. Actual desktop appearance, animation and resource usage need
+installed-host acceptance; the existing hidden smoke checks the new atlas.

@@ -210,3 +210,10 @@ ID blank; verify the catalog preserves its metadata ID, including V2 outfits.
 Test explicit matching and mismatching IDs, converted Unicode names, malformed
 metadata, failed decompression and the retained-frame resource limit without
 publishing partial assets or modifying original files.
+
+Built-in visual acceptance: launch Dango Cat from Running management and
+standalone; check light/dark desktop backgrounds, 50/100/200% scaling,
+idle blink, click/wave/hop, drag, rest and cursor gaze, reduced motion,
+right-click menu and confirmed stop. Measure new artwork separately from
+the historical geometric stress fixture. A green hidden atlas/lifecycle
+smoke is not a visual acceptance claim.

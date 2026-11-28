@@ -1,4 +1,5 @@
 #include "pet_demo_win32.h"
+#include "pet_builtin_art.h"
 #include "pet_config_win32.h"
 #include "pet_state_win32.h"
 #include "pet_menu_strings_win32.h"
@@ -15,8 +16,8 @@
 
 #define ATLAS_WIDTH 1536u
 
-/* Original geometric fixture, not imported art. Fill each cell in advance
- * once; no disk asset or dependency is required for the default demo. */
+/* Historical geometric benchmark fixture. Normal launches use original
+ * Dango Cat artwork, not this shape-only baseline. */
 static uint8_t *synthetic_atlas(const pet_memory *memory, size_t *bytes) {
     *bytes = (size_t)ATLAS_WIDTH * 2288u * 4u;
     uint8_t *atlas = pet_alloc(memory, *bytes);
@@ -48,6 +49,21 @@ static uint8_t *synthetic_atlas(const pet_memory *memory, size_t *bytes) {
                 }
             }
         }
+    }
+    return atlas;
+}
+
+_Static_assert(PET_ART_ATLAS_WIDTH == ATLAS_WIDTH, "builtin atlas width");
+_Static_assert(PET_ART_W * PET_ART_SCALE == PET_FRAME_WIDTH &&
+    PET_ART_H * PET_ART_SCALE == PET_FRAME_HEIGHT, "builtin cell dimensions");
+
+static __attribute__((noinline)) uint8_t *builtin_atlas(const pet_memory *memory, size_t *bytes) {
+    *bytes = PET_ART_ATLAS_BYTES;
+    uint8_t *atlas = pet_alloc(memory, *bytes);
+    if (!atlas) return NULL;
+    if (!pet_art_fill_atlas(atlas, *bytes)) {
+        pet_free(memory, atlas, *bytes);
+        return NULL;
     }
     return atlas;
 }
@@ -328,8 +344,8 @@ static uint32_t activity_random(uint32_t *state) {
 }
 
 static void usage(void) {
-    fputs("pulse-pet [--reduced-motion] [--gaze|--no-gaze] [--language system|zh-CN|zh-TW|en-US] [--scale 50..200] [--topmost|--no-topmost] [--remember] [--reset-position] [--webp-v1 FILE | --webp-v2 FILE] [--stress-seconds 10..300 [--stress-hidden] [--stress-slot 1..100]] [--activity FILE FRAMES FPS] [--package DIR ID | --check-package DIR ID | --check-package-task DIR ID]\n"
-        "Left click: interact. Left drag: move. Right click: menu. --smoke: hidden synthetic test.\n", stderr);
+    fputs("pulse-pet [--reduced-motion] [--gaze|--no-gaze] [--language system|zh-CN|zh-TW|en-US] [--scale 50..200] [--topmost|--no-topmost] [--remember] [--reset-position] [--webp-v1 FILE | --webp-v2 FILE] [--stress-seconds 10..300 [--stress-hidden] [--stress-slot 1..100] [--fixture-art]] [--activity FILE FRAMES FPS] [--package DIR ID | --check-package DIR ID | --check-package-task DIR ID]\n"
+        "Left click: interact. Left drag: move. Right click: menu. --smoke: hidden builtin art/lifecycle test; --fixture-art: historical stress art only.\n", stderr);
 }
 
 typedef struct {
@@ -391,6 +407,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         !async->invalidate || !async->busy || !async->stop) return 1;
     int rc = 1, argc = 0, reduced = 0, smoke = 0, stress_hidden = 0, stress_ready = 0;
     unsigned stress_seconds = 0, stress_slot = 0;
+    int fixture_art = 0;
     unsigned reaction = PET_STATE_IDLE;
     unsigned version = 2, scale = 100;
     int gaze_enabled = 1, gaze_supported = 0, gaze_writable = 0, gaze_dirty = 0, gaze_set = 0;
@@ -459,6 +476,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         else if (!stress_seconds && wcscmp(argv[i], L"--stress-seconds") == 0 &&
             i + 1 < argc && parse_activity_number(argv[i + 1], 300, &stress_seconds)) ++i;
         else if (!stress_hidden && wcscmp(argv[i], L"--stress-hidden") == 0) stress_hidden = 1;
+        else if (!fixture_art && wcscmp(argv[i], L"--fixture-art") == 0) fixture_art = 1;
         else if (!stress_slot && wcscmp(argv[i], L"--stress-slot") == 0 &&
             i + 1 < argc && parse_activity_number(argv[i + 1], 100, &stress_slot)) ++i;
         else if (!gaze_set && (wcscmp(argv[i], L"--gaze") == 0 ||
@@ -535,6 +553,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             sample_activity(activity_frames, activity_fps, 0, &activity_check) != 0)) ||
         (smoke && (path || reduced_set || topmost_set || remember || reset_position || gaze_set)) ||
         ((stress_hidden || stress_slot) && !stress_seconds) ||
+        (fixture_art && (!stress_seconds || path || package_dir || activity_path || gaze_set)) ||
         (stress_seconds && (stress_seconds < 10 || smoke || remember || reset_position ||
             state_map || check_package || check_task || activity_path)) ||
         (reset_position && !remember) || (!!state_map != !!state_event) ||
@@ -655,7 +674,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             goto cleanup;
         }
     }
-    gaze_supported = version == 2 && (path || package_dir) && !smoke;
+    gaze_supported = version == 2 && !fixture_art && !smoke;
+    if (!path && !package_dir) { gaze_x = 0.5; gaze_y = 0.42; }
     if (gaze_set && !gaze_supported) { usage(); goto cleanup; }
     gaze_dirty = gaze_set;
     if (remember) {
@@ -706,7 +726,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
         (void)SetProcessDPIAware();
     atlas = package_dir ? pet_package_load_atlas(memory, &package, outfit, validate, &bytes) :
-        (path ? pet_demo_load_webp(memory, path, version, validate, &bytes) : synthetic_atlas(memory, &bytes));
+        (path ? pet_demo_load_webp(memory, path, version, validate, &bytes) :
+            (fixture_art ? synthetic_atlas(memory, &bytes) : builtin_atlas(memory, &bytes)));
     if (!atlas && package_dir && outfit) {
         /* A restored fixed outfit can fail its full decode after header
          * admission. Preserve the stored preference unless explicitly edited. */
@@ -716,6 +737,10 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         fputs("Saved outfit decode failed; default appearance retained.\n", stderr);
     }
     if (!atlas) goto cleanup;
+    if (smoke && !pet_art_check_atlas(atlas, bytes)) {
+        fputs("Builtin artwork failed atlas verification.\n", stderr);
+        goto cleanup;
+    }
     idle.unavailable = unavailable_activities(&package, outfit);
     if (pet_surface_open_scaled(&surface, topmost, FALSE, scale) != PET_SURFACE_OK) goto cleanup;
     if (smoke) {

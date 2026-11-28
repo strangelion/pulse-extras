@@ -64,7 +64,7 @@ See [performance.md](performance.md) for measured independent hidden
 100-process results, reproduction and visual/managed non-claims.
 Automatic two-child mixed WebP preflight belongs to the required
 Zig regression desktop lane; the separate Actions benchmark is manual
-independent-hidden only. Visible and actual host-managed stress run on
+independent-hidden only (historical geometric, mixed or built-in art). Visible and actual host-managed stress run on
 a real desktop. WIC mixed diagnosis remains possible using the local
 harness with a WIC build, not a separate automatic workflow/profile.
 
@@ -83,3 +83,15 @@ A blank ID reads the original native pet.json identity; converted inputs use
 a derived slug. Explicit native IDs must match. The 64 MiB retained-frame
 budget and bounded heap Deflate windows reduce import memory pressure without
 changing native Classic package validation. These are not measured peak RSS.
+
+### Original built-in artwork
+
+Dango Cat / 团子猫 is project-original procedural pixel artwork (AI-assisted,
+AGPL-3.0-only), authored in pet_builtin_art.h. It fills all 88 Classic V2
+192×208 cells using a small 48×52 scratch canvas and fourfold pixel scaling;
+the output retains the existing 1536×2288 RGBA8 atlas and ownership quota.
+There is no third-party artwork or runtime asset download, and no drawing
+per animation tick. The default standalone/managed pet uses these poses;
+old shape-only art is available only with --fixture-art during independent
+stress. The existing hidden smoke validates cell alpha bounds and pose
+variation. Source provenance is recorded in the header and manager doc.
