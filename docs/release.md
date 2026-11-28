@@ -128,7 +128,7 @@ Examples: companion=1.1.0,vcs=1.2.0 with dry-run builds numeric stable
 candidates; companion=1.1.0-rc.1,vcs=1.2.0-beta.1 with publish-preview
 publishes independent prereleases. all=1.1.0 is explicit same-version
 selection for dry-run. Preview drafts/publications require a SemVer prerelease
-suffix; bare numeric versions are reserved for stable. Existing tags/releases
+suffix; bare numeric versions are reserved for stable. An accepted signed preview can later be promoted to its numeric base version without rebuilding. Existing tags/releases
 are never overwritten. Dry-run creates no tag or Release.
 All selected packages go through full regression, official package verification
 and protected release-signing approval. The signed sidecars are in
@@ -220,23 +220,20 @@ including on package failure.
 ## 3C. GitHub stable promotion and local signing
 
 Stable GitHub publication is independent of official registry approval; this repository requires publisher signatures for stable promotion.
-Use **Extension release → dry-run** with final numeric versions (no prerelease
-suffix), download the exact candidate artifact and complete the applicable
+Use a successful signed **Extension release** candidate (dry-run, draft or publish-preview), with numeric or prerelease versions. Download the exact candidate artifact and complete the applicable
 [installed acceptance matrix](final-host-acceptance.md). Record actual
 Pulse version, SHA-256 for every selected .pulse-ext and reproducible acceptance
 evidence. Do not promote a failed, incomplete or untested candidate.
 
 Then dispatch **Extension release** again, with request
-run=<successful dry-run ID>,host=<actual tested Pulse version>, select
+run=<successful candidate run ID>,host=<actual tested Pulse version>, select
 draft-stable or publish-stable, and check acceptance_confirmed only after
 independently comparing the downloaded .pulse-ext SHA-256 values with the run
 summary and completing all applicable installed checks. The workflow derives
 and checks actual package hashes rather than requiring manual re-entry.
 The run reference is recorded in stable-acceptance.json; the attestation is
 owner-reported, not automatically observed GUI testing. Do not include private
-data in release evidence. The successful signed candidate must be from the same
-current main SHA and retained artifacts; if main moves or artifacts expire,
-rebuild and retest. A preview suffix cannot be promoted to a stable version.
+data in release evidence. The successful signed candidate must be from main, with retained artifacts. Both promotion jobs independently require its source to be the current main checkout or an ancestor with only Markdown changes under docs/. Source, SDK, dependency, workflow, packaging and license changes are not waived; rebuild affected packages and reuse prior unaffected case evidence. If artifacts expire, rebuild. A prerelease such as 1.0.1-rc.1 promotes to 1.0.1 (suffix removed; explicit stable confirmation required). The archive and detached signature are byte-identical; only their external publication filenames change. Original build/signing evidence is retained, and stable-acceptance.json records candidate version/name, stable name, hash, original source and promotion checkout. The stable tag targets the original tested source, never the newer documentation commit.
 Stable preparation downloads the exact original build and signature artifacts
 from that run. The protected stable-release job verifies both again and
 publishes them without rebuilding or re-signing. No production private key is
