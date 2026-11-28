@@ -599,9 +599,10 @@ graceful fallback when an older host omits `open_files`. V2 import dialogs
 expose both folder (`browse`) and file (`browse-file`) commands. Format
 conversion fixes standard Shimeji-ee `shime1.png`–`shime46.png` matching,
 single-file/large-entry ZIP conversion fallback within `max_source_bytes`,
-AppleDouble/`__MACOSX` filtering, deterministic zero-initialized GIF LZW
-output with heap-allocated tables, and 16-bit / Adam7 interlaced PNG decoding.
-Real-host UI acceptance on Pulse 1.0.62 remains pending.
+AppleDouble/`__MACOSX` filtering, strict GIF LZW decoding (rejecting truncated
+or premature-EOI streams as `CorruptPayload`) with heap-allocated tables, and
+16-bit / Adam7 interlaced PNG decoding. Real-host UI acceptance on Pulse 1.0.62
+remains pending.
 
 ### Built-in daily-use artwork — Dango Cat / 团子猫
 

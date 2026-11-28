@@ -543,7 +543,7 @@ fn decodeGifLzw(allocator: std.mem.Allocator, min_code_size: u8, subblocks: []co
 
     while (out_pos < expected) {
         while (bit_cnt < code_size) {
-            if (byte_pos >= subblocks.len) return out;
+            if (byte_pos >= subblocks.len) return error.CorruptPayload;
             bit_buf |= @as(u32, subblocks[byte_pos]) << bit_cnt;
             byte_pos += 1;
             bit_cnt += 8;
@@ -599,6 +599,7 @@ fn decodeGifLzw(allocator: std.mem.Allocator, min_code_size: u8, subblocks: []co
         }
         old_code = code;
     }
+    if (out_pos < expected) return error.CorruptPayload;
     return out;
 }
 
@@ -1439,14 +1440,14 @@ test "GIF89a animated decoder extracts multi-frame RGBA and builds valid Classic
         0,    2,    0,
         0,
         2, // LZW min code size = 2
-        2, 0x44, 0x01, // clear(4), 0, 0, 0, 0, eoi(5) -> packed LSB: 4(3b)=100, 0=000, 0=000, 0=000, 0=000, 5=101
+        2, 0x04, 0x5c, // clear(4), 0, 0, 6(0,0), eoi(5) -> 4 pixels of index 0
         0,
         // Frame 1: solid blue (all 1s)
         0x2c, 0,
         0, 0,    0,
         2, 0,    2,
         0, 0,    2,
-        2, 0x4c, 0x01,
+        2, 0x4c, 0x5c, // clear(4), 1, 1, 6(1,1), eoi(5) -> 4 pixels of index 1
         0, 0x3b,
     };
     const frames = try decodeGifFrames(std.testing.allocator, &gif);
@@ -1455,20 +1456,25 @@ test "GIF89a animated decoder extracts multi-frame RGBA and builds valid Classic
         std.testing.allocator.free(frames);
     }
     try std.testing.expectEqual(@as(usize, 2), frames.len);
-    try std.testing.expectEqual(@as(u8, 255), frames[0].pixels[0]); // red R
-    try std.testing.expectEqual(@as(u8, 0), frames[0].pixels[2]); // red B
+    for (0..4) |px| {
+        try std.testing.expectEqual(@as(u8, 255), frames[0].pixels[px * 4 + 0]); // red R
+        try std.testing.expectEqual(@as(u8, 0), frames[0].pixels[px * 4 + 2]); // red B
+        try std.testing.expectEqual(@as(u8, 0), frames[1].pixels[px * 4 + 0]); // blue R
+        try std.testing.expectEqual(@as(u8, 255), frames[1].pixels[px * 4 + 2]); // blue B
+    }
     const meta = try formatClassicMetadata(std.testing.allocator, "nyan", "Nyan", "从 GIF 动图导入转换");
     defer std.testing.allocator.free(meta);
     const parsed = try assets.parseMetadata(std.testing.allocator, meta, "nyan");
     try std.testing.expectEqual(assets.Layout.v1, parsed.layout);
 }
 
-test "truncated GIF LZW stream leaves deterministic zeroed tail instead of uninitialized memory" {
-    // Only emits clear(4) + single color index 1 + eoi(5) for a 16-pixel frame.
-    const lzw = try decodeGifLzw(std.testing.allocator, 2, &[_]u8{ 0x4c, 0x01 }, 16);
-    defer std.testing.allocator.free(lzw);
-    try std.testing.expectEqual(@as(u8, 1), lzw[0]);
-    for (lzw[1..]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+test "truncated or premature-EOI GIF LZW stream is rejected as CorruptPayload" {
+    // Premature EOI: emits clear(4) + single color index 1 + eoi(5) for a 16-pixel frame.
+    try std.testing.expectError(error.CorruptPayload, decodeGifLzw(std.testing.allocator, 2, &[_]u8{ 0x4c, 0x01 }, 16));
+    // Truncated bitstream: only emits clear(4) without enough bits for 16 pixels.
+    try std.testing.expectError(error.CorruptPayload, decodeGifLzw(std.testing.allocator, 2, &[_]u8{0x04}, 16));
+    // Empty subblocks for non-empty frame.
+    try std.testing.expectError(error.CorruptPayload, decodeGifLzw(std.testing.allocator, 2, &[_]u8{}, 4));
 }
 
 fn buildStoredTestPng(allocator: std.mem.Allocator, width: u32, height: u32, bit_depth: u8, color_type: u8, interlace: u8, raw: []const u8) ![]u8 {

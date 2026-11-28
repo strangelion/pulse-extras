@@ -45,6 +45,7 @@ const Instance = struct {
     payload: [handoff.capacity]u8 = undefined,
     payload_len: usize = 0,
     active: bool = false,
+    destroyed: bool = false,
 };
 
 fn selected(snapshot: [*c]const commands.SelectionSnapshot, buffer: []u8) handoff.Selection {
@@ -274,6 +275,7 @@ fn unsubscribeTray(self: *Instance) host_mod.Error!void {
 
 fn activate(raw_instance: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_instance orelse return abi.error_argument));
+    if (self.destroyed) return abi.error_state;
     self.active = true;
     self.legacy.open() catch |err| diag.status("share-legacy-preferences", @intFromError(err));
     if (self.tray == null) {
@@ -311,35 +313,49 @@ fn deactivate(raw_instance: ?*anyopaque) callconv(.c) void {
 fn destroy(raw_instance: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw_instance orelse return));
     self.active = false;
+    self.destroyed = true;
+    var retained = false;
+
+    // Always attempt every independent teardown step so a failure in one
+    // host handle never strands commands, preference requests, or tasks.
     unsubscribeTray(self) catch |err| {
         diag.status("share-tray-destroy", @intFromError(err));
-        return;
+        retained = true;
     };
     if (self.tray_command_id != 0) {
-        self.menu.unregister(self.tray_command_id) catch |err| switch (err) {
-            error.State => {},
+        if (self.menu.unregister(self.tray_command_id)) |_| {
+            self.tray_command_id = 0;
+        } else |err| switch (err) {
+            error.State => self.tray_command_id = 0,
             else => {
                 diag.status("share-tray-command-unregister", @intFromError(err));
-                return;
+                retained = true;
             },
-        };
-        self.tray_command_id = 0;
+        }
     }
     if (self.command_id != 0) {
-        self.menu.unregister(self.command_id) catch |err| switch (err) {
-            error.State => {},
+        if (self.menu.unregister(self.command_id)) |_| {
+            self.command_id = 0;
+        } else |err| switch (err) {
+            error.State => self.command_id = 0,
             else => {
                 diag.status("share-command-unregister", @intFromError(err));
-                return;
+                retained = true;
             },
-        };
-        self.command_id = 0;
+        }
     }
     self.legacy.close() catch |err| {
         diag.status("share-legacy-destroy", @intFromError(err));
-        return;
+        retained = true;
     };
-    if (self.task) |*task| task.retireAtHostDestroy();
+    if (self.task) |*task| {
+        task.retireAtHostDestroy();
+        self.task = null;
+    }
+    if (retained or self.tray_sub != 0 or self.tray_command_id != 0 or self.command_id != 0 or self.legacy.hasPending()) {
+        diag.event("share-destroy-retained-for-safety");
+        return;
+    }
     allocator.destroy(self);
 }
 
@@ -630,12 +646,59 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     mock.tray_sub_cb.?(mock.tray_sub_user, &empty_snap);
     try std.testing.expectEqual(@as(u32, raw.PULSE_COMMAND_HIDDEN), mock.last_flags);
 
-    // UAF-safe destroy: if tray unsubscribe fails, destroy retains instance until retry succeeds.
+    // UAF-safe destroy: even when tray unsubscribe fails, destroy STILL drains
+    // both commands and the host task, blocks reactivation, and retains self
+    // until retry succeeds without double-unregistering already freed commands.
     mock.fail_tray_unsub = true;
     out.destroy.?(out.instance);
-    try std.testing.expectEqual(@as(usize, 0), mock.unregistered);
+    try std.testing.expectEqual(@as(usize, 2), mock.unregistered);
+    try std.testing.expect(inst.destroyed and inst.task == null);
+    try std.testing.expectEqual(abi.error_state, out.activate.?(out.instance));
     mock.fail_tray_unsub = false;
     out.destroy.?(out.instance);
     try std.testing.expectEqual(@as(usize, 1), mock.tray_unsubscribed);
     try std.testing.expectEqual(@as(usize, 2), mock.unregistered);
+
+    // 3. Host-first teardown (PULSE_ERROR_STATE) completes cleanly without retaining.
+    const StateHost = struct {
+        fn reg(_: ?*anyopaque, _: ?*const raw.PulseCommandDescriptor, out_id: ?*raw.PulseCommandId) callconv(.c) abi.Status {
+            out_id.?.* = 1;
+            return abi.ok;
+        }
+        fn unregState(_: ?*anyopaque, _: raw.PulseCommandId) callconv(.c) abi.Status {
+            return abi.error_state;
+        }
+        fn traySub(_: ?*anyopaque, _: raw.PulseTraySnapshotFn, _: ?*anyopaque, out_sub: ?*raw.PulseTraySubscription) callconv(.c) abi.Status {
+            out_sub.?.* = 9;
+            return abi.ok;
+        }
+        fn trayUnsubState(_: ?*anyopaque, _: raw.PulseTraySubscription) callconv(.c) abi.Status {
+            return abi.error_state;
+        }
+        fn traySnap(_: ?*anyopaque, _: raw.PulseTraySnapshotFn, _: ?*anyopaque) callconv(.c) abi.Status {
+            return abi.ok;
+        }
+        fn queryState(ctx: ?*anyopaque, name: abi.StringView, version: u32, out_tbl: ?*anyopaque, size: u32) callconv(.c) abi.Status {
+            const n = abi.slice(name) orelse return abi.error_argument;
+            if (std.mem.eql(u8, n, raw.PULSE_COMMANDS_INTERFACE_NAME) and version == 1 and size >= @sizeOf(raw.PulseCommandsV1)) {
+                const dst: *raw.PulseCommandsV1 = @ptrCast(@alignCast(out_tbl.?));
+                dst.* = .{ .size = @sizeOf(raw.PulseCommandsV1), .version = 1, .context = ctx, .register_command = &reg, .unregister_command = &unregState };
+                return abi.ok;
+            }
+            if (std.mem.eql(u8, n, raw.PULSE_TRAY_INTERFACE_NAME) and version == 1 and size >= @sizeOf(raw.PulseTrayV1)) {
+                const dst: *raw.PulseTrayV1 = @ptrCast(@alignCast(out_tbl.?));
+                dst.* = .{ .size = @sizeOf(raw.PulseTrayV1), .version = 1, .context = ctx, .snapshot = &traySnap, .subscribe = &traySub, .unsubscribe = &trayUnsubState };
+                return abi.ok;
+            }
+            return abi.error_unavailable;
+        }
+    };
+    var dummy: u8 = 0;
+    const state_host = abi.HostV1{ .size = @sizeOf(abi.HostV1), .version = abi.abi_version, .context = &dummy, .query_interface = &StateHost.queryState };
+    var state_out = std.mem.zeroes(abi.PluginV1);
+    state_out.size = @sizeOf(abi.PluginV1);
+    state_out.version = abi.abi_version;
+    try std.testing.expectEqual(abi.ok, PulsePluginEntryV1(&state_host, &state_out));
+    try std.testing.expectEqual(abi.ok, state_out.activate.?(state_out.instance));
+    state_out.destroy.?(state_out.instance);
 }

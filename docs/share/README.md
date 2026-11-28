@@ -625,8 +625,14 @@ When running on a Pulse 1.0.62 host exposing `pulse.tray` v1 and
   empty selection when `pulse.tray` is available) reads the current tray
   snapshot synchronously on the UI thread, validates local paths through
   `handoff.Selection`, and hands them to `pulse-share-desktop.exe`.
-- Teardown (`deactivate` and `destroy`) unsubscribes the tray and unregisters
-  both commands while preserving UAF-safe retention on cleanup failure.
-- Unit tests cover mock V2/Tray hosts, V1 fallback, and cleanup failure retry;
-  installed Pulse 1.0.62 host acceptance remains deferred.
+- Teardown (`deactivate` and `destroy`) drains every independent handle (tray
+  subscription, both commands, legacy preference request, and host task) without
+  short-circuiting on an earlier failure; marks the instance permanently
+  destroyed so no further activation or callbacks can run; treats host-first
+  `PULSE_ERROR_STATE` teardown cleanly; and retains the allocation only if a
+  non-`State` host unregister/unsubscribe/cancel failure leaves a callback
+  boundary uncertain.
+- Unit tests cover mock V2/Tray hosts, V1 fallback, partial cleanup failure
+  with full secondary drain + retry, and host-first `PULSE_ERROR_STATE`
+  teardown; installed Pulse 1.0.62 host acceptance remains deferred.
 

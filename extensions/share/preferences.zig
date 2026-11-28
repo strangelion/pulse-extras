@@ -109,13 +109,20 @@ pub const Legacy = struct {
         self.pending = id;
     }
 
+    pub fn hasPending(self: *const Legacy) bool {
+        return self.pending != 0 or self.poisoned;
+    }
+
     pub fn close(self: *Legacy) host_mod.Error!void {
         self.active = false;
         self.loaded = false;
         if (self.poisoned) return error.State;
         if (self.pending != 0) {
             const resources = self.resources orelse return error.State;
-            try host_mod.mapStatus(resources.cancel_request.?(resources.context, self.pending));
+            host_mod.mapStatus(resources.cancel_request.?(resources.context, self.pending)) catch |err| switch (err) {
+                error.State => {},
+                else => return err,
+            };
             self.pending = 0;
         }
     }

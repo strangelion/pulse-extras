@@ -110,6 +110,7 @@ const Instance = struct {
     dialog_command_subscriptions: [2]u64 = @splat(0),
     dialog_picker_disabled: bool = false,
     picker_for_dialog: bool = false,
+    picker_is_file: bool = false,
     picker_request: u64 = 0,
     fallback_pick: bool = false,
     fallback_pick_file: bool = false,
@@ -3084,22 +3085,24 @@ fn pickerCompleted(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
     instance.picker_request = 0;
     instance.picker = null;
     const for_dialog = instance.picker_for_dialog;
+    const is_file = instance.picker_is_file;
     instance.picker_for_dialog = false;
+    instance.picker_is_file = false;
     if (!instance.active or instance.section != .library) return;
     if (result[0].outcome == pickers.cancelled) {
-        instance.library_status = if (for_dialog) "已取消选择；导入表单保持不变" else "已取消文件夹选择";
+        instance.library_status = if (for_dialog) "已取消选择；导入表单保持不变" else if (is_file) "已取消文件选择" else "已取消文件夹选择";
         refresh(instance);
         return;
     }
     if (result[0].outcome != pickers.accepted or result[0].path_count != 1 or result[0].paths == null) {
-        instance.library_status = "Pulse 文件夹选择未成功；请手动填写";
+        instance.library_status = if (is_file) "Pulse 文件选择未成功；请手动填写" else "Pulse 文件夹选择未成功；请手动填写";
         refresh(instance);
         return;
     }
     var selection: Selection = .{};
     selection.fromPath(abi.slice(result[0].paths[0]) orelse "");
     if (selection.len == 0) {
-        instance.library_status = "仅支持本地绝对目录；请重新选择";
+        instance.library_status = if (is_file) "仅支持本地绝对文件路径；请重新选择" else "仅支持本地绝对目录；请重新选择";
         refresh(instance);
         return;
     }
@@ -3117,10 +3120,10 @@ fn pickerCompleted(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
         };
         const status = set_states(table.context, instance.import_dialog, &states, states.len);
         if (status == abi.ok) {
-            instance.library_status = "已填入所选目录；来源 ID 留空即可自动识别";
+            instance.library_status = if (is_file) "已填入所选文件；来源 ID 留空即可自动识别" else "已填入所选目录；来源 ID 留空即可自动识别";
         } else {
             diag.status("companion-dialog-set-picker-result", status);
-            instance.library_status = "目录已选中，但表单更新失败；请手动填写";
+            instance.library_status = if (is_file) "文件已选中，但表单更新失败；请手动填写" else "目录已选中，但表单更新失败；请手动填写";
         }
         refresh(instance);
         return;
@@ -3144,9 +3147,11 @@ fn importDialogCommand(user: ?*anyopaque, dialog: u64, command: abi.StringView) 
     const table = instance.picker_api orelse return;
     var request_id: u64 = 0;
     instance.picker_for_dialog = true;
+    instance.picker_is_file = want_file;
     const status = if (want_file) blk: {
         const open_files = table.open_files orelse {
             instance.picker_for_dialog = false;
+            instance.picker_is_file = false;
             return;
         };
         const filters = importFileFilters();
@@ -3155,6 +3160,7 @@ fn importDialogCommand(user: ?*anyopaque, dialog: u64, command: abi.StringView) 
     } else blk: {
         const pick = table.pick_folders orelse {
             instance.picker_for_dialog = false;
+            instance.picker_is_file = false;
             return;
         };
         const request = pickers.folderRequest("选择桌宠素材文件夹", "选择");
@@ -3162,6 +3168,7 @@ fn importDialogCommand(user: ?*anyopaque, dialog: u64, command: abi.StringView) 
     };
     if (status != abi.ok or request_id == 0) {
         instance.picker_for_dialog = false;
+        instance.picker_is_file = false;
         diag.status(if (want_file) "companion-dialog-file-picker" else "companion-dialog-folder-picker", status);
         instance.library_status = if (want_file) "宿主未能打开文件选择器；可手动填写路径" else "宿主未能打开文件夹选择器；可手动填写路径";
         refresh(instance);
@@ -3184,12 +3191,13 @@ fn browseImport(instance: *Instance) void {
                 if (status == abi.ok and id != 0) {
                     instance.picker = picker;
                     instance.picker_for_dialog = false;
+                    instance.picker_is_file = false;
                     instance.picker_request = id;
                     refresh(instance);
                     return;
                 }
                 if (status != abi.error_unavailable) {
-                    instance.library_status = "宿主选择器未接受请求；请手动填写";
+                    instance.library_status = "宿主文件夹选择器未接受请求；请手动填写";
                     refresh(instance);
                     return;
                 }
@@ -3220,6 +3228,7 @@ fn browseImportFile(instance: *Instance) void {
                 if (status == abi.ok and id != 0) {
                     instance.picker = picker;
                     instance.picker_for_dialog = false;
+                    instance.picker_is_file = true;
                     instance.picker_request = id;
                     refresh(instance);
                     return;
@@ -4121,6 +4130,7 @@ fn close(instance: *Instance) host_mod.Error!void {
     instance.picker_api = null;
     instance.dialog_picker_disabled = false;
     instance.picker_for_dialog = false;
+    instance.picker_is_file = false;
     var cancel_error: ?host_mod.Error = null;
     for ([_]u64{ instance.runtime_task_id, instance.task_id }) |id| {
         if (id == 0) continue;
@@ -5023,4 +5033,69 @@ test "settings V2 side preview builds read-only summaries across all sections" {
     instance.work_error = error.InvalidFormat;
     syncSidePreview(instance);
     try std.testing.expectEqual(@as(u32, raw.PULSE_SETTINGS_STATUS_ERROR), hook.last_kind);
+}
+
+test "pickerCompleted uses file vs folder wording accurately across cancel, error, and dialog update" {
+    const DialogHook = struct {
+        fn setStates(_: ?*anyopaque, _: u64, _: [*c]const ui.State, _: u32) callconv(.c) abi.Status {
+            return abi.ok;
+        }
+    };
+    const instance = try std.testing.allocator.create(Instance);
+    defer std.testing.allocator.destroy(instance);
+    instance.* = .{
+        .host = undefined,
+        .active = true,
+        .section = .library,
+        .import_dialog = 99,
+        .dialog_v2_table = .{
+            .size = @sizeOf(dialogs_v2.Table),
+            .version = dialogs_v2.version,
+            .context = null,
+            .set_states = &DialogHook.setStates,
+        },
+    };
+
+    // File cancel
+    instance.picker_request = 1;
+    instance.picker_for_dialog = false;
+    instance.picker_is_file = true;
+    const cancel_res = pickers.Result{ .size = @sizeOf(pickers.Result), .outcome = pickers.cancelled, .request_id = 1, .path_count = 0, .paths = null };
+    pickerCompleted(instance, &cancel_res);
+    try std.testing.expectEqualStrings("已取消文件选择", instance.library_status);
+
+    // File failed outcome
+    instance.picker_request = 2;
+    instance.picker_for_dialog = false;
+    instance.picker_is_file = true;
+    const fail_res = pickers.Result{ .size = @sizeOf(pickers.Result), .outcome = pickers.accepted, .request_id = 2, .path_count = 0, .paths = null };
+    pickerCompleted(instance, &fail_res);
+    try std.testing.expect(std.mem.indexOf(u8, instance.library_status, "文件选择") != null);
+
+    // File invalid relative path
+    instance.picker_request = 3;
+    instance.picker_for_dialog = false;
+    instance.picker_is_file = true;
+    var bad_path = abi.view("relative.zip");
+    const bad_res = pickers.Result{ .size = @sizeOf(pickers.Result), .outcome = pickers.accepted, .request_id = 3, .path_count = 1, .paths = &bad_path };
+    pickerCompleted(instance, &bad_res);
+    try std.testing.expect(std.mem.indexOf(u8, instance.library_status, "文件路径") != null);
+
+    // File dialog fill
+    instance.picker_request = 4;
+    instance.picker_for_dialog = true;
+    instance.picker_is_file = true;
+    var good_file = abi.view("C:\\Pets\\cat.zip");
+    const file_res = pickers.Result{ .size = @sizeOf(pickers.Result), .outcome = pickers.accepted, .request_id = 4, .path_count = 1, .paths = &good_file };
+    pickerCompleted(instance, &file_res);
+    try std.testing.expect(std.mem.indexOf(u8, instance.library_status, "已填入所选文件") != null);
+
+    // Folder dialog fill
+    instance.picker_request = 5;
+    instance.picker_for_dialog = true;
+    instance.picker_is_file = false;
+    var good_dir = abi.view("C:\\Pets\\cat");
+    const dir_res = pickers.Result{ .size = @sizeOf(pickers.Result), .outcome = pickers.accepted, .request_id = 5, .path_count = 1, .paths = &good_dir };
+    pickerCompleted(instance, &dir_res);
+    try std.testing.expect(std.mem.indexOf(u8, instance.library_status, "已填入所选目录") != null);
 }
