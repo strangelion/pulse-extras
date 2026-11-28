@@ -328,6 +328,8 @@ pub const Content = struct {
     len: usize = 0,
     top_sections: [16]ui.Node = undefined,
     top_len: usize = 0,
+    scratch_items: [28]ui.Node = undefined,
+    scratch_btns: [detail_kinds.len]ui.Node = undefined,
     root: ui.Node = undefined,
     commands: [full_command_count]abi.StringView = undefined,
     states: [5]ui.State = undefined,
@@ -418,13 +420,13 @@ pub const Content = struct {
         return self.makeText(id, label, std.fmt.bufPrint(&buffer, "{d}", .{number}) catch "", null);
     }
 
-    pub fn build(self: *Content, lang: Language, view: *const View, tree: *ui.Tree) void {
+    pub noinline fn build(self: *Content, lang: Language, view: *const View, tree: *ui.Tree) void {
         self.len = 0;
         self.text_len = 0;
         self.top_len = 0;
 
         // Section 1: Status, Trust & Workspace summary card.
-        var summary: [24]ui.Node = undefined;
+        const summary = &self.scratch_items;
         var s_len: usize = 0;
         const status = if (view.discovery_available and view.workspace == null) switch (view.phase) {
             .queued => loc(lang, "Waiting to discover repository", "等待识别仓库"),
@@ -550,7 +552,7 @@ pub const Content = struct {
     }
 
     noinline fn addFilesSection(self: *Content, lang: Language, view: *const View, files: *const contract.FileList) void {
-        var items: [16]ui.Node = undefined;
+        const items = &self.scratch_items;
         var count: usize = 0;
         const filter = view.file_filter.slice();
         const total = files.matchCount(filter);
@@ -637,7 +639,7 @@ pub const Content = struct {
     }
 
     noinline fn addDetailsSection(self: *Content, lang: Language, view: *const View, kind: identity.Kind) void {
-        var items: [28]ui.Node = undefined;
+        const items = &self.scratch_items;
         var count: usize = 0;
         items[count] = self.makeText("vcs.detail.heading", "", loc(lang, "Local read-only details", "本地只读详情"), "caption");
         count += 1;
@@ -686,7 +688,7 @@ pub const Content = struct {
         // Compact 2-column grid for detail actions.
         const en = [_][]const u8{ "History (32)", "File history", "Revision info", "Working diff", "Staged diff", "Revision diff", "File content / BASE", "Refs / bookmarks", "Workspaces", "Operation log", "Local metadata", "Property names" };
         const zh = [_][]const u8{ "提交历史（32 条）", "文件历史", "版本详情", "工作区差异", "暂存差异", "版本差异", "文件内容 / BASE", "引用 / 书签", "工作区", "操作日志", "本地版本元数据", "本地属性名" };
-        var action_btns: [detail_kinds.len]ui.Node = undefined;
+        const action_btns = &self.scratch_btns;
         var ab_len: usize = 0;
         for (detail_kinds, 0..) |action, i| {
             if (!contract.detailSupported(kind, action)) continue;
@@ -775,7 +777,7 @@ pub const Content = struct {
     }
 
     noinline fn addLocalSetupSection(self: *Content, lang: Language, view: *const View) void {
-        var items: [24]ui.Node = undefined;
+        const items = &self.scratch_items;
         var count: usize = 0;
         if (view.setup_issue) |issue| {
             items[count] = self.makeText("vcs.setup-error", "", switch (issue) {
@@ -804,7 +806,7 @@ pub const Content = struct {
                 count += 1;
                 items[count] = self.makeText("vcs.review-scope", "", loc(lang, "Scope: local status, history, revision content, diff and references where supported.", "范围：支持的本地状态、历史、版本内容、差异和引用。"), "caption");
                 count += 1;
-                var btns: [5]ui.Node = undefined;
+                const btns = &self.scratch_btns;
                 var b_len: usize = 0;
                 btns[b_len] = makeButton("vcs.action.trust-confirm", loc(lang, "Trust for this session", "信任（仅本次会话）"), command_trust_confirm, "primary");
                 b_len += 1;
@@ -870,7 +872,7 @@ pub const Content = struct {
 
     /// Declare a stable vocabulary so subscriptions survive model updates.
     /// The owner still validates commands against current controller state.
-    pub fn buildInteractive(self: *Content, lang: Language, view: *const View, tree: *ui.Tree) void {
+    pub noinline fn buildInteractive(self: *Content, lang: Language, view: *const View, tree: *ui.Tree) void {
         self.build(lang, view, tree);
         const base_commands = [_]abi.StringView{ abi.view(command_refresh), abi.view(command_cancel), abi.view(command_check), abi.view(command_revoke), abi.view(command_trust_git), abi.view(command_trust_jj), abi.view(command_trust_svn), abi.view(command_trust_hg), abi.view(command_trust_confirm), abi.view(command_trust_cancel), abi.view(command_trust_reset), abi.view(command_trust_remember), abi.view(command_trust_reuse), abi.view(command_trust_forget), abi.view(command_trust_forget_all), abi.view(command_file_filter), abi.view(command_file_prev), abi.view(command_file_next) };
         @memcpy(self.commands[0..base_commands.len], &base_commands);

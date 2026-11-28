@@ -491,6 +491,9 @@ const Section = enum { projects, tools, general };
 const Content = struct {
     pool: [256]ui.Node = undefined,
     pool_len: usize = 0,
+    scratch_page: [16]ui.Node = undefined,
+    scratch_items: [16]ui.Node = undefined,
+    scratch_btns: [6]ui.Node = undefined,
     root: ui.Node = undefined,
     states: [13]ui.State = undefined,
     vocabulary: [commands.len]abi.StringView = undefined,
@@ -570,7 +573,7 @@ const Content = struct {
 
     noinline fn buildProjectList(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
         const visible = owner.visible();
-        var list_items: [12]ui.Node = undefined;
+        const list_items = &self.scratch_items;
         var list_len: usize = 0;
 
         list_items[list_len] = textNode("settings.projects", tr(lang, "Bookmarks only — never grants execution or trust automatically.", "仅记录项目目录与备注，不自动授予执行权限。"), "caption");
@@ -633,7 +636,7 @@ const Content = struct {
             list_len += 1;
 
             // Core project row actions (horizontal 4-col grid).
-            var core_btns: [4]ui.Node = undefined;
+            const core_btns = &self.scratch_btns;
             var core_len: usize = 0;
             if (owner.route.table != null) {
                 core_btns[core_len] = buttonNode(22, tr(lang, "Open in Pulse", "在 Pulse 中打开"), idle, "primary");
@@ -654,18 +657,17 @@ const Content = struct {
 
             // Remote / Forge web links (5-col grid).
             const external_idle = idle and (if (owner.browser) |*task| !task.occupied() else false);
-            const web_btns = [_]ui.Node{
-                buttonNode(10, tr(lang, "Repository", "仓库主页"), external_idle, "standard"),
-                buttonNode(30, tr(lang, "Issues", "Issues"), external_idle, "standard"),
-                buttonNode(31, tr(lang, "PR / MR", "PR / MR"), external_idle, "standard"),
-                buttonNode(32, tr(lang, "Actions / CI", "Actions / CI"), external_idle, "standard"),
-                buttonNode(33, tr(lang, "Releases", "Releases"), external_idle, "standard"),
-            };
-            list_items[list_len] = self.gridNode("settings.forge.links", 5, 6, &web_btns);
+            const web_btns = &self.scratch_btns;
+            web_btns[0] = buttonNode(10, tr(lang, "Repository", "仓库主页"), external_idle, "standard");
+            web_btns[1] = buttonNode(30, tr(lang, "Issues", "Issues"), external_idle, "standard");
+            web_btns[2] = buttonNode(31, tr(lang, "PR / MR", "PR / MR"), external_idle, "standard");
+            web_btns[3] = buttonNode(32, tr(lang, "Actions / CI", "Actions / CI"), external_idle, "standard");
+            web_btns[4] = buttonNode(33, tr(lang, "Releases", "Releases"), external_idle, "standard");
+            list_items[list_len] = self.gridNode("settings.forge.links", 5, 6, web_btns[0..5]);
             list_len += 1;
 
             // Inspect / Sync / External clients (grid).
-            var tool_btns: [6]ui.Node = undefined;
+            const tool_btns = &self.scratch_btns;
             var tool_len: usize = 0;
             tool_btns[tool_len] = buttonNode(34, tr(lang, "Detect local Git remotes", "检查本地 Git 远程"), external_idle, "standard");
             tool_len += 1;
@@ -716,7 +718,7 @@ const Content = struct {
     noinline fn buildRemoteReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
         // Inline transient review cards (bordered groups, only rendered when active).
         if (owner.remote_review) |*review| {
-            var r_items: [16]ui.Node = undefined;
+            const r_items = &self.scratch_items;
             var r_len: usize = 0;
             r_items[r_len] = textNode("settings.forge.review-root", review.scope.root.slice(), "caption");
             r_len += 1;
@@ -859,7 +861,7 @@ const Content = struct {
 
     noinline fn buildGrantReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
         if (owner.grant_review) |*review| {
-            var g_items: [14]ui.Node = undefined;
+            const g_items = &self.scratch_items;
             var g_len: usize = 0;
             g_items[g_len] = textNode("settings.grants.heading", tr(lang, "Reviewed approval scope (no execution; keep this same row selected to revoke)", "已检查授权范围（不执行；撤销前请保持选中同一项目）"), "caption");
             g_len += 1;
@@ -893,7 +895,7 @@ const Content = struct {
 
     noinline fn buildProjectForm(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
         // Project Bookmark Add/Edit Form card.
-        var form_items: [6]ui.Node = undefined;
+        const form_items = &self.scratch_items;
         var form_len: usize = 0;
         const edit_text = if (owner.edit_key) |key| blk: {
             const display = if (owner.stored.find(&key)) |idx| owner.stored.projects[idx].displayName() else &key;
@@ -946,7 +948,7 @@ const Content = struct {
     }
 
     noinline fn buildTools(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
-        var tool_rows: [6]ui.Node = undefined;
+        const tool_rows = &self.scratch_items;
         var tr_len: usize = 0;
         tool_rows[tr_len] = textNode("settings.tools", tr(lang, "Saving a path is only a suggestion and never authorizes execution.", "保存路径仅作候选提示，不等于授予执行权限。"), "caption");
         tr_len += 1;
@@ -969,7 +971,7 @@ const Content = struct {
         page_items[page_len.*] = self.groupNode("settings.tools.card", tr(lang, "VCS Executables", "版本控制工具路径"), tool_rows[0..tr_len]);
         page_len.* += 1;
 
-        var client_rows: [5]ui.Node = undefined;
+        const client_rows = &self.scratch_items;
         var cr_len: usize = 0;
         client_rows[cr_len] = textNode("settings.client.heading", tr(lang, "Saving a client path does not launch it or grant VCS access.", "保存客户端路径不会启动程序或授予 VCS 权限。"), "caption");
         cr_len += 1;
@@ -1029,22 +1031,21 @@ const Content = struct {
         }
         self.states[12] = .{ .key = abi.view(index_path_key), .value = abi.view("") };
 
-        var page_items: [16]ui.Node = undefined;
+        const page_items = &self.scratch_page;
         var page_len: usize = 0;
 
         // Top 3-tab navigation bar.
-        const nav_buttons = [_]ui.Node{
-            buttonNode(58, tr(lang, "Projects", "项目库"), true, if (owner.section == .projects) "primary" else "transparent"),
-            buttonNode(59, tr(lang, "Tools & Clients", "工具与客户端"), true, if (owner.section == .tools) "primary" else "transparent"),
-            buttonNode(60, tr(lang, "General", "常规设置"), true, if (owner.section == .general) "primary" else "transparent"),
-        };
-        page_items[page_len] = self.gridNode("settings.nav", 3, 8, &nav_buttons);
+        const nav_buttons = &self.scratch_btns;
+        nav_buttons[0] = buttonNode(58, tr(lang, "Projects", "项目库"), true, if (owner.section == .projects) "primary" else "transparent");
+        nav_buttons[1] = buttonNode(59, tr(lang, "Tools & Clients", "工具与客户端"), true, if (owner.section == .tools) "primary" else "transparent");
+        nav_buttons[2] = buttonNode(60, tr(lang, "General", "常规设置"), true, if (owner.section == .general) "primary" else "transparent");
+        page_items[page_len] = self.gridNode("settings.nav", 3, 8, nav_buttons[0..3]);
         page_len += 1;
 
         // Always-visible top status & active-task bar so feedback is never off-screen.
-        var header_items: [2]ui.Node = undefined;
+        const header_items = &self.scratch_items;
         header_items[0] = textNode("settings.status", owner.status.label(lang), "caption");
-        var top_actions: [5]ui.Node = undefined;
+        const top_actions = &self.scratch_btns;
         var top_len: usize = 0;
         const can_reload = owner.pending == 0 and owner.picker_request == 0 and !owner.poisoned and !owner.route.busy() and !owner.checkingProject() and !owner.externalBusy();
         top_actions[top_len] = buttonNode(0, tr(lang, "Reload settings", "重新读取设置"), can_reload, "standard");
@@ -1066,22 +1067,22 @@ const Content = struct {
             top_len += 1;
         }
         header_items[1] = self.stackNode("settings.header.actions", true, 8, top_actions[0..top_len]);
-        page_items[page_len] = self.groupNode("settings.header", tr(lang, "Status", "状态"), &header_items);
+        page_items[page_len] = self.groupNode("settings.header", tr(lang, "Status", "状态"), header_items[0..2]);
         page_len += 1;
 
         switch (owner.section) {
             .projects => {
-                self.buildProjectList(owner, lang, idle, &page_items, &page_len);
-                self.buildRemoteReview(owner, lang, idle, &page_items, &page_len);
-                self.buildLocalSummary(owner, lang, idle, &page_items, &page_len);
-                self.buildMetadataReview(owner, lang, &page_items, &page_len);
-                self.buildClientReview(owner, lang, idle, &page_items, &page_len);
-                self.buildIndexReview(owner, lang, idle, &page_items, &page_len);
-                self.buildGrantReview(owner, lang, idle, &page_items, &page_len);
-                self.buildProjectForm(owner, lang, idle, &page_items, &page_len);
+                self.buildProjectList(owner, lang, idle, page_items, &page_len);
+                self.buildRemoteReview(owner, lang, idle, page_items, &page_len);
+                self.buildLocalSummary(owner, lang, idle, page_items, &page_len);
+                self.buildMetadataReview(owner, lang, page_items, &page_len);
+                self.buildClientReview(owner, lang, idle, page_items, &page_len);
+                self.buildIndexReview(owner, lang, idle, page_items, &page_len);
+                self.buildGrantReview(owner, lang, idle, page_items, &page_len);
+                self.buildProjectForm(owner, lang, idle, page_items, &page_len);
             },
-            .tools => self.buildTools(owner, lang, idle, &page_items, &page_len),
-            .general => self.buildGeneral(owner, lang, idle, &page_items, &page_len),
+            .tools => self.buildTools(owner, lang, idle, page_items, &page_len),
+            .general => self.buildGeneral(owner, lang, idle, page_items, &page_len),
         }
 
         for (commands, 0..) |command, i| self.vocabulary[i] = abi.view(command);
@@ -1847,7 +1848,10 @@ pub const Settings = struct {
         self.picker_index = index;
         var id: u64 = 0;
         const lang = self.stored.locale.language();
-        const request: pickers.Request = .{ .title = abi.view(if (index == tools.len) tr(lang, "Select project directory", "选择项目目录") else tr(lang, "Select the folder containing the executable", "选择工具可执行文件所在文件夹")), .ok_label = abi.view(tr(lang, "Select", "选择")) };
+        const request = pickers.folderRequest(
+            if (index == tools.len) tr(lang, "Select project directory", "选择项目目录") else tr(lang, "Select the folder containing the executable", "选择工具可执行文件所在文件夹"),
+            tr(lang, "Select", "选择"),
+        );
         try host_mod.mapStatus(pick(picker.context, &request, pickerCompleted, self, &id));
         if (id == 0) {
             self.poisoned = true;
