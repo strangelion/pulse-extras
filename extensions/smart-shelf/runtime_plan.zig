@@ -10,12 +10,12 @@ pub const names = [_][]const u8{ "copy.path", "copy.name", "select.next", "refre
 
 pub fn token(s: []const u8) ?Step {
     for (names, 0..) |name, i| {
-        if (std.mem.eql(u8, name, s)) return @enumFromInt(i);
+        if (std.mem.eql(u8, name, s)) return @fromBackingInt(@intCast(i));
     }
     return null;
 }
 pub fn bit(step: Step) u32 {
-    return @as(u32, 1) << @as(u5, @intCast(@intFromEnum(step)));
+    return @as(u32, 1) << @as(u5, @intCast(@backingInt(step)));
 }
 // Additional SDK 3 permissions are not plan steps. The worker and owner
 // independently enforce this separation; SDK 2 cannot opt into them.

@@ -44,7 +44,7 @@ pub const Request = struct {
 };
 
 pub const Mailbox = struct {
-    phase: std.atomic.Value(u8) = .init(@intFromEnum(Phase.idle)),
+    phase: std.atomic.Value(u8) = .init(@backingInt(Phase.idle)),
     bytes: [max_request]u8 = undefined,
     len: usize = 0,
     sequence: u32 = 0,
@@ -54,39 +54,39 @@ pub const Mailbox = struct {
     pub fn reset(self: *Mailbox) void {
         self.sequence = 0;
         self.len = 0;
-        self.phase.store(@intFromEnum(Phase.idle), .release);
+        self.phase.store(@backingInt(Phase.idle), .release);
     }
 
     // Worker only: 0 pending, 1 response ready, -1 malformed.
     pub fn poll(self: *Mailbox, bytes: []const u8, reply: *Reply) c_int {
         const request = Request.parse(bytes) orelse return -1;
-        const phase: Phase = @enumFromInt(self.phase.load(.acquire));
+        const phase: Phase = @fromBackingInt(@intCast(self.phase.load(.acquire)));
         if (phase == .idle) {
             if (request.seq != self.sequence + 1) return -1;
             self.sequence = request.seq;
             self.len = bytes.len;
             @memcpy(self.bytes[0..bytes.len], bytes);
-            self.phase.store(@intFromEnum(Phase.pending), .release);
+            self.phase.store(@backingInt(Phase.pending), .release);
             return 0;
         }
         if (!std.mem.eql(u8, bytes, self.bytes[0..self.len])) return -1;
         if (phase != .ready) return 0;
         reply.* = self.reply;
-        self.phase.store(@intFromEnum(Phase.idle), .release);
+        self.phase.store(@backingInt(Phase.idle), .release);
         return 1;
     }
 
     // Owner only; returned method slice stays stable until respond.
     pub fn take(self: *Mailbox) ?Request {
-        if (self.phase.load(.acquire) != @intFromEnum(Phase.pending)) return null;
-        self.phase.store(@intFromEnum(Phase.owner), .release);
+        if (self.phase.load(.acquire) != @backingInt(Phase.pending)) return null;
+        self.phase.store(@backingInt(Phase.owner), .release);
         return Request.parse(self.bytes[0..self.len]);
     }
 
     pub fn respond(self: *Mailbox, request: Request, values: ?[3]u32) void {
-        if (self.phase.load(.acquire) != @intFromEnum(Phase.owner)) return;
+        if (self.phase.load(.acquire) != @backingInt(Phase.owner)) return;
         self.reply = if (values) |v| .{ request.seq, 0, v[0], v[1], v[2] } else .{ request.seq, 1, 0, 0, 0 };
-        self.phase.store(@intFromEnum(Phase.ready), .release);
+        self.phase.store(@backingInt(Phase.ready), .release);
     }
 };
 
