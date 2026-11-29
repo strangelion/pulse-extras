@@ -650,3 +650,5 @@ Owner-reported VCS real-host defects motivated common path classification and te
 Smart Shelf: experimental dual-ring and profile persistence are in source; native island/OLE and typed owner-local dispatch added in the current slice. External SDK, isolated Lua runtime, complete motion integration and consolidated real-host acceptance are not complete. Quicker compatibility is deferred until those requirements are satisfied.
 
 Smart Shelf Lua authoring is an independent restricted worker producing an inert binding; docs and example ship with development inputs. Dynamic host-dispatched scripts, general external SDK, complete island motion and installed-host acceptance remain incomplete.
+
+Common standalone Zig test-root discovery and user-selected Lua authoring-directory batch compilation are implemented in source. Live host action registry, isolated dynamic runtime, full SDK and actual package/host evidence remain open.

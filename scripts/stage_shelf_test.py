@@ -18,7 +18,7 @@ def main():
     root = ROOT / "extensions/smart-shelf"
     binaries = args.binaries.absolute()
     members = [(binaries / name, name) for name in ("pulse-shelf-lua.exe", "Lua-LICENSE.txt")]
-    members.extend((root / name, name) for name in ("AGENTS.md", "copy-path.lua", "ACCEPTANCE.md"))
+    members.extend((root / name, name) for name in ("AGENTS.md", "copy-path.lua", "ACCEPTANCE.md", "compile_actions.py"))
     result = pkg.stage(args.pulse.absolute(), args.tool.absolute(),
                        root / "manifest.dev.json", args.out.absolute(),
                        "strangelion.smart-shelf", binaries / "pulse_smart_shelf.dll", members)

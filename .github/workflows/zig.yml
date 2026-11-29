@@ -315,6 +315,9 @@ jobs:
       - name: Build isolated experimental Smart Shelf DLL
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
         run: zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
+      - name: Test Smart Shelf action directory discovery
+        if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
+        run: python tests/shelf/test_action_discovery.py
       - name: Build and test restricted Smart Shelf Lua worker
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
         shell: bash
@@ -340,6 +343,7 @@ jobs:
             zig-out/smart-shelf/bin/Lua-LICENSE.txt
             extensions/smart-shelf/AGENTS.md
             extensions/smart-shelf/copy-path.lua
+            extensions/smart-shelf/compile_actions.py
             extensions/smart-shelf/ACCEPTANCE.md
             extensions/smart-shelf/manifest.dev.json
       - name: Exercise Smart Shelf native island on isolated desktop

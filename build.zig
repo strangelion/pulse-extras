@@ -662,7 +662,7 @@ pub fn build(b: *std.Build) void {
         .imports = host_modules.imports(),
     });
     companion_build.addImportIntegration(b, host_modules.imports());
-    const test_sources = [_][]const u8{
+    const registered_test_sources = [_][]const u8{
         "extensions/abi-probe/main.zig",
         "extensions/hello-panel/main.zig",
         "shared/security/secret_protection.zig",
@@ -693,6 +693,11 @@ pub fn build(b: *std.Build) void {
         "shared/pulse/ui_model.zig",
         "shared/pulse/ui_mount.zig",
     } ++ share_build.test_sources ++ shelf_build.test_sources ++ vcs_build.test_sources ++ companion_build.test_sources;
+    var test_sources: std.ArrayList([]const u8) = .empty;
+    test_sources.appendSlice(b.allocator, &registered_test_sources) catch @panic("OOM");
+    for ([_][]const u8{ "tests/share", "tests/shelf", "tests/vcs", "tests/companion", "tests/common" }) |dir| {
+        discoverTests(b, dir, &test_sources);
+    }
     const test_step = b.step("test", "Run native ABI, wrapper and lifecycle regression tests");
     const companion_tests = b.step("test-companion", "Run companion unit and shared runtime tests");
     const vcs_tests = b.step("test-vcs", "Run VCS unit and shared runtime tests");
@@ -700,7 +705,7 @@ pub fn build(b: *std.Build) void {
     test_desktop_digest.addOption([]const u8, "sha256", "");
     const share_tests = b.step("test-share", "Run Share transfer and native UI foundation tests");
     const shelf_tests = b.step("test-shelf", "Run Smart Shelf interaction core and provisional adapter tests");
-    for (test_sources) |source| {
+    for (test_sources.items) |source| {
         const unit_tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(source),
@@ -719,14 +724,14 @@ pub fn build(b: *std.Build) void {
         }
         const run = b.addRunArtifact(unit_tests);
         test_step.dependOn(&run.step);
-        if (std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig") or std.mem.eql(u8, source, "shared/pulse/tray.zig"))
+        if (std.mem.startsWith(u8, source, "tests/share/") or std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig") or std.mem.eql(u8, source, "shared/pulse/tray.zig"))
             share_tests.dependOn(&run.step);
-        if (std.mem.startsWith(u8, source, "shared/shelf/") or std.mem.startsWith(u8, source, "extensions/smart-shelf/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/tray.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig"))
+        if (std.mem.startsWith(u8, source, "tests/shelf/") or std.mem.startsWith(u8, source, "shared/shelf/") or std.mem.startsWith(u8, source, "extensions/smart-shelf/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/tray.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig"))
             shelf_tests.dependOn(&run.step);
         const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig");
-        if (runtime or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))
+        if (runtime or std.mem.startsWith(u8, source, "tests/companion/") or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))
             companion_tests.dependOn(&run.step);
-        if (runtime or std.mem.eql(u8, source, "shared/pulse/ui_mount.zig") or std.mem.startsWith(u8, source, "shared/vcs/") or std.mem.startsWith(u8, source, "extensions/vcs-panel/"))
+        if (runtime or std.mem.startsWith(u8, source, "tests/vcs/") or std.mem.eql(u8, source, "shared/pulse/ui_mount.zig") or std.mem.startsWith(u8, source, "shared/vcs/") or std.mem.startsWith(u8, source, "extensions/vcs-panel/"))
             vcs_tests.dependOn(&run.step);
     }
 }
@@ -735,4 +740,35 @@ pub fn build(b: *std.Build) void {
 fn isHexDigest(value: []const u8) bool {
     for (value) |c| if (!std.ascii.isHex(c)) return false;
     return true;
+}
+
+// Only opt-in, standalone roots in the conventional test directories.
+// No implicit native sources, executables, dependencies or source-tree walk.
+// Directory entries are borrowed until next(); copy the path into the build arena.
+fn discoverTests(b: *std.Build, root: []const u8, sources: *std.ArrayList([]const u8)) void {
+    const io = b.graph.io;
+    var dir = b.build_root.handle.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => std.debug.panic("cannot scan {s}: {s}", .{ root, @errorName(err) }),
+    };
+    defer dir.close(io);
+    var it = dir.iterate();
+    var found: std.ArrayList([]const u8) = .empty;
+    while (it.next(io) catch |err| std.debug.panic("cannot enumerate {s}: {s}", .{ root, @errorName(err) })) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, "_test.zig")) continue;
+        if (entry.kind != .file) std.debug.panic("test root must be a regular file: {s}/{s}", .{ root, entry.name });
+        if (found.items.len >= 256) @panic("too many standalone test roots");
+        found.append(b.allocator, b.fmt("{s}/{s}", .{ root, entry.name })) catch @panic("OOM");
+    }
+    std.mem.sort([]const u8, found.items, {}, lessPath);
+    for (found.items) |path| {
+        for (sources.items) |previous| {
+            if (std.mem.eql(u8, previous, path)) std.debug.panic("duplicate test root: {s}", .{path});
+        }
+        sources.append(b.allocator, path) catch @panic("OOM");
+    }
+}
+
+fn lessPath(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.lessThan(u8, left, right);
 }

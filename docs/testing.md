@@ -365,3 +365,16 @@ companion-host lane. The VCS recipe remains full-scope because it configures
 reviewed approval provisioning and production installation. Changes to common
 `build.zig`, SDK, shared process/runtime or CI rules still require full CI.
 The first extraction itself requires full regression on the exact new SHA.
+
+### Standalone test discovery
+
+Add a self-contained `*_test.zig` directly to `tests/share`, `tests/shelf`,
+`tests/vcs`, `tests/companion` or `tests/common`. The single build scanner
+sorts and registers regular files automatically, rejects duplicate roots,
+and limits each directory to 256 roots. Product roots join their matching
+lane and full regression; common roots join full regression. Existing
+explicit module roots remain unchanged. Nested directories and arbitrary
+Zig/C/C++ sources are not implicit test roots. The dedicated discovered
+shelf fixture tests the registration convention. Native/link dependencies
+remain explicit. Smart Shelf Lua byte protocol tests enforce canonical LF
+on Windows and Linux, including CRLF source and embedded Ctrl-Z rejection.

@@ -58,3 +58,21 @@ This version does not execute Lua dynamically on every click, and does not
 expose a general cross-plugin SDK or Quicker compatibility. Those require
 a digest-bound asynchronous host worker, permission broker and OS isolation.
 Never substitute arbitrary shell execution or raw Pulse ABI pointers.
+
+
+## Action directory workflow
+
+The development package includes compile_actions.py. It automatically
+discovers ordinary *.lua files in one user-selected local directory, sorted
+by filename, up to 32. Add/change/remove source files without editing
+build.zig. The worker path and its approved SHA-256 are explicit:
+
+    python compile_actions.py --actions .\actions --worker .\pulse-shelf-lua.exe --sha256 APPROVED_SHA256 --out .\compiled
+
+Use a fresh output directory for each reviewed batch. The output consists
+of inert *.shelf-action files. Copy one file's text and use Import action
+plan in the panel; save the binding explicitly. The compiler does not run
+an action in Pulse. Directory discovery is an authoring tool, not a live
+in-host script registry, and only reviewed Lua source should be compiled.
+The worker wire protocol uses binary stdin/stdout on Windows (LF output);
+the importer also accepts CRLF.

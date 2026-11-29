@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -56,6 +60,10 @@ static int init(lua_State *L) {
     return 0;
 }
 int main(void) {
+#ifdef _WIN32
+    /* Protocol is bytes, not CRT text: no CRLF rewriting or Ctrl-Z EOF. */
+    if(_setmode(_fileno(stdin),_O_BINARY)==-1||_setmode(_fileno(stdout),_O_BINARY)==-1) return 2;
+#endif
     unsigned char *src=malloc(INPUT_MAX+1u);
     if(!src) return 2;
     size_t n=fread(src,1,INPUT_MAX+1u,stdin);

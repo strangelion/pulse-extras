@@ -14,6 +14,8 @@ def run(source, ok):
 
 
 run(b"return sdk.action('shelf.copy_path')", True)
+run(b"-- Windows source\r\nreturn sdk.action('shelf.copy_path')\r\n", True)
+run(b"return sdk.action('shelf.copy_path')\x1a invalid", False)
 for script in (b"return sdk.action('shell.run')", b"return os.execute('echo blocked')",
                b"return io.open('test')", b"return require('x')", b"return load('return 1')()",
                b"while true do end", b"return string.rep('a', 32*1024*1024)",
