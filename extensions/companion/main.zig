@@ -97,6 +97,7 @@ const Instance = struct {
     detail_request: ?library.AssetDetailRequest = null,
     detail_work: ?library.AssetDetail = null,
     library_detail: ?struct { id: u64, detail: library.AssetDetail } = null,
+    library_preview_rejected: bool = false,
     import_request: ?library.ImportRequest = null,
     import_result: ?library.ImportResult = null,
     import_dialog: u64 = 0,
@@ -1354,6 +1355,12 @@ noinline fn fillSidePreview(instance: *const Instance, frame: *SidePreviewFrame)
         .library => blk: {
             if (librarySelectedIndex(instance)) |idx| {
                 const row = &instance.library_snapshot.rows[idx];
+                if (instance.library_detail) |*detail| {
+                    if (detail.id == row.id and detail.detail.preview_len != 0 and !instance.library_preview_rejected) {
+                        frame.nodes[frame.line_count] = preview3Image("preview.lib.image", detail.detail.previewSource(), "已核验素材的静态预览");
+                        frame.line_count += 1;
+                    }
+                }
                 frame.addText("preview.lib.id", frame.fmtLine(0, "#{d} · {s}", .{ row.id, row.sourceId() }), false);
                 frame.addText("preview.lib.fav", frame.fmtLine(1, "收藏：{s} · 校验：{s}", .{
                     if (row.favorite) "已收藏" else "否",
@@ -1370,6 +1377,8 @@ noinline fn fillSidePreview(instance: *const Instance, frame: *SidePreviewFrame)
                 if (instance.library_detail) |*detail| {
                     if (detail.id == row.id) {
                         frame.addText("preview.lib.detail", frame.fmtLine(4, "已核验：{s} · V{d} · {d} 动作", .{ detail.detail.name[0..detail.detail.name_len], detail.detail.version, detail.detail.activities }), true);
+                        if (detail.detail.preview_len == 0 or instance.library_preview_rejected)
+                            frame.addText("preview.lib.fallback", "图像不可用，已保留素材文字详情。", true);
                     }
                 }
             } else {
@@ -1478,7 +1487,14 @@ noinline fn syncSidePreview(instance: *Instance) void {
         const frame = allocator.create(SidePreviewFrame) catch return;
         defer allocator.destroy(frame);
         fillSidePreview(instance, frame);
-        _ = set_preview(pages_v2.context, instance.page, &frame.tree, 300);
+        const result = set_preview(pages_v2.context, instance.page, &frame.tree, 300);
+        if (result != abi.ok and instance.section == .library and instance.library_detail != null and !instance.library_preview_rejected) {
+            instance.library_preview_rejected = true;
+            diag.status("companion-library-image-rejected", result);
+            fillSidePreview(instance, frame);
+            const fallback = set_preview(pages_v2.context, instance.page, &frame.tree, 300);
+            if (fallback != abi.ok) diag.status("companion-library-preview-fallback-failed", fallback);
+        } else if (result != abi.ok) diag.status("companion-side-preview-failed", result);
     }
 }
 
@@ -2206,12 +2222,20 @@ fn selectLibraryId(instance: *Instance, id: u64) void {
     if (instance.library_selected == id) return;
     instance.library_selected = null;
     instance.library_detail = null;
+    instance.library_preview_rejected = false;
     if (syncLibraryProfile(instance, id, instance.library_snapshot.rows[index].default_profile, true)) {
         instance.library_selected = id;
     } else {
         instance.library_status = "无法同步所选素材；未启用操作";
     }
     refresh(instance);
+    // Use the existing serialized host task and dual-digest verification.
+    // No automatic import, mutation, or second pet runtime is launched.
+    if (instance.library_selected == id and instance.library_snapshot.rows[index].paired) {
+        if (instance.pages_v2) |pages| {
+            if (pages.set_side_preview != null) startLocalDetail(instance);
+        }
+    }
 }
 
 fn selectLibraryFromState(instance: *Instance) void {
@@ -2464,7 +2488,9 @@ fn pollLibrary(instance: *Instance) void {
         instance.detail_request = null;
         const done = instance.work_done.load(.acquire);
         if (done and instance.task_state == raw.PULSE_TASK_COMPLETED and instance.work_error == null and instance.detail_work != null) {
-            instance.library_detail = .{ .id = request.id, .detail = instance.detail_work.? };
+            if (instance.library_selected == request.id) {
+                instance.library_detail = .{ .id = request.id, .detail = instance.detail_work.? };
+            } else instance.library_detail = null;
             instance.library_status = "素材详情已验证；读取时点有效";
         } else {
             instance.library_detail = null;
@@ -2892,6 +2918,7 @@ fn startLocalDetail(instance: *Instance) void {
     if (!instance.active or !instance.library_loaded or instance.task_id != 0 or runtimeBusy(instance) or instance.import_dialog != 0 or instance.removal_dialog != 0 or instance.picker_request != 0 or config.runtime_sha256.len != 64 or config.helper_sha256.len != 64 or instance.dispatch == null) return;
     const id = currentLibraryId(instance) orelse return;
     instance.library_detail = null;
+    instance.library_preview_rejected = false;
     for (instance.library_snapshot.rows[0..instance.library_snapshot.count]) |*row| {
         if (row.id != id) continue;
         instance.detail_request = row.removalRecord() catch |err| {

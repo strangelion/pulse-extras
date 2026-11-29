@@ -644,3 +644,5 @@ Explicit send selections may use ordinary and extended Windows drive paths or UN
 ### Direct HTTPS / WebDAV file source
 
 Send > More sending methods > Remote file source accepts one anonymous HTTPS file URL and requests confirmation before fetching. Select a paired device, prepare the private spool and choose matching batch transport at both ends. URLs with credentials, queries or fragments, redirects, unknown lengths and files larger than 4 GiB are rejected. Do not enter secrets in URL paths. The worker uses verified TLS, a bounded delete-on-close private cache, and the ordinary verified batch engine. Authenticated WebDAV, SFTP/FTPS and VFS remain future adapters; see [source adapter design](source-adapters.md).
+
+Authenticated HTTPS/WebDAV file GET now also supports an optional session-only username/password pair (TLS Basic only). Enter credentials in the separate masked form, not the URL. No credential persistence or redirects. Directory listing, OAuth and other auth methods remain unsupported.

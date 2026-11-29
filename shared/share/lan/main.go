@@ -161,7 +161,8 @@ func sender(ctx context.Context,c console,args []string) error {
 	routed:=f.Bool("routed",false,"explicit routed connection to a saved peer")
 	peer:=f.String("peer","","numeric receiver IP:port")
 	source:=f.String("source","","explicit local source file")
-	remoteSource:=f.String("remote-source","","explicit anonymous HTTPS/WebDAV file URL; no credentials or query")
+	remoteSource:=f.String("remote-source","","explicit HTTPS/WebDAV file URL; no credentials or query")
+	remoteAuth:=f.Bool("remote-basic-auth",false,"session-only HTTPS Basic credentials via managed input pipe")
 	sourceCache:=f.String("source-cache","","existing protected local spool for a remote source")
 	store:=f.String("store","","existing user-private device store")
 	paired:=f.String("paired","","explicit saved peer label")
@@ -170,7 +171,8 @@ func sender(ctx context.Context,c console,args []string) error {
 		if !*batch||*sourceCache==""||*source!=""||*sources!=""||*queue!=""||*rootService||*syncClip||*clip!=""||*browse{
 			return errors.New("remote source requires an exclusive batch send and private cache")
 		}
-	}else if *sourceCache!=""{return errors.New("source cache requires a remote source")}
+	}else if *sourceCache!=""||*remoteAuth{return errors.New("source cache and authentication require a remote source")}
+	if *remoteAuth&&!isManaged(ctx){return errors.New("remote authentication requires managed input")}
 	if *queue!=""{
 		if *rootService||*syncClip||*clip!=""||*browse{return errors.New("queue accepts only ordinary file selections")}
 		selected:=*sources;if selected==""{selected=*source}else if *source!=""{return errors.New("ambiguous queue source")}
@@ -191,7 +193,7 @@ func sender(ctx context.Context,c console,args []string) error {
 		if !*batch||*source!=""||*sources!=""||*browse{return errors.New("invalid clipboard sync options")}
 		return clipboardSyncCLI(ctx,c,b,addr,0,*store,*paired,*clip,*useQUIC,false)
 	}
-	if *remoteSource!=""{return sendRemoteBatchCLI(ctx,c,b,addr,*store,*paired,*remoteSource,*sourceCache,*useQUIC,*channels)}
+	if *remoteSource!=""{return sendRemoteBatchCLI(ctx,c,b,addr,*store,*paired,*remoteSource,*sourceCache,*remoteAuth,*useQUIC,*channels)}
 	if *batch{return sendBatchCLI(ctx,c,b,addr,*store,*paired,*source,*sources,*clip,*browse,*useQUIC,*channels)}
 	if *sources!=""||*clip!=""||*browse{return errors.New("content options require --batch")}
 	if err:=auditBatchSource(*source);err!=nil{return err}
@@ -397,7 +399,7 @@ func receiver(ctx context.Context,c console,args []string) error {
 func run(ctx context.Context,args []string) error {
 	if len(args)==0{return errors.New("usage: pulse-share-lan {send|receive|discover|identity-init|identity-show|peer-add|peer-list|peer-revoke} [flags]")}
 	scanner:=bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte,256),256)
+	scanner.Buffer(make([]byte,1024),1024)
 	c:=console{ctx,scanner}
 	switch args[0]{
 	case "identity-init","identity-show","peer-add","peer-list","peer-revoke":return manageTrust(c,args[0],args[1:])

@@ -81,6 +81,11 @@ def main() -> None:
                                 timeout=15, capture_output=True)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == f"PULSE_PACKAGE_FINGERPRINT_V2 {expected_pair}".encode()
+        detail = subprocess.run([str(exe), "--describe-package-v2", str(root), "cat",
+                                 "--expected-fingerprint", expected_pair], timeout=20, capture_output=True)
+        assert detail.returncode == 0, detail.stderr
+        assert detail.stdout.strip().split()[-1] == b"-", detail.stdout
+        assert b"Companion heap: live=0 allocations=0" in detail.stderr
         result = subprocess.run([str(exe), "--fingerprint-package", str(root), "cat"],
                                 timeout=15, capture_output=True)
         assert result.returncode == 0, result.stderr

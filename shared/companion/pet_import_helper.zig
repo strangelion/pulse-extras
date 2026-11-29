@@ -35,6 +35,12 @@ pub const Detail = struct {
     activities: u8 = 0,
     outfits: u8 = 0,
     rules: u8 = 0,
+    preview_len: usize = 0,
+    preview: [4096]u8 = @splat(0),
+
+    pub fn previewSource(self: *const Detail) []const u8 {
+        return self.preview[0..self.preview_len];
+    }
 };
 
 fn decodeText(encoded: []const u8, out: []u8) !usize {
@@ -50,7 +56,9 @@ fn decodeText(encoded: []const u8, out: []u8) !usize {
 
 pub fn parseDetail(output: []const u8) !Detail {
     var fields = std.mem.splitScalar(u8, std.mem.trimEnd(u8, output, "\r\n"), ' ');
-    if (!std.mem.eql(u8, fields.next() orelse return error.InvalidHelperOutput, "PULSE_PACKAGE_DETAIL_V1")) return error.InvalidHelperOutput;
+    const protocol = fields.next() orelse return error.InvalidHelperOutput;
+    const has_preview = std.mem.eql(u8, protocol, "PULSE_PACKAGE_DETAIL_V2");
+    if (!has_preview and !std.mem.eql(u8, protocol, "PULSE_PACKAGE_DETAIL_V1")) return error.InvalidHelperOutput;
     var values: [4]u8 = undefined;
     for (&values) |*value| {
         const text = fields.next() orelse return error.InvalidHelperOutput;
@@ -60,6 +68,23 @@ pub fn parseDetail(output: []const u8) !Detail {
     var result: Detail = .{ .version = values[0], .activities = values[1], .outfits = values[2], .rules = values[3] };
     result.name_len = try decodeText(fields.next() orelse return error.InvalidHelperOutput, &result.name);
     result.description_len = try decodeText(fields.next() orelse return error.InvalidHelperOutput, &result.description);
+    if (has_preview) {
+        const source = fields.next() orelse return error.InvalidHelperOutput;
+        if (!std.mem.eql(u8, source, "-")) {
+            const prefix = "data:image/png;base64,";
+            if (source.len > result.preview.len or !std.mem.startsWith(u8, source, prefix ++ "iVBORw0KGgo")) return error.InvalidHelperOutput;
+            const encoded = source[prefix.len..];
+            const decoder = std.base64.standard.Decoder;
+            var png: [3072]u8 = undefined;
+            const size = decoder.calcSizeForSlice(encoded) catch return error.InvalidHelperOutput;
+            if (size < 33 or size > png.len) return error.InvalidHelperOutput;
+            decoder.decode(png[0..size], encoded) catch return error.InvalidHelperOutput;
+            if (!std.mem.eql(u8, png[0..8], &.{ 137, 80, 78, 71, 13, 10, 26, 10 })) return error.InvalidHelperOutput;
+            if (!std.mem.eql(u8, png[12..16], "IHDR") or std.mem.readInt(u32, png[16..20], .big) != 48 or std.mem.readInt(u32, png[20..24], .big) != 52 or png[24] != 8 or png[25] != 3) return error.InvalidHelperOutput;
+            @memcpy(result.preview[0..source.len], source);
+            result.preview_len = source.len;
+        }
+    }
     if (fields.next() != null) return error.InvalidHelperOutput;
     return result;
 }
@@ -171,11 +196,11 @@ pub const Helper = struct {
         if (!inventory.validSource(source_id) or self.runner.policy != .approved_local or self.runner.tree_policy != .windows_job) return error.UnapprovedExecutable;
         const hex = fingerprint.pairHex(digest);
         var result = try self.runner.run(.{
-            .argv = &.{ self.exe, "--describe-package-v1", source, source_id, "--expected-fingerprint", &hex },
+            .argv = &.{ self.exe, "--describe-package-v2", source, source_id, "--expected-fingerprint", &hex },
             .cwd = self.cwd,
             .environ_map = self.environ,
             .timeout_ns = 60 * std.time.ns_per_s,
-            .stdout_limit = 5000,
+            .stdout_limit = 10000,
             .stderr_limit = 16 * 1024,
         });
         defer result.deinit();
@@ -238,4 +263,12 @@ test "helper rejection diagnostics preserve known stages and never forward raw s
     try std.testing.expectEqual(error.PackageStagePublishFailed, rejection("Package import failed at stage-publish (Win32 5; pending directory retained).\n"));
     try std.testing.expectEqual(error.PackageRejected, rejection("arbitrary private path or unsupported output"));
     try std.testing.expectEqual(error.PackageRejected, rejection("prefix Package admission failed at metadata-parse.\n"));
+}
+
+test "detail v2 refuses malformed thumbnail and permits explicit fallback" {
+    const detail = try parseDetail("PULSE_PACKAGE_DETAIL_V2 2 1 2 3 61 62 -");
+    try std.testing.expectEqual(@as(usize, 0), detail.preview_len);
+    try std.testing.expectError(error.InvalidHelperOutput, parseDetail("PULSE_PACKAGE_DETAIL_V2 2 1 2 3 61 62 https://example.test/a.png"));
+    try std.testing.expectError(error.InvalidHelperOutput, parseDetail("PULSE_PACKAGE_DETAIL_V2 2 1 2 3 61 62 data:image/png;base64,iVBORw0KGgo="));
+    try std.testing.expectError(error.InvalidHelperOutput, parseDetail("PULSE_PACKAGE_DETAIL_V2 2 1 2 3 61 62"));
 }

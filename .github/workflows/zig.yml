@@ -509,6 +509,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/companion/pet_stress_fixtures.py zig-out/import-fixtures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/companion/pet_thumbnail_test.py zig-out/bin/pulse-pet.exe zig-out/import-fixtures/fixture-v1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/companion/pet_stress.py --count 2 --seconds 5 --output zig-out/pet-codec-probe --package zig-out/import-fixtures/fixture-v1 fixture-v1 --webp 2 zig-out/import-fixtures/fixture-v2.webp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $demo = (Resolve-Path ./zig-out/bin/pulse-pet.exe).Path

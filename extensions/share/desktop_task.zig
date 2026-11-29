@@ -53,6 +53,7 @@ pub const Task = struct {
         self.thread = CreateThread(null, 0, &work, self, 0, null);
         if (self.thread == 0) {
             self.decisions.join_code.store(0, .release);
+            self.request.clearRemoteCredentials();
             return error.WorkerStart;
         }
     }
@@ -122,6 +123,7 @@ pub const Task = struct {
         const self: *Task = @ptrCast(@alignCast(user orelse return 1));
         const ctx: raw.PulseTaskContext = .{ .context = self, .report = report, .cancelled = cancelled };
         const result: State = if (self.execute(&ctx)) .completed else |err| if (err == error.Cancelled) .cancelled else .failed;
+        self.request.clearRemoteCredentials();
         while (!self.lock.tryLock()) _ = SwitchToThread();
         self.snapshot.state = result;
         self.lock.unlock();

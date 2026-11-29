@@ -1,4 +1,5 @@
 #include "pet_demo_win32.h"
+#include "pet_thumbnail.h"
 #include "pet_builtin_art.h"
 #include "pet_config_win32.h"
 #include "pet_state_win32.h"
@@ -429,7 +430,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     pet_preferences restored_prefs = {0};
     const wchar_t *path = NULL, *package_dir = NULL, *package_id = NULL;
     int check_package = 0, check_task = 0, fingerprint_package = 0, async_bound = 0;
-    int dual_fingerprint = 0, expected_dual = 0, describe_package = 0;
+    int dual_fingerprint = 0, expected_dual = 0, describe_package = 0, describe_preview = 0;
     const wchar_t *expected_sha = NULL, *stage_root = NULL, *stage_id = NULL;
     HANDLE stage_pin = NULL;
     pet_package package = {0};
@@ -520,8 +521,9 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             (wcscmp(argv[i], L"--package") == 0 || wcscmp(argv[i], L"--check-package") == 0 ||
              wcscmp(argv[i], L"--check-package-task") == 0 ||
              wcscmp(argv[i], L"--fingerprint-package") == 0 || wcscmp(argv[i], L"--fingerprint-package-v2") == 0 ||
-             wcscmp(argv[i], L"--describe-package-v1") == 0)) {
-            describe_package = wcscmp(argv[i], L"--describe-package-v1") == 0;
+             wcscmp(argv[i], L"--describe-package-v1") == 0 || wcscmp(argv[i], L"--describe-package-v2") == 0)) {
+            describe_preview = wcscmp(argv[i], L"--describe-package-v2") == 0;
+            describe_package = describe_preview || wcscmp(argv[i], L"--describe-package-v1") == 0;
             dual_fingerprint = wcscmp(argv[i], L"--fingerprint-package-v2") == 0;
             fingerprint_package = dual_fingerprint || wcscmp(argv[i], L"--fingerprint-package") == 0;
             check_package = describe_package || fingerprint_package || wcscmp(argv[i], L"--check-package") == 0;
@@ -632,9 +634,9 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 goto cleanup;
             }
             if (describe_package) {
-                /* ASCII-only bounded projection; never write a thumbnail or
-                 * let the UI read arbitrary paths from package metadata. */
-                printf("PULSE_PACKAGE_DETAIL_V1 %u %u %u %u ",
+                /* ASCII-only bounded projection from the pinned verified
+                 * package. No path or original compressed image goes to UI. */
+                printf("PULSE_PACKAGE_DETAIL_V%u %u %u %u %u ", describe_preview ? 2u : 1u,
                     (unsigned)package.meta.version, (unsigned)package.meta.count,
                     (unsigned)package.meta.outfit_count, (unsigned)package.meta.rule_count);
                 for (size_t i = 0; i < sizeof(package.meta.display_name) && package.meta.display_name[i]; ++i)
@@ -642,6 +644,17 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 putchar(' ');
                 for (size_t i = 0; i < sizeof(package.meta.description) && package.meta.description[i]; ++i)
                     printf("%02x", (unsigned)package.meta.description[i]);
+                if (describe_preview) {
+                    putchar(' ');
+                    size_t preview_bytes=0;
+                    uint8_t *preview=pet_package_load_atlas(memory,&package,0,validate,&preview_bytes);
+                    int emitted=0;
+                    if(preview){
+                        emitted=pet_thumb_emit(preview,preview_bytes,ATLAS_WIDTH,0,0);
+                        pet_free(memory,preview,preview_bytes);
+                    }
+                    if(!emitted) putchar('-');
+                }
                 putchar('\n');
             } else if (dual_fingerprint) printf("PULSE_PACKAGE_FINGERPRINT_V2 %s\n", hex);
             else if (fingerprint_package) printf("PULSE_PACKAGE_SHA256_V1 %.64s\n", hex);

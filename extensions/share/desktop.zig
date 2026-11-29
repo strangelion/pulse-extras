@@ -147,6 +147,7 @@ const Instance = struct {
 
     fn readField(self: *Instance, key: []const u8, field: *managed.Field) !void {
         var buffer: [2048]u8 = undefined;
+        defer @memset(&buffer, 0);
         const panel = self.panel orelse return error.State;
         try field.set(try panel.read(key, &buffer));
     }
@@ -646,6 +647,7 @@ const Instance = struct {
         const next = try std.heap.page_allocator.create(managed.Request);
         defer std.heap.page_allocator.destroy(next);
         @memcpy(std.mem.asBytes(next), std.mem.asBytes(&initial_request));
+        defer next.clearRemoteCredentials();
         next.mode = mode;
         next.advertise = advertise;
         next.routed = routed;
@@ -688,7 +690,13 @@ const Instance = struct {
                 try self.readClipboardKind("send-clipboard-kind", &next.clipboard);
                 if (next.clipboard.len == 0) return error.Argument;
             } else if (std.mem.eql(u8, batch_action, "share-remote-send")) {
+                defer {
+                    self.set("remote-source-user", "");
+                    self.set("remote-source-password", "");
+                }
                 try self.readField("remote-source-url", &next.remote_source);
+                try self.readField("remote-source-user", &next.remote_user);
+                try self.readField("remote-source-password", &next.remote_password);
                 try self.readField("spool", &next.spool);
                 if (next.remote_source.len == 0 or next.spool.len == 0) return error.Argument;
             } else if (mode == .send and !queue_manage_only) next.sources = self.selected_batch;
@@ -999,10 +1007,17 @@ const Instance = struct {
         send_queue_actions[2] = view.button("发送队列中的待发项目", "share-queue-run", "standard", "state.idle");
         const remote_field = try temporary.create(view.FieldNodes);
         remote_field.* = .{};
-        const remote_nodes = try temporary.alloc(ui.Node, 3);
+        const remote_user = try temporary.create(view.FieldNodes);
+        remote_user.* = .{};
+        const remote_password = try temporary.create(view.FieldNodes);
+        remote_password.* = .{};
+        const remote_nodes = try temporary.alloc(ui.Node, 5);
         remote_nodes[0] = remote_field.buildCustom("remote-source-field", "remote-source-label", "remote-source-url", "HTTPS / WebDAV 文件链接");
-        remote_nodes[1] = view.text("remote-source-help", "仅无凭据、无查询参数的 HTTPS 文件直链；需已初始化的私有暂存目录，最多 4 GiB。对端选择文件夹 / 多文件接收；高级协议设置须一致。", "caption");
-        remote_nodes[2] = view.button("获取远程文件并发送", "share-remote-send", "standard", "state.idle");
+        remote_nodes[1] = remote_user.buildCustom("remote-user-field", "remote-user-label", "remote-source-user", "用户名（匿名访问留空）");
+        remote_nodes[2] = remote_password.buildCustom("remote-password-field", "remote-password-label", "remote-source-password", "密码（仅本次任务）");
+        remote_password.children[1] = view.input("remote-source-password", true);
+        remote_nodes[3] = view.text("remote-source-help", "HTTPS 文件直链，不在链接内填写凭据；支持匿名或 TLS Basic 认证。需私有暂存目录，最多 4 GiB；对端选择批量接收。", "caption");
+        remote_nodes[4] = view.button("获取远程文件并发送", "share-remote-send", "standard", "state.idle");
         const send_extras = try temporary.alloc(ui.Node, 5);
         send_extras[0] = view.group("send-clipboard", "剪贴板", send_clipboard);
         send_extras[1] = view.group("send-directory", "目录共享", send_directory_actions);

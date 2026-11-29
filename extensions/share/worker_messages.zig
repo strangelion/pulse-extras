@@ -7,7 +7,9 @@ pub fn find(value: []const u8) ?Finding {
     const error_text = if (std.mem.startsWith(u8, value, prefix)) value[prefix.len..] else value;
     const messages = [_]struct { code: []const u8, technical: []const u8, user: []const u8 }{
         .{ .code = "REMOTE_SOURCE_URL", .technical = "remote source requires a plain HTTPS file URL", .user = "请输入不含账号、密码、查询参数或片段的 HTTPS 文件直链；不支持目录或明文协议。" },
-        .{ .code = "REMOTE_SOURCE_HTTP", .technical = "remote source HTTP status", .user = "远程服务器拒绝文件请求；请确认链接可直接读取，本版本不提交远程登录凭据或跟随跳转。" },
+        .{ .code = "REMOTE_SOURCE_AUTH", .technical = "remote source authentication input invalid", .user = "远程用户名或密码格式无效，请重新输入；每项最多 128 个 UTF-8 字节。" },
+        .{ .code = "REMOTE_SOURCE_AUTH", .technical = "remote source HTTP status 401", .user = "远程服务器要求身份认证或凭据不正确。请核对用户名及密码；仅支持 HTTPS Basic 认证。" },
+        .{ .code = "REMOTE_SOURCE_HTTP", .technical = "remote source HTTP status", .user = "远程服务器拒绝文件请求；请确认链接可直接读取，本版本不跟随跳转，也不支持其他认证机制。" },
         .{ .code = "REMOTE_SOURCE_TLS", .technical = "remote source HTTPS request failed", .user = "远程 HTTPS 连接、证书校验或请求超时失败；未降低证书验证要求。" },
         .{ .code = "REMOTE_SOURCE_LIMIT", .technical = "remote source size or encoding unsupported", .user = "远程文件必须有明确大小，最多 4 GiB，并提供未经压缩的完整内容。" },
         .{ .code = "REMOTE_SOURCE_SPACE", .technical = "remote source cache space insufficient", .user = "私有暂存目录空间不足，请释放磁盘空间后重新发送。" },

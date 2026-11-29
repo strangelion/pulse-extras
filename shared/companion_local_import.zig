@@ -298,7 +298,7 @@ fn verifyPinnedQuarantine(io: std.Io, owner: *runtime.Owner, exe: [:0]const u16,
 pub const Detail = helper_mod.Detail;
 
 // Explicit local selection only. The helper checks both fingerprints and
-// parses package metadata outside the host process. No file or image output.
+// parses package metadata and emits a bounded preview outside the host process.
 pub fn describeManaged(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe: [:0]const u16, digest: [32]u8, expected: inventory.Record, cancel: Cancel) !Detail {
     try cancel.check();
     if (try owner.group.remaining() != 0) return error.ActiveInstances;

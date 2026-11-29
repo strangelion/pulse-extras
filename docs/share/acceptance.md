@@ -284,3 +284,5 @@ The explicit send path now admits Windows drive types 2–6 and validated UNC/ex
 ### HTTPS remote source adapter
 
 CI exercises URL admission, TLS trust, redirect rejection, known length/quota, incomplete body cleanup, verified manifest and actual staged byte reads; Windows tests verify deletion on handle close. Real-host GUI and paired HTTPS/WebDAV transfer remain pending. Test with a known non-secret HTTPS file URL, initialized spool and matching batch transport; cancel or decline confirmation and confirm no transfer or retained cache. Authenticated remote directory and other direct protocols remain out of scope of this adapter.
+
+HTTPS Basic follow-up: CI includes credential framing and bounds, authenticated TLS GET, refused redirects, and UI request admission/clearing. Real host test still pending for authenticated HTTPS/WebDAV GET; do not use a personal credential in CI fixtures. No SFTP/FTPS implementation in this change.

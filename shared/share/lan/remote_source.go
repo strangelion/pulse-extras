@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"pulse-extras/share-lan/sharecore"
 )
@@ -60,6 +62,27 @@ func remoteHTTPClient()(*http.Client,func()){
 	return client,transport.CloseIdleConnections
 }
 
+// A single bounded credential frame from the managed private stdin pipe.
+// Never include either field, URL or a server response in returned errors.
+type remoteBasic struct{user,pass []byte}
+func(a *remoteBasic)clear(){clear(a.user);clear(a.pass);a.user=nil;a.pass=nil}
+func parseRemoteBasic(line string)(remoteBasic,error){
+	bad:=errors.New("remote source authentication input invalid")
+	if len(line)>513{return remoteBasic{},bad}
+	u,p,ok:=strings.Cut(line,":")
+	if !ok||len(u)==0||len(p)==0||len(u)>256||len(p)>256{return remoteBasic{},bad}
+	user,err:=hex.DecodeString(u);if err!=nil{return remoteBasic{},bad}
+	pass,err:=hex.DecodeString(p)
+	a:=remoteBasic{user,pass}
+	valid:=func(v []byte)bool{
+		if !utf8.Valid(v){return false}
+		for _,b:=range v{if b<32||b==127{return false}}
+		return len(v)>0
+	}
+	if err!=nil||!valid(user)||!valid(pass)||strings.ContainsRune(string(user),':'){a.clear();return remoteBasic{},bad}
+	return a,nil
+}
+
 type remoteCacheFactory func(int64)(*os.File,func(),error)
 type borrowedRemoteFile struct{}
 func(borrowedRemoteFile)Close()error{return nil}
@@ -67,10 +90,23 @@ func(borrowedRemoteFile)Close()error{return nil}
 // Complete a bounded immutable local snapshot before offering it to a peer.
 // The cache owner stays alive until all transfer lanes have drained.
 func materializeRemote(ctx context.Context,client *http.Client,u *url.URL,leaf string,create remoteCacheFactory)(batchSource,func(),error){
+	return materializeRemoteAuth(ctx,client,u,leaf,create,nil)
+}
+func materializeRemoteAuth(ctx context.Context,client *http.Client,u *url.URL,leaf string,create remoteCacheFactory,auth *remoteBasic)(batchSource,func(),error){
 	req,err:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil)
 	if err!=nil{return batchSource{},nil,errors.New("remote source requires a plain HTTPS file URL")}
 	req.Header.Set("Accept-Encoding","identity")
+	if auth!=nil{
+		if u.Scheme!="https"||len(auth.user)==0||len(auth.pass)==0{return batchSource{},nil,errors.New("remote source authentication input invalid")}
+		req.SetBasicAuth(string(auth.user),string(auth.pass))
+		// Credentialed requests never follow redirects even if a caller
+		// provides a differently configured client.
+		copyClient:=*client
+		copyClient.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
+		client=&copyClient
+	}
 	resp,err:=client.Do(req)
+	req.Header.Del("Authorization")
 	if err!=nil{
 		if ctx.Err()!=nil{return batchSource{},nil,ctx.Err()}
 		return batchSource{},nil,errors.New("remote source HTTPS request failed")
@@ -102,7 +138,7 @@ func materializeRemote(ctx context.Context,client *http.Client,u *url.URL,leaf s
 	}},cleanup,nil
 }
 
-func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,store,label,raw,cache string,quic bool,channels int)error{
+func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,store,label,raw,cache string,basic,quic bool,channels int)error{
 	u,leaf,err:=remoteFileURL(raw);if err!=nil{return err}
 	if store==""||label==""{return errors.New("batch requires a saved peer")}
 	limit,_,err:=batchChannelLimit(channels);if err!=nil{return err}
@@ -115,10 +151,21 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 	if err!=nil{return err}
 	if answer!="yes"{return errors.New("remote source declined")}
 	if err:=check(ctx);err!=nil{return err}
+	var auth *remoteBasic
+	if basic{
+		if !isManaged(ctx){return errors.New("remote authentication requires managed input")}
+		line,err:=c.prompt("REMOTEINPUT")
+		if err!=nil{return err}
+		parsed,err:=parseRemoteBasic(line)
+		if err!=nil{return err}
+		auth=&parsed
+		defer auth.clear()
+	}
 	client,closeHTTP:=remoteHTTPClient()
 	defer closeHTTP()
 	fmt.Println("REMOTE SOURCE fetching and verifying selected file")
-	s,cleanup,err:=materializeRemote(ctx,client,u,leaf,func(size int64)(*os.File,func(),error){return createRemoteCache(cache,size)})
+	s,cleanup,err:=materializeRemoteAuth(ctx,client,u,leaf,func(size int64)(*os.File,func(),error){return createRemoteCache(cache,size)},auth)
+	if auth!=nil{auth.clear()}
 	if err!=nil{return err}
 	defer cleanup()
 	if err:=check(ctx);err!=nil{return err}
