@@ -17,6 +17,7 @@ pub const env_var = "ABI_PROBE_LOG";
 // Opt-in structural diagnostics only. Borrowed views are consumed during the
 // callback, bounded and stripped of control characters; never log UI states.
 fn receiveUiDiagnostic(_: ?*anyopaque, info: [*c]const raw.PulseDiagnosticInfo) callconv(.c) void {
+    if (comptime builtin.os.tag != .windows) return;
     if (info == null or info.*.size < @sizeOf(raw.PulseDiagnosticInfo) or info.*.sequence == 0 or info.*.status == abi.ok) return;
     const iface = abi.slice(info.*.interface_name) orelse return;
     if (!std.mem.eql(u8, iface, "pulse.ui.model") and !std.mem.eql(u8, iface, "pulse.settings.pages")) return;
@@ -70,6 +71,8 @@ pub fn status(name: []const u8, value: anytype) void {
 }
 
 fn append(line: []const u8) void {
+    // The diagnostic callback is also analyzed in native Linux test builds.
+    if (comptime builtin.os.tag != .windows) return;
     const env = std.process.Environ{ .block = .global };
     const path = env.getWindows(std.unicode.wtf8ToWtf16LeStringLiteral(env_var)) orelse return;
     const handle = CreateFileW(
@@ -119,4 +122,10 @@ test "line formats the thread id" {
     var buffer: [64]u8 = undefined;
     const line = try std.fmt.bufPrint(&buffer, "{s} tid={d}\n", .{ "entry", @as(u64, 42) });
     try std.testing.expectEqualStrings("entry tid=42\n", line);
+}
+
+test "host UI diagnostics are inert on non-Windows" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    receiveUiDiagnostic(null, null);
+    append("must not write");
 }
