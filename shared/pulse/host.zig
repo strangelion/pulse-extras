@@ -218,7 +218,6 @@ fn fakeQuery(_: ?*anyopaque, name: abi.StringView, version: u32, out_table: ?*an
     return abi.ok;
 }
 
-
 fn sdkProbeQuery(_: ?*anyopaque, name: abi.StringView, version: u32, output: ?*anyopaque, size: u32) callconv(.c) abi.Status {
     const value = abi.slice(name) orelse return abi.error_argument;
     if (!std.mem.eql(u8, value, raw.PULSE_CONTEXT_INTERFACE_NAME) or version != 1) return abi.error_unavailable;
