@@ -35,7 +35,10 @@ static void retain_module(void) {
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
                        (LPCWSTR)(uintptr_t)&retain_module,&module);
 }
-static Target *target(IDropTarget *p) { return CONTAINING_RECORD(p,Target,iface); }
+/* Initial member conversion is defined by C; CONTAINING_RECORD in the
+ * platform headers can evaluate a null member expression under sanitizers. */
+_Static_assert(offsetof(Target,iface)==0,"IDropTarget must be initial member");
+static Target *target(IDropTarget *p) { return (Target *)(void *)p; }
 static HRESULT STDMETHODCALLTYPE query(IDropTarget *p,REFIID iid,void **out) {
     if(!out) return E_POINTER;
     *out=NULL;

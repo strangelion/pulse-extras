@@ -1,5 +1,7 @@
+#define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <ole2.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <psapi.h>
@@ -37,6 +39,11 @@ int main(void) {
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;
         CHECK(shelf_island_open(&s)&&IsWindow(s.window));
+        CHECK(s.target!=NULL);
+        IDropTarget *drop=(IDropTarget *)s.target;
+        void *queried=NULL;
+        CHECK(IDropTarget_QueryInterface(drop,&IID_IDropTarget,&queried)==S_OK&&queried==drop);
+        IDropTarget_Release((IDropTarget *)queried);
         s.count=5;shelf_island_update(&s);
         SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         CHECK(s.expanded==1);

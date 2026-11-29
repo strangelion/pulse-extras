@@ -342,7 +342,7 @@ Implementation checkpoint:
 - `shared/pulse/tray.zig` is the common optional V1 wrapper consumed by Share and Smart Shelf.
 - `shared/shelf/` (`model.zig`, `action.zig`, `geometry.zig`, `motion.zig`, `reducer.zig`, `shelf.zig`) implements the renderer-independent bounded tray snapshot view, selection tickets, static typed action registry, logical-DIP wheel/island geometry with hover-only hysteresis, monotonic motion scheduler, and orthogonal deterministic interaction reducer with paired down/up ledger and out-of-band cancel/terminal retention (`zig build test-shelf`).
 - `extensions/smart-shelf/main.zig` provides the provisional opt-in Pulse extension DLL (`zig build smart-shelf-dev`, intentionally excluded from default production install) with default-off activation, graceful optional `pulse.tray` degradation, heap-resident panel frame, owner-local actions (`shelf.copy_path`, `shelf.select_next`, `shelf.refresh`, `shelf.close`), and mock-host lifecycle tests.
-- Remaining work: native Win32 wheel/island overlay surface (`win32_surface.zig`), OLE drag-drop target, verified receive-to-tray integration, and actual installed-host acceptance + resource measurements (NOT RUN). See Share physical acceptance for the current real-host retest.
+- Remaining work: native interaction refinement, verified receive-to-tray integration, and actual installed-host acceptance + resource measurements (NOT RUN). See Share physical acceptance for the current real-host retest.
 
 ### Foundation hardening
 
@@ -366,9 +366,7 @@ rendering is experimental; no installed-host performance or DPI evidence yet.
 
 Lua and a provider SDK remain a separate implementation obligation: slot
 bindings reference stable action IDs, not executable text or raw ABI pointers.
-No unimplemented Share/VCS/script action is exposed. Configuration is
-session-local; persistence/import/export, a native island, OLE, animations
-and the restricted Lua worker remain pending.
+No unimplemented Share/VCS/script action is exposed. Profile persistence/import/export, native island/OLE, motion and the restricted authoring worker are described in subsequent implementation sections.
 
 ### Versioned profile storage
 

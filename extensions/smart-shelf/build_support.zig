@@ -12,7 +12,7 @@ pub const test_sources = [_][]const u8{
     "shared/shelf/shelf.zig",
 };
 
-pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const std.Build.Module.Import) void {
+pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const std.Build.Module.Import, c_sources: []const []const u8, cpp_sources: []const []const u8) void {
     // Smart Shelf is provisional and intentionally absent from the default install.
     const smart_shelf = b.addLibrary(.{
         .name = "pulse_smart_shelf",
@@ -24,13 +24,17 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
             .imports = imports,
         }),
     });
-    if (target.result.os.tag == .windows) addNative(smart_shelf.root_module);
+    if (target.result.os.tag == .windows) addNative(smart_shelf.root_module, c_sources, cpp_sources);
     const smart_shelf_dev = b.step("smart-shelf-dev", "Build the provisional Smart Shelf Pulse extension DLL");
     smart_shelf_dev.dependOn(&b.addInstallArtifact(smart_shelf, .{}).step);
 }
 
-pub fn addNative(module: *std.Build.Module) void {
-    module.addCSourceFiles(.{ .files = &.{ "extensions/smart-shelf/win32_surface.c", "extensions/smart-shelf/island_win32.c" }, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+pub fn addNative(module: *std.Build.Module, c_sources: []const []const u8, cpp_sources: []const []const u8) void {
+    module.addCSourceFiles(.{ .files = c_sources, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    if (cpp_sources.len != 0) {
+        module.addCSourceFiles(.{ .files = cpp_sources, .flags = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" } });
+        module.link_libcpp = true;
+    }
     for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32", "ole32", "shell32", "uuid" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
     module.link_libc = true;
 }

@@ -63,6 +63,7 @@ def classify(paths: list[str]) -> str:
     if all(is_doc(path) or is_share(path) for path in paths):
         return "share"
     if all(is_doc(path) or (path.startswith("shared/vcs/") and path.endswith(".zig"))
+           or re.fullmatch(r"tests/vcs/[^/]+_test\.zig", path) is not None
            for path in paths):
         return "vcs"
     if all(is_doc(path) or is_companion(path) or path in COMPANION_HOST_PATHS

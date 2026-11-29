@@ -67,6 +67,29 @@ def member_name(name: str) -> str:
     return name
 
 
+def discover_resources(root: Path, suffixes: frozenset[str],
+                       limit: int = 48) -> list[tuple[Path, str]]:
+    """Optional flat reviewed resource directory; never discover binaries."""
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return []
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise RuntimeError("resource directory must be ordinary")
+    result = []
+    names = set()
+    for path in root.iterdir():
+        name = member_name(path.name)
+        if path.suffix.lower() not in suffixes:
+            raise ValueError("unsupported resource type: " + name)
+        regular_file(path, FILE_MAX)
+        if name.casefold() in names or len(result) >= limit:
+            raise ValueError("duplicate or too many resources")
+        names.add(name.casefold())
+        result.append((path, name))
+    return sorted(result, key=lambda item: item[1].casefold())
+
+
 def copy_checked(source: Path, destination: Path, expected: str,
                  limit: int = FILE_MAX) -> dict:
     member_name(destination.name)

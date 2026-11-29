@@ -3,9 +3,9 @@
 Status: **foundation implemented in source** (`shared/shelf/` + opt-in provisional
 `extensions/smart-shelf/`, built via `zig build smart-shelf-dev` and tested via
 `zig build test-shelf`), independent follow-up after the current Share release
-acceptance. Excluded from the default production install; Win32 custom radial
-wheel/island rendering, OLE drag-drop target, packaging, and installed-host
-acceptance remain pending. The pinned source SDK is Pulse 1.0.62 (Preview 3,
+acceptance. Excluded from the default production install. Native wheel/island rendering,
+OLE drop handling and configuration persistence are implemented in source;
+official packaging and installed-host acceptance remain pending. The pinned source SDK is Pulse 1.0.62 (Preview 3,
 revision `edaa34117f76188801e9a90c741924fea31804e3`).
 
 ## 1. Product goal and boundaries
@@ -31,7 +31,7 @@ Do not delay the current Share candidate for new features.
 | Item-level selection and verified receive-to-tray | Core `SelectionTicket` implemented; verified receive-to-tray collect flow planned |
 | All named shelves / typed text, link, image / native renderer actions | Not exposed by the current tray contract; request upstream only if needed |
 | Unified task progress | Own-provider activity model implemented; cross-plugin enumeration not assumed |
-| Win32 custom floating island & radial wheel renderer + OLE drop target | Core geometry/motion/reducer ready; Win32 surface renderer and real-host smoke pending |
+| Win32 custom floating island & radial wheel renderer + OLE drop target | Native wheel/island and bounded OLE implemented in source; installed-host smoke pending |
 
 Official contract: [tray.h](https://github.com/jimmgreen/pulse/blob/edaa34117f76188801e9a90c741924fea31804e3/sdk/native/include/pulse/tray.h).
 `pulse.staging` is the separate transactional publication API, not the visible
@@ -214,11 +214,9 @@ outer counts can be independently cycled from 2 to 16, choose a slot and
 cycle its real local action, and toggle separator lines. Unbound slots are
 disabled. The wheel uses contiguous annuli, the center returns to the
 configuration panel, arrow keys/wheel navigate, Enter or a matching click
-executes, and Escape/focus loss closes it. Settings are session-local in
-this slice. No automatic windows, global hooks, Lua execution or native
-island are enabled. The installed-host acceptance is still NOT RUN.
+executes, and Escape/focus loss closes it. Explicit profile persistence and native island are described below. No automatic windows, global hooks or host-dispatched Lua execution are enabled. The installed-host acceptance is still NOT RUN.
 
-The wheel settings can now be saved and restored explicitly; first panel open reads the saved profile. Export copies the versioned profile text to the clipboard; import validates that text without running any action. Save after importing to persist the imported configuration. This is clipboard-based import/export, not a file picker. Lua, native island, OLE drag-drop, motion integration and real Pulse host acceptance remain pending.
+The wheel settings can now be saved and restored explicitly; first panel open reads the saved profile. Export copies the versioned profile text to the clipboard; import validates that text without running any action. Save after importing to persist the imported configuration. This is clipboard-based import/export, not a file picker. Dynamic Lua execution, motion refinement and real Pulse host acceptance remain pending.
 
 For a cross-host experimental build use `zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe`. Do not change the production DLL target.
 

@@ -52,6 +52,11 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(event_scope(paths, "workflow_dispatch", "refs/heads/feature/share"), "full")
         self.assertEqual(event_scope(paths, "push", "refs/tags/test"), "full")
 
+    def test_vcs_discovery(self):
+        self.assertEqual(classify(["tests/vcs/new_test.zig"]), "vcs")
+        self.assertEqual(classify(["tests/shared/new_test.zig"]), "full")
+        self.assertEqual(classify(["tests/vcs/nested/new_test.zig"]), "full")
+
     def test_vcs_only(self):
         self.assertEqual(classify(["shared/vcs/providers/git.zig", "docs/roadmap.md"]), "vcs")
 

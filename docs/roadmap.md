@@ -652,3 +652,11 @@ Smart Shelf: experimental dual-ring and profile persistence are in source; nativ
 Smart Shelf Lua authoring is an independent restricted worker producing an inert binding; docs and example ship with development inputs. Dynamic host-dispatched scripts, general external SDK, complete island motion and installed-host acceptance remain incomplete.
 
 Common standalone Zig test-root discovery and user-selected Lua authoring-directory batch compilation are implemented in source. Live host action registry, isolated dynamic runtime, full SDK and actual package/host evidence remain open.
+
+## Smart Shelf remaining stages (owner priority)
+
+- **S0 — Build and CI stability:** common discovery, omission audit, controlled native and package inputs, Lua protocol. Implementation submitted; exact-SHA full regression is mandatory before completion.
+- **S1 — Native interaction and visual polish:** file import/export, visual editor, opt-in shortcut/mouse trigger, reversible expand/exit, hover/press/confirmation, drag target and task progress feedback, compact/expanded transitions, optional spring/scale/glow and status morphs, configurable timing/color/opacity, DPI/accessibility. Reference Kando/Ada/DropSpace and native composition alternatives; no unlicensed assets, idle render loop or large runtime by default. Preserve hit geometry and immediate teardown; measure before switching renderer.
+- **S2 — Action management and SDK:** live discovery/reload, stable IDs, versioning, typed inputs/results, permissions, storage, task lifecycle and actual provider contracts.
+- **S3 — Dynamic Lua:** digest-bound async isolated process, capability broker, bounded IPC, cancellation/timeout, resource limits, crash recovery and OS isolation; current inert authoring helper is not this runtime.
+- **S4 — Official package and consolidated installed-host acceptance:** packaged Agent/SDK documentation and licenses, official verify/signing, upgrade/uninstall, DPI/OLE/input, 100 cycles and sustained resource metrics, coexistence. Quicker remains deferred.

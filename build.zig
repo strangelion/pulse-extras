@@ -645,7 +645,16 @@ pub fn build(b: *std.Build) void {
     const desktop_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
     const desktop_modules = Modules.add(b, desktop_target, optimize, vcs_test_config, companion_config);
     const share_config = share_build.add(b, target, desktop_target, optimize, dll_modules.imports(), desktop_modules.imports(), &isHexDigest);
-    shelf_build.add(b, target, optimize, dll_modules.imports());
+    var shelf_native: std.ArrayList([]const u8) = .empty;
+    discoverFiles(b, "extensions/smart-shelf", &.{ "_win32.c", "_win32.cpp" }, &shelf_native);
+    var shelf_c: std.ArrayList([]const u8) = .empty;
+    var shelf_cpp: std.ArrayList([]const u8) = .empty;
+    shelf_c.append(b.allocator, "extensions/smart-shelf/win32_surface.c") catch @panic("OOM");
+    for (shelf_native.items) |path| {
+        const list = if (std.mem.endsWith(u8, path, ".cpp")) &shelf_cpp else &shelf_c;
+        list.append(b.allocator, path) catch @panic("OOM");
+    }
+    shelf_build.add(b, target, optimize, dll_modules.imports(), shelf_c.items, shelf_cpp.items);
     vcs_build.add(b, target, optimize, dll_modules.imports());
 
     const pet_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
@@ -699,7 +708,7 @@ pub fn build(b: *std.Build) void {
     // also invalidates configuration. Missing children are not dependencies.
     b.dependOnDirectoryContents(b.path("tests"));
     for ([_][]const u8{ "tests/share", "tests/shelf", "tests/vcs", "tests/companion", "tests/shared" }) |dir| {
-        discoverTests(b, dir, &test_sources);
+        discoverFiles(b, dir, &.{"_test.zig"}, &test_sources);
     }
     const test_step = b.step("test", "Run native ABI, wrapper and lifecycle regression tests");
     const companion_tests = b.step("test-companion", "Run companion unit and shared runtime tests");
@@ -717,7 +726,7 @@ pub fn build(b: *std.Build) void {
                 .imports = host_modules.imports(),
             }),
         });
-        if (std.mem.eql(u8, source, "extensions/smart-shelf/main.zig") and b.graph.host.result.os.tag == .windows) shelf_build.addNative(unit_tests.root_module);
+        if (std.mem.eql(u8, source, "extensions/smart-shelf/main.zig") and b.graph.host.result.os.tag == .windows) shelf_build.addNative(unit_tests.root_module, shelf_c.items, shelf_cpp.items);
         if (std.mem.eql(u8, source, "extensions/share/main.zig")) {
             unit_tests.root_module.addImport("share_config", share_config);
             unit_tests.root_module.addOptions("share_desktop_digest", test_desktop_digest);
@@ -745,10 +754,10 @@ fn isHexDigest(value: []const u8) bool {
     return true;
 }
 
-// Only opt-in, standalone roots in the conventional test directories.
-// No implicit native sources, executables, dependencies or source-tree walk.
+// Only opt-in suffixes in caller-owned, nonrecursive directories.
+// No arbitrary executables, dependencies or source-tree walk.
 // Directory entries are borrowed until next(); copy the path into the build arena.
-fn discoverTests(b: *std.Build, root: []const u8, sources: *std.ArrayList([]const u8)) void {
+fn discoverFiles(b: *std.Build, root: []const u8, suffixes: []const []const u8, sources: *std.ArrayList([]const u8)) void {
     const io = b.graph.io;
     // Zig 0.17.1: Cache.Path replaces the removed Build.build_root/pathFromRoot.
     var dir = b.root.openDir(io, root, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
@@ -761,15 +770,18 @@ fn discoverTests(b: *std.Build, root: []const u8, sources: *std.ArrayList([]cons
     var it = dir.iterate();
     var found: std.ArrayList([]const u8) = .empty;
     while (it.next(io) catch |err| std.debug.panic("cannot enumerate {s}: {s}", .{ root, @errorName(err) })) |entry| {
-        if (!std.mem.endsWith(u8, entry.name, "_test.zig")) continue;
-        if (entry.kind != .file) std.debug.panic("test root must be a regular file: {s}/{s}", .{ root, entry.name });
-        if (found.items.len >= 256) @panic("too many standalone test roots");
+        const matches = for (suffixes) |suffix| {
+            if (std.mem.endsWith(u8, entry.name, suffix)) break true;
+        } else false;
+        if (!matches) continue;
+        if (entry.kind != .file) std.debug.panic("discovered source must be a regular file: {s}/{s}", .{ root, entry.name });
+        if (found.items.len >= 256) @panic("too many discovered source files");
         found.append(b.allocator, b.fmt("{s}/{s}", .{ root, entry.name })) catch @panic("OOM");
     }
     std.mem.sort([]const u8, found.items, {}, lessPath);
     for (found.items) |path| {
         for (sources.items) |previous| {
-            if (std.mem.eql(u8, previous, path)) std.debug.panic("duplicate test root: {s}", .{path});
+            if (std.mem.eql(u8, previous, path)) std.debug.panic("duplicate discovered source: {s}", .{path});
         }
         sources.append(b.allocator, path) catch @panic("OOM");
     }

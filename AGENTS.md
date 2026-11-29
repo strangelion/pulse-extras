@@ -6,8 +6,9 @@
 - Read `docs/roadmap.md` and the feature document for the selected stage.
   For VCS, read `docs/vcs-architecture.md` and `docs/vcs-acceptance-runbook.md`;
   for Companion, start with `docs/companion-manager.md` and `docs/shared-runtime.md`.
-  For Smart Shelf or tray integration, read `docs/smart-shelf.md` and the current
-  Share tray implementation; do not recreate existing subscriptions.
+  For Smart Shelf or tray integration, follow S0–S4 in `docs/roadmap.md`, read
+  `docs/smart-shelf.md` and the current Share tray implementation; do not
+  recreate existing subscriptions.
 - Follow `docs/local-reference.md` for local SDK materials.
 
 ## Stage-based delivery (mandatory)
