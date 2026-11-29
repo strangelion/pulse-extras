@@ -65,8 +65,8 @@ pub const RetireOutcome = enum {
     /// free the owning instance.
     detached_window_leaked,
     /// Both RemoveWindowSubclass and DestroyWindow failed while the HWND
-    /// remained valid. The timer retains its handles and acquires a single
-    /// self-module reference so host FreeLibrary cannot unmap the callback;
+    /// remained valid. The timer retains its handles and the module reference
+    /// acquired before registration so host FreeLibrary cannot unmap the callback;
     /// the caller must keep the owning instance alive.
     callback_retained,
 };
@@ -82,7 +82,8 @@ pub const Timer = struct {
     armed: bool = false,
     closing: bool = false,
     subclass_installed: bool = false,
-    module_retained: bool = false,
+    window_destroyed: bool = false,
+    module_handle: usize = 0,
     callback: *const fn (*anyopaque) void,
     user: *anyopaque,
 
@@ -90,6 +91,9 @@ pub const Timer = struct {
     /// loaded until the first actual request for a timer.
     pub fn set(self: *Timer, needed: bool) error{Unavailable}!void {
         if (comptime builtin.os.tag != .windows) return;
+        // WM_NCDESTROY identifies our window even if its numeric HWND is reused.
+        // Cleanup outside the callback, while the host still owns its module ref.
+        if (self.window_destroyed) try self.close();
         if (self.closing) return error.Unavailable;
         if (self.armed == needed) return;
         if (!needed) {
@@ -102,6 +106,10 @@ pub const Timer = struct {
         if (self.window == null) {
             const api = try Api.load();
             errdefer api.release();
+            const ops = Win32Teardown{ .api = api };
+            // Fail admission before Win32 can retain a callback into our DLL.
+            try self.ensureModule(ops);
+            errdefer self.releaseModule(ops);
             const window = api.createWindow(0, window_class, null, 0, 0, 0, 0, 0, message_only, null, null, null) orelse return error.Unavailable;
             self.api = api;
             if (api.setSubclass(window, &receive, tick_id, @intFromPtr(self)) == 0) {
@@ -141,53 +149,68 @@ pub const Timer = struct {
             self.api.release();
         }
 
-        fn retainSelfModule(_: Win32Teardown) bool {
+        fn retainSelfModule(_: Win32Teardown) usize {
             var module: usize = 0;
-            return GetModuleHandleExW(get_module_handle_ex_flag_from_address, @ptrCast(&receive), &module) != 0;
+            if (GetModuleHandleExW(get_module_handle_ex_flag_from_address, @ptrCast(&receive), &module) == 0) return 0;
+            return module;
+        }
+
+        fn releaseSelfModule(_: Win32Teardown, module: usize) void {
+            _ = FreeLibrary(module);
         }
     };
+
+    fn ensureModule(self: *Timer, ops: anytype) error{Unavailable}!void {
+        if (self.module_handle != 0) return;
+        self.module_handle = ops.retainSelfModule();
+        if (self.module_handle == 0) return error.Unavailable;
+    }
+
+    fn releaseModule(self: *Timer, ops: anytype) void {
+        if (self.module_handle == 0) return;
+        const module = self.module_handle;
+        self.module_handle = 0;
+        ops.releaseSelfModule(module);
+    }
+
+    fn releaseDetached(self: *Timer, ops: anytype) void {
+        self.armed = false;
+        self.subclass_installed = false;
+        self.closing = false;
+        self.window_destroyed = false;
+        self.window = null;
+        self.api = null;
+        ops.releaseApi();
+        // The caller is outside receive and still owns the host's DLL reference.
+        self.releaseModule(ops);
+    }
 
     fn closeWith(self: *Timer, ops: anytype) error{Unavailable}!void {
         const window = self.window orelse return;
         self.armed = false;
-        ops.killTimer(window);
         self.closing = true;
-        if (self.subclass_installed) {
-            if (ops.removeSubclass(window)) self.subclass_installed = false;
+        if (!self.window_destroyed and ops.isWindow(window)) {
+            ops.killTimer(window);
+            // Keep the subclass installed on a retryable failure. It tracks
+            // external destruction and prevents later use of a recycled HWND.
+            if (!ops.destroyWindow(window) and !self.window_destroyed and ops.isWindow(window)) return error.Unavailable;
         }
-        const gone = ops.destroyWindow(window) or !ops.isWindow(window);
-        if (!gone) {
-            // Retain window and API references so a subsequent close on the
-            // owner thread can retry destruction. subclass_installed records
-            // whether Win32 can still invoke our callback.
-            return error.Unavailable;
-        }
-        self.subclass_installed = false;
-        self.closing = false;
-        self.window = null;
-        self.api = null;
-        ops.releaseApi();
+        // In particular, never call any HWND API on a WM_NCDESTROY-marked handle.
+        self.releaseDetached(ops);
     }
 
     fn retireWith(self: *Timer, ops: anytype) RetireOutcome {
         if (self.window == null) return .clean;
         self.closeWith(ops) catch {
-            if (!self.subclass_installed) {
-                // Callback is confirmed detached from the HWND; releasing our
-                // user32/comctl32 handles and allowing the caller to free the
-                // instance cannot cause Win32 to touch unloaded DLL code.
-                self.closing = false;
-                self.window = null;
-                self.api = null;
-                ops.releaseApi();
+            const window = self.window orelse return .clean;
+            if (!self.subclass_installed or ops.removeSubclass(window)) {
+                // No callback remains; abandon the failed window without any
+                // further HWND operations. Both module references can be released.
+                self.releaseDetached(ops);
                 return .detached_window_leaked;
             }
-            if (!self.module_retained) {
-                // Emergency crash containment only: if both RemoveWindowSubclass
-                // and DestroyWindow failed on a live HWND at final destroy,
-                // keep the DLL mapped so host FreeLibrary cannot unmap receive.
-                self.module_retained = ops.retainSelfModule();
-            }
+            // Admission acquired the reference before registering the subclass.
+            // Keep it and stable storage if Win32 still owns the callback.
             return .callback_retained;
         };
         return .clean;
@@ -222,6 +245,7 @@ pub const Timer = struct {
         if (message == wm_ncdestroy) {
             self.armed = false;
             self.subclass_installed = false;
+            self.window_destroyed = true;
             _ = api.removeSubclass(hwnd, &receive, tick_id);
         }
         return api.defSubclass(hwnd, message, wparam, lparam);
@@ -238,6 +262,7 @@ const MockTeardown = struct {
     destroy_calls: usize = 0,
     release_calls: usize = 0,
     retain_calls: usize = 0,
+    module_release_calls: usize = 0,
 
     fn killTimer(self: *MockTeardown, _: Hwnd) void {
         self.kill_calls += 1;
@@ -262,87 +287,89 @@ const MockTeardown = struct {
         self.release_calls += 1;
     }
 
-    fn retainSelfModule(self: *MockTeardown) bool {
+    fn retainSelfModule(self: *MockTeardown) usize {
         self.retain_calls += 1;
-        return self.retain_ok;
+        return if (self.retain_ok) 1 else 0;
+    }
+
+    fn releaseSelfModule(self: *MockTeardown, _: usize) void {
+        self.module_release_calls += 1;
     }
 };
 
-test "teardown state machine distinguishes already-gone, detached leak, retry, and retained callback" {
+test "teardown state machine distinguishes recycled handles, retry, detached leak, and retained callback" {
     const Probe = struct {
         fn tick(_: *anyopaque) void {}
     };
     var dummy_window: u8 = 0;
     var dummy_user: u8 = 0;
+    const initial: Timer = .{ .callback = &Probe.tick, .user = &dummy_user };
 
-    // 1. Already-destroyed window (!IsWindow) releases cleanly even if DestroyWindow fails.
-    var gone_ops: MockTeardown = .{ .remove_ok = false, .destroy_ok = false, .window_exists = false };
-    var gone_timer: Timer = .{
-        .window = @ptrCast(&dummy_window),
-        .armed = true,
-        .subclass_installed = true,
-        .callback = &Probe.tick,
-        .user = &dummy_user,
-    };
+    // A failed reference acquisition must not admit a callback.
+    var pin_ops: MockTeardown = .{ .retain_ok = false };
+    var pin_timer = initial;
+    try std.testing.expectError(error.Unavailable, pin_timer.ensureModule(&pin_ops));
+    try std.testing.expect(pin_timer.module_handle == 0 and pin_timer.window == null and !pin_timer.subclass_installed);
+    try std.testing.expectEqual(@as(usize, 0), pin_ops.module_release_calls);
+    pin_ops.retain_ok = true;
+    try pin_timer.ensureModule(&pin_ops);
+    try pin_timer.ensureModule(&pin_ops);
+    try std.testing.expectEqual(@as(usize, 2), pin_ops.retain_calls);
+    pin_timer.releaseModule(&pin_ops);
+    pin_timer.releaseModule(&pin_ops);
+    try std.testing.expectEqual(@as(usize, 1), pin_ops.module_release_calls);
+
+    // WM_NCDESTROY is authoritative even if IsWindow would see a recycled HWND.
+    var gone_ops: MockTeardown = .{ .remove_ok = false, .destroy_ok = false, .window_exists = true };
+    var gone_timer = initial;
+    try gone_timer.ensureModule(&gone_ops);
+    gone_timer.window = @ptrCast(&dummy_window);
+    gone_timer.window_destroyed = true;
     try gone_timer.closeWith(&gone_ops);
-    try std.testing.expect(gone_timer.window == null and !gone_timer.closing and !gone_timer.subclass_installed);
+    try std.testing.expect(gone_timer.window == null and !gone_timer.window_destroyed);
+    try std.testing.expectEqual(@as(usize, 0), gone_ops.kill_calls);
+    try std.testing.expectEqual(@as(usize, 0), gone_ops.remove_calls);
+    try std.testing.expectEqual(@as(usize, 0), gone_ops.destroy_calls);
     try std.testing.expectEqual(@as(usize, 1), gone_ops.release_calls);
-    try std.testing.expectEqual(@as(usize, 0), gone_ops.retain_calls);
+    try std.testing.expectEqual(@as(usize, 1), gone_ops.module_release_calls);
 
-    // 2. RemoveWindowSubclass succeeds while DestroyWindow fails: close() keeps
-    // window for retry without re-removing subclass, and retireAtHostDestroy()
-    // releases system modules without pinning DLL.
-    var detached_ops: MockTeardown = .{ .remove_ok = true, .destroy_ok = false, .window_exists = true };
-    var detached_timer: Timer = .{
-        .window = @ptrCast(&dummy_window),
-        .armed = true,
-        .subclass_installed = true,
-        .callback = &Probe.tick,
-        .user = &dummy_user,
-    };
-    try std.testing.expectError(error.Unavailable, detached_timer.closeWith(&detached_ops));
-    try std.testing.expect(detached_timer.window != null and detached_timer.closing and !detached_timer.subclass_installed);
-    try std.testing.expectEqual(@as(usize, 1), detached_ops.remove_calls);
-    try std.testing.expectEqual(@as(usize, 0), detached_ops.release_calls);
+    // Retry keeps the callback installed to observe external window destruction.
+    var retry_ops: MockTeardown = .{ .destroy_ok = false };
+    var retry_timer = initial;
+    try retry_timer.ensureModule(&retry_ops);
+    retry_timer.window = @ptrCast(&dummy_window);
+    retry_timer.subclass_installed = true;
+    try std.testing.expectError(error.Unavailable, retry_timer.closeWith(&retry_ops));
+    try std.testing.expect(retry_timer.closing and retry_timer.subclass_installed);
+    try std.testing.expectEqual(@as(usize, 0), retry_ops.remove_calls);
+    retry_ops.destroy_ok = true;
+    try retry_timer.closeWith(&retry_ops);
+    try std.testing.expect(retry_timer.window == null and retry_timer.module_handle == 0);
+    try std.testing.expectEqual(@as(usize, 1), retry_ops.module_release_calls);
 
-    // Retry succeeds when DestroyWindow later succeeds, without calling RemoveWindowSubclass again.
-    detached_ops.destroy_ok = true;
-    try detached_timer.closeWith(&detached_ops);
-    try std.testing.expectEqual(@as(usize, 1), detached_ops.remove_calls);
+    // A final detached window leak does not retain the instance or module.
+    var detached_ops: MockTeardown = .{ .destroy_ok = false };
+    var detached_timer = initial;
+    try detached_timer.ensureModule(&detached_ops);
+    detached_timer.window = @ptrCast(&dummy_window);
+    detached_timer.subclass_installed = true;
+    try std.testing.expectEqual(RetireOutcome.detached_window_leaked, detached_timer.retireWith(&detached_ops));
+    try std.testing.expect(detached_timer.window == null and detached_timer.module_handle == 0);
     try std.testing.expectEqual(@as(usize, 1), detached_ops.release_calls);
-    try std.testing.expect(detached_timer.window == null and !detached_timer.closing);
+    try std.testing.expectEqual(@as(usize, 1), detached_ops.module_release_calls);
 
-    // At final destroy, detached window leak frees module refs without pinning self DLL.
-    var retire_detached_ops: MockTeardown = .{ .remove_ok = true, .destroy_ok = false, .window_exists = true };
-    var retire_detached: Timer = .{
-        .window = @ptrCast(&dummy_window),
-        .armed = true,
-        .subclass_installed = true,
-        .callback = &Probe.tick,
-        .user = &dummy_user,
-    };
-    try std.testing.expectEqual(RetireOutcome.detached_window_leaked, retire_detached.retireWith(&retire_detached_ops));
-    try std.testing.expect(retire_detached.window == null and !retire_detached.module_retained);
-    try std.testing.expectEqual(@as(usize, 1), retire_detached_ops.release_calls);
-    try std.testing.expectEqual(@as(usize, 0), retire_detached_ops.retain_calls);
-
-    // 3. Both RemoveWindowSubclass and DestroyWindow fail on a live HWND:
-    // keep window/API handles and acquire one idempotent self-module reference.
-    var stuck_ops: MockTeardown = .{ .remove_ok = false, .destroy_ok = false, .window_exists = true };
-    var stuck_timer: Timer = .{
-        .window = @ptrCast(&dummy_window),
-        .armed = true,
-        .subclass_installed = true,
-        .callback = &Probe.tick,
-        .user = &dummy_user,
-    };
+    // If both operations fail, the pre-acquired reference remains owned.
+    var stuck_ops: MockTeardown = .{ .remove_ok = false, .destroy_ok = false };
+    var stuck_timer = initial;
+    try stuck_timer.ensureModule(&stuck_ops);
+    stuck_timer.window = @ptrCast(&dummy_window);
+    stuck_timer.subclass_installed = true;
     try std.testing.expectEqual(RetireOutcome.callback_retained, stuck_timer.retireWith(&stuck_ops));
-    try std.testing.expect(stuck_timer.window != null and stuck_timer.subclass_installed and stuck_timer.module_retained);
+    try std.testing.expectEqual(RetireOutcome.callback_retained, stuck_timer.retireWith(&stuck_ops));
+    try std.testing.expect(stuck_timer.closing and stuck_timer.subclass_installed and stuck_timer.module_handle != 0);
+    try std.testing.expectEqual(@as(usize, 1), stuck_ops.retain_calls);
     try std.testing.expectEqual(@as(usize, 0), stuck_ops.release_calls);
-    try std.testing.expectEqual(@as(usize, 1), stuck_ops.retain_calls);
-    // Repeated retire does not double-increment the module refcount.
-    try std.testing.expectEqual(RetireOutcome.callback_retained, stuck_timer.retireWith(&stuck_ops));
-    try std.testing.expectEqual(@as(usize, 1), stuck_ops.retain_calls);
+    try std.testing.expectEqual(@as(usize, 0), stuck_ops.module_release_calls);
 }
 
 test "owner timer loads system APIs and suppresses disarmed delivery" {
@@ -374,7 +401,12 @@ test "owner timer loads system APIs and suppresses disarmed delivery" {
     try timer.set(true);
     // Externally destroyed window must still retire cleanly via WM_NCDESTROY / !IsWindow.
     try std.testing.expect(timer.api.?.destroyWindow(timer.window.?) != 0);
-    try std.testing.expect(!timer.subclass_installed);
+    try std.testing.expect(timer.window_destroyed and !timer.subclass_installed);
+    // Rearm directly after external destruction; do not use the stale HWND.
+    try timer.set(true);
+    try std.testing.expect(timer.armed and !timer.window_destroyed and timer.subclass_installed and timer.module_handle != 0);
+    _ = send(timer.window.?, Timer.wm_timer, Timer.tick_id, 0);
+    try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectEqual(RetireOutcome.clean, timer.retireAtHostDestroy());
-    try std.testing.expect(timer.window == null and timer.api == null and !timer.module_retained);
+    try std.testing.expect(timer.window == null and timer.api == null and timer.module_handle == 0);
 }

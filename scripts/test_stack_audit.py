@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from stack_audit import (
-    LIMIT, PE, apply_symbols, audit, ranked_regressions, regressions,
+    LIMIT, PE, apply_symbols, audit, compare_frames, ranked_regressions, regressions,
     source_location, symbol_regressions,
 )
 
@@ -199,6 +199,32 @@ class StackAudit(unittest.TestCase):
                 symbol_baselines=symbols, require_all=True,
             )
             self.assertEqual(present_all, [])
+
+    def test_mixed_symbol_audit_keeps_resolved_checks_and_strict_coverage(self):
+        known = {"origin": "project", "source": "shared/vcs/panel.zig", "function": "newFrame"}
+        rows = [
+            {"rva": "0x1000", "bytes": 150000, "symbol": known},
+            {"rva": "0x2000", "bytes": 140000},
+        ]
+        symbols = {"zig-stdlib:std/a.zig:big": 200000, "zig-stdlib:std/a.zig:other": 160000}
+        mode, failures = compare_frames(rows, [200000, 160000], symbols)
+        self.assertEqual(mode, "mixed")
+        self.assertEqual(len(failures), 1)
+        self.assertIn("unbaselined", failures[0])
+        _, strict_failures = compare_frames(rows, [200000, 160000], symbols, require_symbols=True)
+        self.assertTrue(any("incomplete required symbol coverage" in x for x in strict_failures))
+        mode, failures = compare_frames(rows[1:], [200000, 160000], symbols)
+        self.assertEqual((mode, failures), ("rank-fallback", []))
+
+    def test_strict_rejects_unregistered_native_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pulse-new.exe").write_bytes(bytes(image(bytes([0, 0x32]))))
+            profiles = {"normal": {}}
+            _, failures = audit(root, profiles, "normal", symbolizer=None)
+            self.assertEqual(failures, [])
+            _, failures = audit(root, profiles, "normal", symbolizer=None, strict=True)
+            self.assertEqual(failures, ["unregistered native image: pulse-new.exe"])
 
     def test_repository_baseline_profiles(self):
         baseline_path = Path(__file__).resolve().with_name("stack-baseline.json")

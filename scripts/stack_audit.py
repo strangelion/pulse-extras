@@ -190,8 +190,10 @@ class PE:
 
 
 def native_image(path: Path) -> bool:
-    return ((path.name.startswith("pulse_") and path.suffix.lower() == ".dll")
-            or path.name in NATIVE_EXES)
+    return (path.name not in SKIPPED and
+            ((path.name.startswith("pulse_") and path.suffix.lower() == ".dll")
+             or (path.name.startswith(("pulse-", "pulse_")) and path.suffix.lower() == ".exe")
+             or path.name in NATIVE_EXES))
 
 
 def regressions(current: list[int], baseline: list[int]) -> list[str]:
@@ -233,7 +235,7 @@ def symbol_key(row: dict) -> str | None:
     origin = symbol.get("origin", "")
     source = symbol.get("source", "")
     function = symbol.get("function", "")
-    if not function or not origin or origin == "unknown":
+    if not function or function == "??" or not source or not origin or origin == "unknown":
         return None
     return f"{origin}:{source}:{function}"
 
@@ -282,6 +284,22 @@ def symbol_regressions(rows: list[dict], baseline: dict[str, int | list[int]]) -
                     f"symbol {key}: {row['bytes']} bytes exceeds {allowed[i]} [{format_location(row)}]"
                 )
     return failures
+
+
+def compare_frames(rows: list[dict], ranked: list[int], symbols: dict | None,
+                   *, require_symbols: bool = False) -> tuple[str, list[str]]:
+    if symbols is None:
+        return "rank", ranked_regressions(rows, ranked)
+    over = [row for row in rows if row["bytes"] > LIMIT]
+    resolved = [row for row in over if symbol_key(row) is not None]
+    if len(resolved) == len(over):
+        return "symbol", symbol_regressions(resolved, symbols)
+    failures = ranked_regressions(rows, ranked)
+    if resolved:
+        failures.extend(symbol_regressions(resolved, symbols))
+    if require_symbols:
+        failures.append(f"incomplete required symbol coverage: {len(resolved)}/{len(over)} large frames")
+    return ("mixed" if resolved else "rank-fallback"), failures
 
 
 def find_symbolizer() -> str | None:
@@ -377,6 +395,7 @@ def audit(
     symbol_baselines: dict | None = None,
     required: list[str] | tuple[str, ...] | None = None,
     require_all: bool = False,
+    strict: bool = False,
 ) -> tuple[dict, list[str]]:
     if not directory.is_dir():
         raise ValueError(f"missing build directory: {directory}")
@@ -424,15 +443,14 @@ def audit(
                 if path.suffix.lower() == ".dll" and row["exports"] and row["bytes"] > LIMIT:
                     failures.append(f"{path.name}: oversized DLL export {row['exports']} ({row['bytes']} bytes)")
             if path.name in expected:
-                over_rows = [row for row in info["frames"] if row["bytes"] > LIMIT]
-                if path.name in expected_symbols and all(symbol_key(row) is not None for row in over_rows):
-                    info["comparison"] = "symbol"
-                    failures.extend(f"{path.name}: {msg}" for msg in
-                                    symbol_regressions(info["frames"], expected_symbols[path.name]))
-                else:
-                    info["comparison"] = "rank-fallback" if path.name in expected_symbols else "rank"
-                    failures.extend(f"{path.name}: {msg}" for msg in
-                                    ranked_regressions(info["frames"], expected[path.name]))
+                mode, issues = compare_frames(
+                    info["frames"], expected[path.name], expected_symbols.get(path.name),
+                    require_symbols=strict,
+                )
+                info["comparison"] = mode
+                failures.extend(f"{path.name}: {msg}" for msg in issues)
+            elif strict:
+                failures.append(f"unregistered native image: {path.name}")
             elif info["over_limit"]:
                 print(f"  BASELINE PENDING: {path.name}; review measured frames before recording")
         except (OSError, ValueError) as exc:
@@ -460,6 +478,8 @@ def main() -> int:
                         help="image filename that must be present and inventoried (repeatable)")
     parser.add_argument("--require-all", action="store_true",
                         help="require every image listed in the selected baseline profile")
+    parser.add_argument("--strict", action="store_true",
+                        help="reject unregistered native images and incomplete configured symbol coverage")
     args = parser.parse_args()
     try:
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
@@ -473,6 +493,7 @@ def main() -> int:
             symbol_baselines=baseline.get("symbols"),
             required=args.require,
             require_all=args.require_all,
+            strict=args.strict,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")

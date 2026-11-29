@@ -648,7 +648,7 @@ fn destroy(raw: ?*anyopaque) callconv(.c) void {
         .detached_window_leaked => diag.event("vcs-owner-timer-window-leaked"),
         .callback_retained => {
             diag.event("vcs-owner-timer-callback-retained");
-            if (!self.timer.module_retained) diag.event("vcs-owner-timer-module-pin-failed");
+            if (self.timer.module_handle == 0) diag.event("vcs-owner-timer-module-pin-failed");
         },
     }
     if (self.settings) |settings| settings.retireAtHostDestroy();
