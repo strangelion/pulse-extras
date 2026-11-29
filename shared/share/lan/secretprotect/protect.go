@@ -24,6 +24,9 @@ func Open(sealed []byte, purpose string, limit int) ([]byte, error) {
 // LegacyUnscoped preserves the pre-existing Share identity.dpapi format only.
 // New credentials must use Seal/Open with a distinct explicit purpose.
 func LegacyUnscoped(input []byte, limit int, decrypt bool) ([]byte, error) {
+	if len(input) > limit {
+		return nil, ErrInvalid
+	}
 	return transform(input, "", limit, decrypt, true)
 }
 

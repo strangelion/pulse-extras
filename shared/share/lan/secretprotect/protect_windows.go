@@ -23,17 +23,17 @@ func platformTransform(input, purpose []byte, limit int, decrypt bool) ([]byte, 
 	in := dataBlob{uint32(len(input)), &input[0]}
 	var out dataBlob
 	var entropy dataBlob
-	var entropyPtr uintptr
+	var entropyPtr *dataBlob
 	if len(purpose) != 0 {
 		entropy = dataBlob{uint32(len(purpose)), &purpose[0]}
-		entropyPtr = uintptr(unsafe.Pointer(&entropy))
+		entropyPtr = &entropy
 	}
 	proc := cryptProtect
 	if decrypt {
 		proc = cryptUnprotect
 	}
 	// CRYPTPROTECT_UI_FORBIDDEN; never machine scope.
-	r, _, _ := proc.Call(uintptr(unsafe.Pointer(&in)), 0, entropyPtr, 0, 0, 1, uintptr(unsafe.Pointer(&out)))
+	r, _, _ := proc.Call(uintptr(unsafe.Pointer(&in)), 0, uintptr(unsafe.Pointer(entropyPtr)), 0, 0, 1, uintptr(unsafe.Pointer(&out)))
 	runtime.KeepAlive(input)
 	runtime.KeepAlive(purpose)
 	runtime.KeepAlive(&entropy)
