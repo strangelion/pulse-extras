@@ -30,7 +30,7 @@ const profile = @import("profile.zig");
 const island_mod = @import("island.zig");
 const action_sdk = @import("action_sdk.zig");
 const action_plan = @import("action_plan.zig");
-const pickers = @import("pulse_pickers_compat");
+const pickers = @import("pulse_pickers");
 
 const default_allocator = std.heap.page_allocator;
 
