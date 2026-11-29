@@ -45,7 +45,7 @@ tree using the same script (no overwriting, deletion or clipboard access):
 | H13 | Close Share with an active service, then restart | Helper processes, handles and sockets released; no automatic listener |
 | H14 | Repeated transfers (20), idle and active CPU/RSS | Record actual peak/idle values and sustained growth trend |
 | H15 | IPv6 or an existing private overlay, when available | Enter addresses and source restriction at pairing time, verify both fingerprints, then transfer using the routed actions |
-| H16 | Tray Shelf | DEFERRED: public SDK adapter unavailable |
+| H16 | Tray Shelf read/command/handoff (Pulse 1.0.62) | Add an ordinary file, confirm count/visibility changes, invoke Send Tray and verify exact source paths; clear and confirm hidden; missing/in-flight excluded; unload/reload safely. Prior handoff HOST FAIL remains open until matching retest; new write/sync is deferred. |
 | H17 | PQ identity migration | New stores pair with ML-DSA-65; existing legacy stores remain intact; mixed identity modes refuse downgrade; re-pair explicitly |
 | H18 | HTTPS/WebDAV/SFTP/FTPS external test servers | Approved credentials save/use/revoke; WebDAV list and bounded tree transfer; SFTP rejects wrong host pin; FTPS refuses invalid certificates and unprotected data; verified destination digests |
 | H19 | Duplex clipboard and multiple directory roots | Text and image separately; no initial clipboard disclosure, echo or silent conflict overwrite; up to eight disjoint roots; peer/root revocation terminates idle services |

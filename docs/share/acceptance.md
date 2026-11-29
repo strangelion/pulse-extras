@@ -194,12 +194,11 @@ NOT_RUN until matching CI: strict durable queue record parsing, exclusive
 state markers, no uncertain replay, clipboard synchronization change detection
 and cancellation, rejection of automatic file sync, reversed directory
 client/server TCP and QUIC roles and selected-subtree verification, and
-unavailable Tray Shelf adapter behavior. Final Windows host acceptance must
+portable unavailable ShelfAdapter behavior (historical checkpoint). Final Windows host acceptance must
 exercise queue persistence across restart, actual clipboard ownership and
 sequence behavior, cancellation while active, directory listener rebind across
 multiple connections, trust revocation, and native UI controls. Tests use
-synthetic clipboard data, not the user's real clipboard. Shelf is explicitly
-deferred until the SDK exposes a documented compatible interface.
+synthetic clipboard data, not the user's real clipboard. New tray write/sync is deferred; the native 1.0.62 read/subscribe adapter exists and its handoff requires the H16 retest.
 
 
 ## Stage 3 dedicated automated acceptance
@@ -254,7 +253,7 @@ from a different commit. Stage and verify using the existing
 scripts/stage_share_test.py with the installed trusted Pulse author tool
 and pinned Zig version; never auto-install into the daily profile.
 Use the checklist in physical-acceptance.md. No need to install all
-overlay vendors personally. Tray Shelf is deferred, not a release gate.
+overlay vendors personally. Existing tray read/handoff is H16; new Smart Shelf/write/sync is outside this candidate.
 Do not promote a candidate until the agreed required cases pass.
 
 The independent concurrency-audit job runs the race detector against batch,

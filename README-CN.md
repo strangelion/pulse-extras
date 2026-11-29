@@ -28,6 +28,7 @@ VCS 的安装验收见[VCS 实机验收指南](docs/vcs-acceptance-runbook.md)�
 | Compare | 递归目录比较 | 计划中 |
 | Companion | 轻量原生桌宠；支持 OpenPets Classic V1/V2、Shimeji 图像集、GIF 和 PNG 导入 | 1.0.0 未签名预览版；本地安装包的基本导入及下载已获正向实机反馈；新增格式转换及生命周期修复仍属源码候选，完整宿主生命周期、压力与资源验收尚待完成（[管理器](docs/companion-manager.md)、[性能测量](docs/performance.md)） |
 | Share | 独立原生 Windows 文件共享程序及 Pulse 适配器；支持配对后的 TCP/QUIC、批量传输与可选内容服务 | 源码候选阶段；详见[功能范围与验收](docs/share/README.md) |
+| Smart Shelf | 暂存区上下文操作、可选紧凑浮窗与鼠标轮盘 | 后续设计；复用 Share 已有暂存区适配（[方案](docs/smart-shelf.md)） |
 | Forge | 可复用创作组件、受限执行配方及维护工具 | 仅设计阶段；优先支持外部 Agent，独立产品视条件推进（[设计](docs/forge-architecture.md)） |
 
 ## 构建与测试

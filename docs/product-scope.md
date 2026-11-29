@@ -24,6 +24,7 @@ degrade, request upstream support, or drop the feature.
 | --- | --- | --- |
 | Shared Runtime + VCS | Actual read-only multi-VCS panel, JJ/SVN semantics, history/diff/refs as validated | Duplicate Git badges/pull/push, full Git client before real panel |
 | Release | Official pack/verify/sign pipeline with per-extension release selection | Premature production workflow or empty packages |
+| Smart Shelf | Context-sensitive file/selection actions and optional compact/radial native UI; reuse Share/VCS | No duplicate shelf storage, media dashboard, global gesture interception or speculative plugin platform; [design](smart-shelf.md) |
 | Convert | PNG/JPEG batch output via Windows WIC or audited existing engine; preview plan and staging | Reimplement codecs, generic file organizer, overwrite originals |
 | Companion | Maintain existing optional manager/runtime; complete recorded installed acceptance and resource evidence | Unnecessary rewrite, generic AI chat, forced always-on animation |
 | Inspect | Read-only PE architecture/import/metadata/signature inspection | Execute inspected programs, malware verdicts, common preview duplication |
@@ -36,7 +37,7 @@ Prioritize complete end-to-end stages per [roadmap](roadmap.md), currently VCS
 P2A/P2B/P3A/P3B. Companion and VCS unsigned previews already exist; stable
 release and registry acceptance remain separate gates. Maintain working Companion
 import/download; avoid speculative rewrites. Convert, Inspect, Compare, Data
-and DevKit are demand-driven after VCS read-only stages. Forge grows from real
+and DevKit are deferred unless a real gap is demonstrated; prefer exposing small useful actions through Smart Shelf when existing providers suffice. Forge grows from real
 components, not speculative platform abstractions.
 
 ## 2. Reference projects and demand evidence

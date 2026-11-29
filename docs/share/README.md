@@ -471,10 +471,7 @@ Legacy saved defaults migrate from v1 to v2, with optional endpoint/source
 suggestions, not automatic authorization. Pulse 1.0.62 selection handoff,
 secret non-retention and two-PC overlay/proxy use still require acceptance.
 
-The [remaining roadmap](roadmap.md) is the source of truth for new work, including
-clipboard content/files, Tray Shelf integration, unified integrity checks and a
-shared adaptive 32-channel ceiling. These are planned, not implemented by this
-documentation revision.
+The [remaining roadmap](roadmap.md) tracks current implementation and acceptance. Batch/clipboard services and the 32-channel ceiling are implemented candidates; existing tray read/subscribe and pending tray write/interaction are distinguished in the [Smart Shelf plan](../smart-shelf.md).
 
 ### Explicit QUIC single-file transport candidate
 
@@ -510,8 +507,7 @@ an explicit action; receiver --accept-clipboard --delivery folder/clipboard
 and optional --clipboard-type text/image/files restricts the type.
 Default is folder, no clipboard receive or automatic sync. Only uncompressed
 bounded CF_DIB images are supported. Clipboard files are copied, not moved.
-A busy/changed destination clipboard is rejected. Direct Tray Shelf write is
-not available; use Pulse's manual clipboard import if supported by the host.
+A busy/changed destination clipboard is rejected. Direct Share receive-to-tray is not implemented, although the 1.0.62 SDK supports collect; manual host import remains available where supported.
 
 For a one-session read-only directory offer use sender --share-root --source
 <directory>; receiver --browse with optional --browse-offset (20-entry pages),
@@ -549,17 +545,14 @@ before each session and transfer. No unattended writes or arbitrary paths.
 The service and clipboard sync occupy the managed transfer owner while active.
 The QUIC batch ALPN is now version 4; update both peers.
 
-### Reserved Tray Shelf SDK integration
+### Tray integration boundary
 
-The unavailable shelf adapter deliberately returns ErrShelfUnavailable.
-Do not infer support from filesystem staging or scan Pulse private state.
-Required SDK: immutable snapshot/enumeration with revision and validity,
-approved insertion of verified local files with ownership/lifetime semantics,
-completion/error notifications, cancellation and release rules, and capability
-version negotiation. Text/image require explicit conversion to ordinary files
-if the host supports it. Keep UI disabled until a documented adapter is
-available; manual clipboard import remains a fallback.
-
+The portable Go `ShelfAdapter` remains an unavailable placeholder, not a
+claim that the host lacks an SDK. Share's native adapter in `main.zig`
+already reads and subscribes via Pulse 1.0.62; see the concrete integration
+section below. Writing received files into the tray is not implemented.
+Do not scan private state, assume ownership or insert unverified spool paths.
+See [Smart Shelf](../smart-shelf.md) for the follow-up scope.
 
 ### Final-stage acceptance
 

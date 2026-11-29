@@ -1,0 +1,188 @@
+# Smart Shelf / 智能暂存区与快捷轮盘
+
+Status: **design only**, independent follow-up after the current Share release acceptance.
+No new plugin ID, package, ABI, protocol or implementation is committed by this
+document. The pinned source SDK is Pulse 1.0.62 (Preview 3, revision
+`edaa34117f76188801e9a90c741924fea31804e3`). Installed-host behavior must be
+verified separately.
+
+## 1. Product goal and boundaries
+
+Make the existing Pulse tray a small contextual interaction surface, not another
+file manager or desktop dashboard. The user collects content once and invokes
+the appropriate existing action with minimal pointer travel. Use the host
+StagingTray as the source of truth; no duplicate clipboard/shelf history, hidden
+filesystem scans, independent storage catalog, or second transfer engine.
+An optional native floating surface and mouse radial menu are two views of the
+same actions. Default off; existing host tray and Share behavior remain intact.
+Do not delay the current Share candidate for new features.
+
+## 2. Existing capabilities versus gaps
+
+| Capability | Status |
+| --- | --- |
+| Share tray snapshot, subscription, count, command show/hide | Implemented in `extensions/share/main.zig`; owner observed command visibility |
+| Explicit send-tray handoff | Implemented; earlier installed handoff failure still requires H16 retest |
+| SDK collect/remove/clear/release | Public `pulse.tray` V1 supports them; Share write not implemented |
+| Item-level selection and verified receive-to-tray | Planned; collect references already published ordinary files only |
+| All named shelves / typed text, link, image / native renderer actions | Not exposed by the current tray contract; request upstream only if needed |
+| Unified task progress | Own-provider progress first; cross-plugin enumeration not assumed |
+| Compact floating surface, radial menu | Proposed, not implemented |
+
+Official contract: [tray.h](https://github.com/jimmgreen/pulse/blob/edaa34117f76188801e9a90c741924fea31804e3/sdk/native/include/pulse/tray.h).
+`pulse.staging` is the separate transactional publication API, not the visible
+tray. Borrowed snapshot data expires at callback return; all tray calls are on
+the host owner UI thread. `collect` accepts at most 256 paths per call and
+copy/move intent, not ownership transfer. Snapshot exposes active tray entries,
+revision, IDs, flags and paths; there is no selection, rich-content type or
+all-shelves enumeration contract. Do not infer those capabilities from private
+host implementation. Treat missing or in-flight entries as non-actionable.
+
+## 3. First usable slice
+
+- Reuse/extract the existing Share adapter into a small shared Zig module only
+  where a second consumer needs it: optional ABI negotiation, bounded owned
+  snapshot, subscription lifetime, revision/ID-based selection and explicit
+  collect. Keep real filesystem identity and authorization in each provider.
+- A compact action list for selected entries (single/multiple); display count,
+  file/folder distinction, and unavailable reason. No implicit transfer on
+  snapshot updates. If no explicit selection, show scope and ask before using
+  the whole tray. Never silently truncate oversized selections.
+- Share: send to a previously approved device, enqueue explicitly, inspect
+  transfer progress/stop, receive verified published files into the tray only
+  after explicit approval. No move/delete originals, no implicit tray clear,
+  no automatic receipt-driven removal. Preserve paths until the owning user
+  explicitly removes/cleans them; host collect is not a file ownership handoff.
+- VCS: open existing repository status/diff only for admitted paths, reuse
+  provider context; no automatic Git stage, push or remote writes.
+- Useful common actions only: copy path, reveal file, explicit digest check if
+  not already supplied, invoke host-supported file operations. Reuse host
+  previews/archive tools rather than implement replacements. No empty buttons
+  for absent providers; no generic command runner.
+- One optional compact native surface: hidden/collapsed when idle, expanded by
+  explicit click/hotkey, displays selection and contextual actions, then shows
+  bounded progress for its own tasks. Status indicators must distinguish
+  accepted, active, verified, uncertain, failed and cancelled. Do not claim
+  task completion from send bytes, queue admission, or host commit submission.
+
+## 4. Mouse radial menu (鼠标轮盘 / pie menu)
+
+A fast alternative to opening the full panel, particularly useful when dragging
+files, working with the tray or performing repeated actions. It is a command
+selector, not a separate tray or global input system.
+
+### Invocation and interaction
+
+- Default trigger: explicit configured keyboard shortcut or supported Pulse
+  command; open at the cursor when invoked from a valid host context. Optional
+  middle-button press/hold or modifier + mouse button only while an owned
+  surface has focus, unless an explicit later opt-in and input-conflict review
+  establishes a safe global trigger. Do not intercept ordinary scroll, middle
+  click, autoscroll, text selection, system shortcuts or other apps by default.
+  Preserve touchpad/touch and keyboard-only routes.
+- Center dead zone cancels; move cursor into a sector to highlight it; release
+  the held trigger or click to confirm the selected action. Esc, focus loss,
+  outside click, timeout, closing the host, or stale context cancels without
+  executing. Hover alone never authorizes operations. Optional scroll within
+  an open wheel changes pages only, never triggers actions.
+- Prefer 4–6 primary sectors, at most 8 per level and at most two levels.
+  Keep positions stable for muscle memory; disabled sectors explain why.
+  Common entries: Send / Queue / Reveal / Copy path / Verify / More. VCS
+  read-only actions appear only for valid repository selections. "More" opens
+  a normal list, not endlessly nested wheels. No action duplicates existing
+  host functionality unless it merely invokes the existing action.
+- Explicit scope in center (selected items count, source or no selection).
+  Latch snapshot revision + selected item IDs on open; before invocation
+  revalidate IDs, current paths, selection, feature permission and provider
+  availability. If context changed, refresh or cancel instead of acting on a
+  stale item. Keep preview/list and radial actions consistent.
+- Sensitive actions (remote transfer, new grant, deletion, move, overwrite,
+  clipboard replacement or code execution) must retain existing explicit
+  approval and policy checks; wheel can open confirmation, never bypass it.
+  Do not expose destructive actions in initial wheel; copy rather than move.
+- Render within monitor work area, DPI-aware, adjust wheel center near
+  screen edges, support multi-monitor and high contrast; accessible keyboard
+  arrows/number keys + Enter, readable labels, focus return. No mandatory
+  animations; respect reduced motion. A normal menu is the fallback for
+  small displays and accessibility.
+
+## 5. Optional floating surface, inspired by Dynamic Island
+
+Compact state: counts or one active task; expanded state: bounded item list
+and contextual actions; task state: progress, error, cancel and open provider.
+Avoid always-on notifications, fullscreen obstruction, accidental activation
+during drag, and an always-running overlay. Native Win32/Zig and existing UI
+primitives first; event-driven repaint, stop animations on idle, no Electron,
+WebView, screen capture or global mouse polling. Use SDK event subscriptions,
+coalesced updates, bounded snapshots, on-demand visible previews and explicit
+resource disposal; no disk I/O on host callbacks. Release subscriptions,
+timers, windows, hooks (if ever approved) and pending provider calls before
+unload. Support optional user-controlled placement and independent enable
+switches for surface and wheel. Do not auto-open at activation or boot.
+
+Current SDK cannot mount custom buttons into the built-in tray renderer.
+Use a host-supported command/panel first; an explicitly enabled independent
+native window is a fallback, not a fake modification of the host UI.
+Any future native tray action registration or selection events require a
+documented versioned SDK extension.
+
+## 6. Follow-up only if the first slice is useful
+
+- Remote shelf: opt-in per peer, share explicitly approved item references,
+  opaque IDs and minimal metadata, pull on demand using Share's existing
+  authenticated queue/transfer; no broad automatic file sync or remote
+  deletion. Independent grant/revoke, stale-item handling, loop suppression,
+  size and bandwidth limits, durable publication and local approval.
+  Browser receives only separately authorized content/queue, never generic
+  local tray, clipboard, control credentials or paths. Existing loopback
+  browser access does not imply remote phone availability.
+- Item-level results and a few justified additional actions from real
+  providers (e.g. conversion or checksum); no generic cross-plugin IPC
+  until an actual consumer and lifecycle/security contract exist.
+- Upstream requests, in priority order: register contextual tray actions
+  with explicit selection snapshot; typed content/ownership semantics;
+  optional selection/drag/expand events and task-provider integration.
+  All-shelf management only if a use case proves it necessary.
+
+## 7. Scope removed or deferred
+
+Do not build music/lyrics controls, focus timers, battery/CPU dashboard,
+wallpaper/widgets, pet duplication, AI chat, OCR/translation suite, universal
+clipboard history, automatic file organizer, redundant archive/preview UI,
+new VPN/relay or a general macro/gesture system for this product. Do not
+introduce separate Convert, Inspect, Data, DevKit or Compare packages solely
+to fill the wheel; retain existing design history but admit only verified
+non-duplicative user demand. Do not copy an Apple visual identity or external
+assets. Keep Share/VCS/Companion as existing independent products.
+
+## 8. References and reuse
+
+Research leads only; repository metadata and stated licenses were checked on
+2026-11-29, not code/dependency/asset audit or measured performance.
+
+| Project | Useful ideas | Avoid |
+| --- | --- | --- |
+| [DropSpace](https://github.com/airanluo-dot/DropSpace) (Apache-2.0) | File shelf/drop targets and contextual interaction | Duplicate shelf storage/history |
+| [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio) (MIT) | Compact native notch and phone file-drop flow | Media/timer/system dashboard |
+| [Ada](https://github.com/Yemresalcan/ada-notch) (Apache-2.0) | Event-driven idle rendering and feature switches | Treating advertised resource numbers as measurements |
+| [Islet](https://github.com/goprocker/Islet) (MIT) | Contextual actions and task summaries | Electron runtime, generic notifications and widgets |
+
+Use original UI implementation and assets; check license and pinned revision
+before any code reuse. No third-party dependency is selected.
+
+## 9. Exit criteria and evidence
+
+One consolidated vertical slice, not separate placeholder milestones.
+Unit/ABI fixtures: optional/older host, borrowed data copying, malformed
+snapshot/limits, stale revision/ID, missing/in-flight, action admission,
+menu dead zone/cancel and keyboard behavior, focus loss/reentry, failed
+subscription/unsubscribe, verified receive path and no ownership assumption.
+Native smoke: normal host tray unchanged, keyboard/middle-click/scroll
+conflict checks, no unintended action on hover, edge/DPI/multi-monitor,
+accessibility, repeated open/close and unload while a task runs; no orphan
+window, hook, timer, task or handle. Measure idle CPU/RSS, visible and active
+CPU/RSS, handles/threads and sustained growth on actual host, including
+coexistence with Share, VCS and Companion. No idle continuous frame loop.
+Report exact installed SDK/host, package hash and matching CI. New features
+remain NOT RUN until implemented and tested; H16 retest for the current
+candidate is separate.

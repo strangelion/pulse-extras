@@ -56,8 +56,8 @@ policy for clipboard, shelf or remote browsing.
 
 
 - Ordinary selected files and folders, clipboard content, clipboard files
-  and folders, Pulse Tray Shelf entries when the host exposes a supported
-  snapshot interface, and authorized remote directory entries.
+  and folders, Pulse Tray Shelf entries through the existing optional SDK
+  adapter, and authorized remote directory entries.
 - Native Windows clipboard integration: Unicode plain text, lossless image
   data, and ordinary file paths (CF_HDROP). Text/image payloads use bounded
   typed byte records and the same authenticated transport and content digest
@@ -79,27 +79,30 @@ policy for clipboard, shelf or remote browsing.
   unsupported items; materialization requires an explicit safe host-supported
   operation, bounded local storage and normal validation. No silent omission.
 
-### Pulse Tray Shelf versus staging API
+### Pulse Tray Shelf versus staging API (Pulse 1.0.62)
 
-- User-visible Tray Shelf is the requested sharing source. At the inspected
-  upstream SDK revision b32436831a066e18448b2810bef4bf989024fc68, there is
-  no documented native snapshot/list API for the user's shelf. Do not scan
-  private host state, memory, config or temp directory internals as a workaround.
-- Request a supported read-only shelf snapshot with ordinary selected entries,
-  revision/identity, paths or expiring handles, type and stale-item status;
-  copy borrowed data and revalidate on use. A missing interface must disable
-  the shelf entry with an explanation, without blocking other sources.
-- `pulse.staging` V1 is a different API: create a host-owned same-volume
-  private staging directory, commit via normal native confirmation, get
-  status, cancel and release. Evaluate it as an optional receive publication
-  backend only if equivalent integrity, no-overwrite and lifecycle guarantees
-  are retained. Finish/join all writers before commit/release, do not treat
-  acceptance as completion and track terminal outcomes. Do not assume it
-  adds an item to the visible Tray Shelf.
-- SDK sources: [staging.h](https://github.com/jimmgreen/pulse/blob/b32436831a066e18448b2810bef4bf989024fc68/sdk/native/include/pulse/staging.h),
-  [context.h](https://github.com/jimmgreen/pulse/blob/b32436831a066e18448b2810bef4bf989024fc68/sdk/native/include/pulse/context.h),
-  [clipboard.h](https://github.com/jimmgreen/pulse/blob/b32436831a066e18448b2810bef4bf989024fc68/src/ops/clipboard.h),
-  [Tray Shelf renderer](https://github.com/jimmgreen/pulse/blob/b32436831a066e18448b2810bef4bf989024fc68/src/ui/ui_tray_shelf.cpp).
+Share already negotiates `pulse.tray` V1 and `pulse.commands` V2 in
+`extensions/share/main.zig`: subscribe, count usable items, dynamically
+show/hide the command and explicitly read paths for desktop handoff.
+Missing/in-flight entries are excluded. Installed handoff still needs a
+retest (see acceptance.md); do not infer HOST PASS.
+
+The SDK supports snapshot, collect, remove_item, clear, release_to_directory,
+subscribe and unsubscribe on the UI thread. The active shared tray is exposed,
+not a general API for all named shelves, rich content or native shelf widgets.
+Receive-to-tray is a future opt-in delivery mode: publish and verify durable
+local files before collecting with copy intent, and do not infer ownership or
+delete files when entries are removed. Reuse the existing adapter and extract
+shared code for actual consumers. See [Smart Shelf](../smart-shelf.md).
+
+`pulse.staging` V1 is a separate host-owned temporary publication directory
+with commit, status, cancellation and release. Use only after equivalent
+integrity/no-overwrite/lifetime guarantees; join writers before commit/release,
+track terminal outcome, and never equate commit acceptance with insertion into
+the visible tray. Do not scan private Pulse state.
+
+Contracts: [tray.h](https://github.com/jimmgreen/pulse/blob/edaa34117f76188801e9a90c741924fea31804e3/sdk/native/include/pulse/tray.h),
+[staging.h](https://github.com/jimmgreen/pulse/blob/edaa34117f76188801e9a90c741924fea31804e3/sdk/native/include/pulse/staging.h).
 
 ### Transfer, integrity and recovery
 
@@ -229,7 +232,8 @@ are follow-up options, not extra mandatory delivery stages.
   corruption, quotas, parallel clients, listener shutdown and no service
   listening by default. External connectivity is the user's responsibility;
   document supported configurations and limitations, not universal reachability.
-  The current release does not contain a Web server or standalone desktop app.
+  The current source candidate includes a standalone desktop and loopback Web server;
+  external HTTPS/proxy deployment remains deferred.
 
 
 ## 3. Acceptance and release (planned)
@@ -367,8 +371,7 @@ is not a clipboard implementation.
 Stage 2 remains incomplete: native batch control plane and multi-file
 publisher, persisted queue/recovery and global engine ownership, adaptive
 parallel lanes over TCP/QUIC, clipboard adapters/settings, remote directory
-grants/browsing and full UI remain outstanding. The shelf API is an external
-SDK dependency. Grouping remains unchanged; no separate acceptance phase.
+grants/browsing and full UI remain outstanding. This historical checkpoint predates the 1.0.62 tray SDK review. Grouping remains unchanged; no separate acceptance phase.
 
 
 ## Stage 2 integrated candidate (batch, clipboard and read-only directory sessions)
@@ -411,8 +414,7 @@ SDK dependency. Grouping remains unchanged; no separate acceptance phase.
 
 This candidate is not complete stage-2 acceptance: durable receipts are not a
 multi-job persistent queue; background clipboard synchronization and persistent
-remote-directory grant/service management remain open. The missing public Tray
-Shelf snapshot/write API remains an SDK dependency.
+remote-directory grant/service management remain open. This historical checkpoint predates the 1.0.62 tray integration; see the updated SDK section above.
 
 
 ## Stage 2 remaining functional candidates
@@ -426,9 +428,7 @@ saved peer and fixed port, no remote mutation). These active services stop
 with the owning task; no auto-start, concurrent service multiplexing or
 persistent unattended grant. The original 32-channel ownership rule remains.
 
-Reserve the Tray Shelf adapter and document the missing supported SDK
-snapshot and insertion/ownership callbacks. The unavailable adapter fails
-closed; no simulated host support or private-state access.
+The historical portable shelf adapter remains unavailable; the native 1.0.62 read/subscribe path now exists. Explicit insertion and verified ownership/lifetime behavior are follow-up work.
 
 Implementation and relevant CI must be verified before closing stage 2.
 Final-stage physical, stress, overlay and security acceptance remains pending.
@@ -445,7 +445,7 @@ relay/no-TUN cases as NOT_RUN; do not equate generic routing to tested
 vendor support. Review grant checks at data-block boundaries and bound
 aggregate selection metadata before retaining additional roots.
 The physical host checklist and synthetic tree verification remain the
-final user-facing acceptance entry. Shelf remains deferred. No release
+final user-facing acceptance entry. New shelf write/sync remains deferred; existing read/handoff is in H16. No release
 or stage completion claim before the matching required results.
 
 ## First-batch security foundation
@@ -458,7 +458,7 @@ First-batch implementation candidate: shared ML-DSA-65 TLS identity now used by 
 
 ## Second-batch candidate: service admission and duplex control
 
-Implement explicit PSC5 duplex text/image sessions over the existing pinned TCP/QUIC control link; retain PSC4 one-way wire mode without fallback. Alternate send/receive rounds, one bounded payload at a time, compare sequence before write, suppress received sequence/digest echoes, stop on conflicting local edit. Both local operators approve. Reuse existing managed worker and device pin checks. Directory listener admits up to eight disjoint ordinary fixed-local directory roots, distinct case-insensitive top-level names, aggregate manifest limits and root identity revalidation. A shared long-lived grant watcher cancels idle listeners/sync on peer or root revocation; active frame/block checks remain mandatory. Current service owner is still exclusive per Windows user. This candidate does not claim persistent scoped grants, concurrent service multiplexing, authenticated local IPC or Web HTTP API. Those require a device-wide owner with shared fixed lane admission, per-transaction ceilings, a bounded service registry, independent cancellation and authorization at each operation; do not enable multiple workers or weaken the existing mutex as a shortcut. Native standalone and Pulse launch share current desktop implementation. Web and independent background operation are pending. Tray Shelf still depends on supported SDK. Matching CI and physical acceptance remain required.
+Implement explicit PSC5 duplex text/image sessions over the existing pinned TCP/QUIC control link; retain PSC4 one-way wire mode without fallback. Alternate send/receive rounds, one bounded payload at a time, compare sequence before write, suppress received sequence/digest echoes, stop on conflicting local edit. Both local operators approve. Reuse existing managed worker and device pin checks. Directory listener admits up to eight disjoint ordinary fixed-local directory roots, distinct case-insensitive top-level names, aggregate manifest limits and root identity revalidation. A shared long-lived grant watcher cancels idle listeners/sync on peer or root revocation; active frame/block checks remain mandatory. Current service owner is still exclusive per Windows user. This candidate does not claim persistent scoped grants, concurrent service multiplexing, authenticated local IPC or Web HTTP API. Those require a device-wide owner with shared fixed lane admission, per-transaction ceilings, a bounded service registry, independent cancellation and authorization at each operation; do not enable multiple workers or weaken the existing mutex as a shortcut. Native standalone and Pulse launch share current desktop implementation. Web and independent background operation are pending. This checkpoint predates the native tray adapter review; see the updated SDK section. Matching CI and physical acceptance remain required.
 
 ## Second-batch owner and browser workspace candidate
 
@@ -466,6 +466,6 @@ Implemented DPAPI purpose-bound service grants with explicit names, expiration, 
 
 ## Final-stage entry baseline
 
-The second-batch regression #464 passed at `d016e79ab1673920fd68eb1b54d701c8b935ec51` (all six jobs). Feature freeze: prioritize release-blocking security and reliability defects, not unrelated features. Refresh the isolated network acceptance on the current candidate and extend the race run to cover duplex clipboard, grant lifecycle, service reservation/drain, one-time web enrollment, queue scope, WebDAV trees and SFTP/FTPS fixtures. The Linux race run cannot replace Windows DPAPI, ACL, clipboard and native UI verification. The physical checklist now includes H17–H23 for the new features. Remaining work: native memory safety and dependency review, service/IPC/browser authorization and file publication audit, network/overlay and resource measurements, matching package digest and real-device evidence. Tray Shelf and remote proxy/TLS are explicitly outside the current release candidate scope; external implementations are not assumed tested. Final release readiness remains pending evidence.
+The second-batch regression #464 passed at `d016e79ab1673920fd68eb1b54d701c8b935ec51` (all six jobs). Feature freeze: prioritize release-blocking security and reliability defects, not unrelated features. Refresh the isolated network acceptance on the current candidate and extend the race run to cover duplex clipboard, grant lifecycle, service reservation/drain, one-time web enrollment, queue scope, WebDAV trees and SFTP/FTPS fixtures. The Linux race run cannot replace Windows DPAPI, ACL, clipboard and native UI verification. The physical checklist now includes H17–H23 for the new features. Remaining work: native memory safety and dependency review, service/IPC/browser authorization and file publication audit, network/overlay and resource measurements, matching package digest and real-device evidence. New tray write/sync and remote proxy/TLS are explicitly outside the current release candidate scope; existing tray read/handoff must be retested; external implementations are not assumed tested. Final release readiness remains pending evidence.
 
 Final-stage network #6: race audit passed, but netem QUIC failed with sender-read progress at 8388731 bytes and receiver durable progress at only 123 bytes. The receiver exhausted its 150-second session. Correct the lane's fixed 30-second whole-block deadline to per-I/O rolling idle deadlines capped by a two-minute block deadline and the original session context. Keep the 4 MiB digest/receipt boundary and five-round retry budget unchanged. The new deterministic deadline tests and repeated real netem runs are required to establish the fix; do not infer success from sender-read progress alone.
