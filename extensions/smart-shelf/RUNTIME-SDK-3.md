@@ -1,11 +1,11 @@
 # Lua SDK 3 — staged expansion and capability contract
 
 SDK 2 remains supported, with PULSE-SHELF-LUA/1. SDK 3 uses
-PULSE-SHELF-LUA/2, an explicit opt-in to the read-only RPC operations below
-plus the same digest-bound plan step allowlist. A header change changes the
-definition digest and invalidates its grant. Use pack_runtime.py --sdk 3
-and runtime-rpc.lua. The UI displays the SDK version and additional
-read-only capabilities before approval.
+PULSE-SHELF-LUA/2, an explicit opt-in to the read-only queries below plus
+separately declared session capabilities and the digest-bound plan step
+allowlist. A header or capability change changes the definition digest and
+invalidates its grant. Use pack_runtime.py --sdk 3 and runtime-rpc.lua.
+The UI displays the SDK version and exact declared permissions before approval.
 
 ## Implemented in this increment (source, pending CI)
 
@@ -34,7 +34,11 @@ read-only capabilities before approval.
 | tray.count | current tray item count, 0, 0 |
 | selection.count | current shelf selection count, 0, 0 |
 | context.summary | Pulse context selection count, loading flag, nonempty directory flag |
+| context.selection | official selection entry count (max 256), low/high 32 bits of selection revision |
+| tray.summary | official snapshot entry count (max 256), low/high 32 bits of total bytes |
+| tray.item (zero-based uint32 index) | item flags, low/high 32 bits of item size in bytes |
 | workbench.appearance | official appearance flags, opacity percent, font scale milli |
+| workbench.visual | official window effect, accent ARGB, appearance flags |
 | sdk.probe.<tag> | queried table version, non-null method count, total method count |
 
 Tags are exact enum names in shared/pulse/interfaces.zig, e.g. context_v1,
@@ -50,6 +54,168 @@ RUNTIME-SDK.md; no rollback is promised for partial execution. There is
 one runtime task at a time, 24 definitions, 4096-byte definitions, 16 MiB
 Lua allocation cap, 128 MiB job/process cap. Larger caps require measured
 resource budgets, not simply increasing constants.
+
+## Bounded SDK 3 modules and tasks (source, pending CI)
+
+Indexed methods use `sdk.call("tray.item", index)` with a canonical uint32
+argument. Other methods reject arguments. Tray snapshots must match the
+invocation revision; stale snapshots and out-of-range indices are refused.
+The session capability methods below are additional explicit exceptions to
+the no-argument rule.
+
+Use `bundle_runtime.py` to assemble the entry source and up to eight explicitly
+named UTF-8 modules, then pass the resulting file to `pack_runtime.py --sdk 3`.
+The whole manifest remains at most 4096 bytes and digest-bound. No filesystem
+loader or global require is installed. `sdk.require(name)` loads only bundled
+text, caches its return value and rejects circular imports. `sdk.run(fn, ...)`
+executes up to eight functions cooperatively; `sdk.yield()` yields without
+returning values. Tasks share allocation, instruction, RPC and wall-clock
+budgets. Nested scheduling, invalid yield, task failure and exhausted resume
+quota fail the entire computation. No task or module can survive worker exit.
+## Owner-scoped volatile state and tray event subscriptions (source, pending CI)
+
+SDK 3 definitions can separately declare `storage.session` and `events.tray`
+in `--allow`; SDK 2 refuses these tokens. They are digest-bound permission
+bits, not final-plan steps. State and event subscription changes are staged
+in an owner-side draft until the worker exits successfully and the complete
+plan passes independent admission. This is not a persistent disk store.
+
+| Method | Argument | Return values |
+| --- | --- | --- |
+| storage.get | slot 0–15 | present flag, uint32 value, 0 |
+| storage.set.0 through storage.set.15 | uint32 value | 1, 0, 0 |
+| storage.clear | slot 0–15 | 1, 0, 0 |
+| events.subscribe | none | unique nonzero handle, 0, 0 |
+| events.handle | none | existing handle or 0, 0, 0 |
+| events.pending | own handle | queue length, cumulative dropped count, 0 |
+| events.poll | own handle | tray revision low/high words, item count |
+| events.unsubscribe | own handle | 1, 0, 0 |
+
+The bank has at most 24 action entries, 16 uint32 slots (64 value bytes) and
+one subscription with eight queued events per digest. The existing native
+tray callback publishes only changed, validated snapshot metadata; no extra
+global subscription, paths, native pointers or automatic worker launch.
+Overflow drops the oldest event and increments a saturating counter. Empty
+poll, wrong permission, foreign/stale handle or exhausted quota returns
+unavailable. Handles are never reused in an Instance, even after cancellation.
+The script runs again on explicit invocation to consume queued events.
+Closing the panel, catalog rescan/forget, malformed snapshots, disabling or
+revoking the grant clear relevant state and subscriptions. Cancellation and
+stale revisions discard drafts; reads/polls never acknowledge events until
+admission. Session commit precedes final host operations; a subsequent host
+operation failure is partial execution, not rollback. Additional native brokers
+are documented below; all installed-host acceptance gates remain open.
+
+## Persistent scalar storage (source, pending Windows/Zig validation)
+
+Declare `storage.persist` separately (SDK 3 only). `persist.get(slot)`,
+`persist.set.0` through `persist.set.15` (uint32 argument), and
+`persist.clear(slot)` use the same value encoding as volatile storage.
+Only 16 uint32 slots per digest; 24 records total. The store is a single
+bounded, canonical registry binary value under the current user's Smart
+Shelf key. The versioned compare-and-set refuses concurrent changes;
+nonblocking per-user mutex acquisition and corrupt records fail closed.
+Values are not encrypted and are not for passwords or secrets.
+No arbitrary registry keys, paths, native handles or access from Lua.
+Changes remain staged until the complete plan passes owner admission.
+Persistent save failure prevents host effects; subsequent host failure is
+reported as partial execution, never rolled back. Normal panel closure
+preserves persistent values; revocation, disable, successful rescan/prune,
+or forgetting the catalog remove unauthorized records. A failed cleanup
+disables persistent storage rather than reauthorizing stale state.
+
+## Native commands and action surfaces (source, pending host acceptance)
+
+Declare `commands.register` and/or `ui.panel` in SDK 3. `commands.register()`
+and `panel.open()` are zero-argument RPC methods (via `sdk.call`) returning
+logical handles; `commands.handle` / `panel.handle` return the action's
+current handle, or zero. `commands.unregister` / `panel.close` require the
+action's own handle. Returned handles are provisional until terminal admission.
+Native commands use the action's reviewed title and the native host command
+palette/context command API. Native model panels contain a bounded title and
+one explicit Run action button; they are not general Lua-defined UI trees.
+Both callbacks recheck the live digest/grant, owner and catalog before starting
+a new isolated execution. At most 24 commands and eight panels can exist.
+With explicit `ui.settings` or `ui.statusbar` permission, SDK 3 also offers
+`settings.open`, `settings.handle`, `settings.close(handle)` and
+`statusbar.register`, `statusbar.handle`, `statusbar.unregister(handle)`.
+The settings broker creates a real V2 embedded tab with the reviewed action
+title and Run button; the status broker creates a real clickable native item.
+Caps: six tabs and two items per package. Both are retired with the catalog
+or panel, and no settings callback is released before native removal.
+Arbitrary script-defined settings trees remain unsupported.
+Close, catalog reload, disable, revoke and unload retire callbacks first and
+then unregister/close. Failed native removal retains the resource slot and
+owner, rather than risking callback use-after-free. Native call failures or
+reentrancy may cause partial effects, explicitly reported without rollback.
+
+## Native UI data provider (source, pending Zig and installed-host tests)
+
+Declare `ui.data`; `provider.open` stages a separate native model panel with a
+virtual list and returns its logical handle. `provider.set.0` through
+`provider.set.7` stage uint32 cells; `provider.get(slot)` and `provider.clear(slot)`
+read/remove cells; `provider.handle` and `provider.close(handle)` manage only the
+action's own resource. The host `pulse.ui.data` provider publishes a real bounded
+snapshot, with monotonic revision, via the registered request/cancel callbacks.
+Values are committed after successful Lua execution, never during calculation.
+The provider survives worker exit; it never launches Lua implicitly. Four such
+providers per package, eight scalar rows each; no raw callbacks/pointers, paths,
+unbounded data or paging. Revocation/disable/close/rescan retire the provider,
+unbind and unregister before freeing its panel. A failed unregister retains
+userdata and refuses future callbacks. Other provider families (preview/columns/
+VFS) still require individual native adapters.
+
+## Read-only picker grant (source, pending Windows/Zig tests)
+
+Declare `file.read` (SDK 3). Every explicit invocation opens a native picker
+identifying the reviewed action; cancellation or changing selection/grant
+refuses execution. A host worker opens only the selected ordinary local file,
+holds ancestor handles and the final file during bounded snapshot acquisition,
+rejects reparse points, alternate streams, remote drives, hard links, oversized
+files and changed paths. No write, directory enumeration or script paths.
+`file.handle` returns the invocation's logical handle; `file.size(handle)`
+returns snapshot length, `file.read.<handle>(offset)` returns 0–4 bytes as
+length and little-endian uint32, `file.close(handle)` invalidates the handle.
+Maximum snapshot 64 KiB, shared 16-call quota; no native HANDLE reaches Lua.
+The snapshot is cleared after terminal task release and never persists across
+invocations. Disk reads occur off the UI thread; synchronous OS disk calls
+may delay cancellation. This is not a writable or directory-root grant.
+
+## Hostname-consented HTTPS read (source, pending Windows/Zig tests)
+
+Declare one exact `network.https.example.com` permission; the approved hostname
+is displayed verbatim and included in the definition digest. `network.fetch`
+requires current owner admission, then runs at most one GET to `https://example.com/`
+on the task worker with platform TLS verification. No redirect, proxy, auth,
+cookie, custom URL/port/headers, request body or script data. Hostnames are
+canonical lowercase DNS names, not IP literals. DNS resolution is not a fixed
+IP allowlist; approve only trusted destinations. HTTP status and <=16 KiB 2xx
+body are copied; `network.status` and `network.read(offset)` return scalar
+results. Failure/overflow/cancel fail closed. A GET already sent cannot be
+rolled back if Lua later fails. WinHTTP has per-operation timeouts and a
+5-second checked deadline, not a hard preemption of all blocking OS calls.
+This is deliberately a narrow egress broker, not arbitrary HTTP or sockets.
+
+## Opt-in same-host peer protocol (source, pending Windows/Zig tests)
+
+One `peer.listen.<channel>` and one `peer.connect.<channel>` permission per
+definition; exact names are visible before digest approval. `peer.listen`
+stages a unique listener handle, `peer.listener` retrieves it, `peer.pending`
+and `peer.poll` require the action's own handle, `peer.close` retires it.
+The owner timer advances a bounded local named-pipe server; no server starts
+on discovery/activation. Four listeners, eight queued uint32 values each;
+full queues refuse new messages. Poll consumption commits only after successful
+Lua admission. `peer.send(value)` requires owner permission and the worker
+performs one negotiated scalar exchange, up to four attempts per invocation.
+Both sides verify they are in the same native host process (not just the same
+user), reject remote clients, and negotiate version 1 plus scalar capability.
+Result 1 means accepted/queued, 2 means full; no ACK means unknown, never
+confirmed failure to deliver. An already queued message is not rolled back.
+Other native extensions can implement the shared `sdk_peer_protocol.h` wire
+contract and opt in with matching channels; Share/VCS are not implicitly
+enabled, and separate-process hosts are unsupported. Same-process native code
+is trusted; other local processes may cause denial of service but are refused
+before negotiation. Close/revoke/disable/rescan/unload close pipes and queues.
 
 ## Remaining S3 work — not implemented by interface probes
 

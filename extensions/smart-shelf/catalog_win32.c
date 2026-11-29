@@ -93,3 +93,5 @@ size_t shelf_catalog_prefs(unsigned char *bytes,size_t len,int write_value) {
     LSTATUS status=RegGetValueW(HKEY_CURRENT_USER,PREF_KEY,PREF_VALUE,RRF_RT_REG_BINARY|RRF_ZEROONFAILURE,NULL,bytes,&n);
     return status==ERROR_SUCCESS&&n<=len?n:0;
 }
+
+#include "runtime_persist_win32.h"

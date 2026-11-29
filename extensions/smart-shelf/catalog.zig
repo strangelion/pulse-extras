@@ -53,7 +53,7 @@ pub const Entry = struct {
     lua_source_offset: usize = 0,
     lua_worker: Digest = @splat(0),
     lua_worker_text: [65]u8 = @splat(0),
-    lua_allowed: [96]u8 = @splat(0),
+    lua_allowed: [448]u8 = @splat(0),
 
     pub fn luaSource(self: *const Entry) []const u8 {
         return self.raw[self.lua_source_offset..self.raw_len];
@@ -108,6 +108,7 @@ pub const Entry = struct {
             const allowed = try line(&lines);
             try field(&e.lua_allowed, allowed);
             e.lua_mask = runtime_plan.maskFromText(allowed) catch return error.InvalidManifest;
+            if (!rpc and e.lua_mask & runtime_plan.runtime_caps != 0) return error.InvalidManifest;
             const worker = try line(&lines);
             try field(&e.lua_worker_text, worker);
             e.lua_worker = runtime_plan.parseDigest(worker) catch return error.InvalidManifest;
@@ -328,4 +329,11 @@ test "SDK 3 opt-in is digest-bound and SDK 2 remains compatible" {
     const v3 = try Entry.parse("PULSE-SHELF-LUA/2" ++ body);
     try std.testing.expect(!v2.lua_rpc and v3.lua_rpc);
     try std.testing.expect(!std.mem.eql(u8, &v2.digest, &v3.digest));
+}
+
+test "session capabilities require SDK 3 and bind the exact definition" {
+    const body = "\nuser.session\n1\nSession\nVolatile state\nTray\nnone\nstorage.session,events.tray\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nreturn sdk.plan()";
+    try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-LUA/1" ++ body));
+    const e = try Entry.parse("PULSE-SHELF-LUA/2" ++ body);
+    try std.testing.expectEqual(runtime_plan.session_caps, e.lua_mask);
 }

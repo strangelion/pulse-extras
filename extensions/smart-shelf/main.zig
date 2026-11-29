@@ -39,6 +39,13 @@ const sdk_actions = @import("sdk_actions.zig");
 const runtime_plan = @import("runtime_plan.zig");
 const runtime_job = @import("runtime_job.zig");
 const runtime_rpc = @import("runtime_rpc.zig");
+const runtime_session = @import("runtime_session.zig");
+const runtime_persist = @import("runtime_persist.zig");
+const runtime_surfaces = @import("runtime_surfaces.zig");
+const runtime_provider = @import("runtime_provider.zig");
+const runtime_file = @import("runtime_file.zig");
+const runtime_net = @import("runtime_net.zig");
+const runtime_peer = @import("runtime_peer.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -136,7 +143,7 @@ const PanelFrame = struct {
     shortcut_buf: [160]u8 = @splat(0),
     catalog_info: [256]u8 = @splat(0),
     action_info: [512]u8 = @splat(0),
-    runtime_info: [320]u8 = @splat(0),
+    runtime_info: [896]u8 = @splat(0),
     search_state: [1]ui_model.State = undefined,
     tree: ui_model.Tree = undefined,
     summary_buf: [256]u8 = @splat(0),
@@ -288,7 +295,7 @@ const PanelFrame = struct {
         self.nodes[45].enabled = .{ .present = 1, .value = @intFromBool(selected != null) };
         self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
         self.nodes[47] = ui_model.button("复制宿主 SDK 接口及版本报告", action_sdk_report);
-        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua SDK {d} · {s} · 允许动作：{s}\nWorker SHA-256：{s}", .{ @as(u32, if (selected.?.lua_rpc) 3 else 2), if (selected.?.lua_rpc) "只读 RPC：SDK 探测、计数和外观" else "计划模式", std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
+        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua SDK {d} · {s} · 允许权限：{s}\nWorker SHA-256：{s}", .{ @as(u32, if (selected.?.lua_rpc) 3 else 2), if (selected.?.lua_rpc) "RPC 查询；存储、事件和界面资源均独立授权" else "计划模式", std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -403,6 +410,16 @@ pub const Instance = struct {
     running_lua: bool = false,
     runtime_committing: bool = false,
     runtime_work: runtime_job.Job = .{},
+    runtime_bank: runtime_session.Bank = .{},
+    runtime_draft: ?runtime_session.Draft = null,
+    runtime_persistent: ?runtime_persist.Snapshot = null,
+    runtime_store_ready: bool = false,
+    runtime_surfaces_bank: runtime_surfaces.Bank = .{},
+    runtime_surface_draft: ?runtime_surfaces.Draft = null,
+    runtime_file_next: u32 = 0,
+    runtime_picker_digest: ?catalog_mod.Digest = null,
+    runtime_peer_bank: runtime_peer.Bank = .{},
+    runtime_peer_draft: ?runtime_peer.Draft = null,
     runtime_ticket: shelf.model.SelectionTicket = .{},
     runtime_epoch: u64 = 0,
     runtime_revision: u64 = 0,
@@ -523,6 +540,7 @@ pub const Instance = struct {
     }
 
     fn cancelPicker(self: *Instance) void {
+        self.runtime_picker_digest = null;
         if (self.picker_request == 0) return;
         const table = self.picker orelse return;
         const cancel = table.cancel orelse return;
@@ -713,7 +731,14 @@ pub const Instance = struct {
         if (self.fileBusy() or self.picker_request != 0 or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
         self.catalog_reload_pending = false;
         self.closeWheel();
+        self.runtime_bank.clear();
+        self.runtime_draft = null;
+        self.runtime_persistent = null;
+        self.runtime_store_ready = false;
+        self.runtime_surface_draft = null;
         self.catalog.ready = false;
+        self.retireRuntimeSurfaces(null);
+        if (!self.active or self.destroyed or self.panel == null) return;
         catalog_job.close(&self.catalog_watch);
         const table = async_host.taskTable(self.host) catch {
             self.setStatus("宿主任务接口不可用，动作保持禁用");
@@ -766,13 +791,48 @@ pub const Instance = struct {
             const old_grants = self.catalog_prefs.count;
             self.catalog_prefs.prune(&self.catalog);
             const saved = old_grants == self.catalog_prefs.count or self.saveCatalogPrefs();
+            self.pruneRuntimeStore();
             if (self.selectedAction() == null) self.catalog_selected = null;
-            self.setStatus(if (!saved) "动作已加载；本地授权状态未能保存" else if (self.catalog_watch == null) "动作已加载；目录监听不可用，请手动刷新" else "动作已加载；新增、修改、删除自动重新扫描");
+            self.setStatus(if (!saved) "动作已加载；本地授权状态未能保存" else if (!self.runtime_store_ready) "动作已加载；持久存储不可用，相关动作禁用" else if (self.catalog_watch == null) "动作已加载；目录监听不可用，请手动刷新" else "动作已加载；新增、修改、删除自动重新扫描");
         } else {
             self.catalog_selected = null;
             self.setStatus(if (state == .cancelled) "动作加载已取消" else "动作目录不可读或超限；自定义动作禁用");
         }
         self.refreshPanel();
+    }
+
+    fn pruneRuntimeStore(self: *Instance) void {
+        var keep: [catalog_mod.max_actions]catalog_mod.Digest = undefined;
+        var count: usize = 0;
+        for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+            if (entry.operation != .lua_runtime or entry.lua_mask & runtime_plan.storage_persist == 0 or !self.catalog_prefs.enabled(entry.digest)) continue;
+            keep[count] = entry.digest;
+            count += 1;
+        }
+        self.runtime_store_ready = runtime_persist.prune(keep[0..count]);
+    }
+
+    fn retireRuntimeSurfaces(self: *Instance, digest: ?catalog_mod.Digest) void {
+        self.runtime_peer_bank.retire(digest);
+        if (self.runtime_peer_draft) |draft| {
+            if (digest == null or std.mem.eql(u8, &draft.digest, &digest.?)) self.runtime_peer_draft = null;
+        }
+        // A reentrant host unregister can call destroy. Keep the owner alive
+        // until the native call and all callback retirement have returned.
+        const previous = self.runtime_committing;
+        self.runtime_committing = true;
+        if (!self.runtime_surfaces_bank.retire(digest)) diag.event("smart-shelf-runtime-surface-retained");
+        self.runtime_committing = previous;
+    }
+
+    fn invokeRuntimeSurface(self: *Instance, digest: catalog_mod.Digest) void {
+        if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return;
+        for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+            if (entry.operation == .lua_runtime and std.mem.eql(u8, &entry.digest, &digest)) {
+                _ = self.invokeAction(entry.idText());
+                return;
+            }
+        }
     }
 
     fn copySdkReport(self: *Instance) void {
@@ -800,12 +860,20 @@ pub const Instance = struct {
         self.closeWheel();
         if (std.mem.eql(u8, id, action_catalog_forget)) {
             catalog_job.close(&self.catalog_watch);
+            self.runtime_bank.clear();
+            self.runtime_draft = null;
+            self.runtime_persistent = null;
+            self.runtime_store_ready = runtime_persist.prune(&.{});
+            self.runtime_surface_draft = null;
             self.catalog.ready = false;
+            self.retireRuntimeSurfaces(null);
+            if (!self.active or self.destroyed) return;
             self.catalog.count = 0;
             self.catalog_selected = null;
             self.catalog_prefs.directory_len = 0;
             self.catalog_prefs.count = 0;
-            self.setStatus(if (self.saveCatalogPrefs()) "目录和授权已移除（文件未删除）" else "已在本次会话撤销授权；持久化失败");
+            const saved = self.saveCatalogPrefs();
+            self.setStatus(if (saved and self.runtime_store_ready) "目录、授权和动作存储已移除（源文件未删除）" else "已撤销授权；授权或动作存储清理失败，持久存储已禁用");
         } else if (std.mem.eql(u8, id, action_catalog_search)) {
             const panel = self.panel orelse return;
             const get = panel.table.get_state orelse {
@@ -829,15 +897,33 @@ pub const Instance = struct {
         } else if (self.selectedAction()) |e| {
             if (std.mem.eql(u8, id, action_catalog_grant)) {
                 if (self.catalog_prefs.index(e.digest) != null) {
+                    self.runtime_bank.revoke(e.digest);
                     self.catalog_prefs.revoke(e.digest);
-                    self.setStatus(if (self.saveCatalogPrefs()) "权限已撤销" else "本次会话权限已撤销；持久化失败");
+                    const erased = e.lua_mask & runtime_plan.storage_persist == 0 or runtime_persist.erase(e.digest);
+                    if (!erased) self.runtime_store_ready = false;
+                    const saved = self.saveCatalogPrefs();
+                    self.setStatus(if (saved and erased) "权限及动作存储已撤销" else "本次会话权限已撤销；授权或存储清理失败");
+                    self.retireRuntimeSurfaces(e.digest);
+                } else if (e.lua_mask & runtime_plan.storage_persist != 0 and (!self.runtime_store_ready or !runtime_persist.erase(e.digest))) {
+                    self.runtime_store_ready = false;
+                    self.setStatus("无法确认旧动作存储已清理，拒绝授权");
                 } else if (self.catalog_prefs.authorize(e.digest)) {
                     self.setStatus(if (self.saveCatalogPrefs()) "已批准此确切定义的权限" else "仅本次会话已授权；持久化失败");
                 }
             } else if (std.mem.eql(u8, id, action_catalog_enable)) {
                 if (self.catalog_prefs.index(e.digest)) |j| {
-                    self.catalog_prefs.grants[j].enabled = !self.catalog_prefs.grants[j].enabled;
-                    self.setStatus(if (self.saveCatalogPrefs()) "动作启用状态已保存" else "已更新本次会话状态；持久化失败");
+                    const enable = !self.catalog_prefs.grants[j].enabled;
+                    const erased = e.lua_mask & runtime_plan.storage_persist == 0 or runtime_persist.erase(e.digest);
+                    if (!erased) self.runtime_store_ready = false;
+                    if (enable and !erased) {
+                        self.setStatus("旧动作存储无法清理，拒绝重新启用");
+                    } else {
+                        self.catalog_prefs.grants[j].enabled = enable;
+                        if (!enable) self.runtime_bank.revoke(e.digest);
+                        const saved = self.saveCatalogPrefs();
+                        self.setStatus(if (saved and erased) "动作启用状态已保存" else "本次状态已更新；授权或存储清理失败");
+                        if (!enable) self.retireRuntimeSurfaces(e.digest);
+                    }
                 } else self.setStatus("请先审核并授权此定义");
             } else if (std.mem.eql(u8, id, action_catalog_bind)) {
                 self.storeBinding(self.edit_slot, e.idText());
@@ -955,12 +1041,66 @@ pub const Instance = struct {
     }
 
     fn startRuntime(self: *Instance, entry: *const catalog_mod.Entry) catalog_mod.Result {
-        if (self.fileBusy() or self.picker_request != 0 or self.panel == null) return .refused;
+        if (entry.lua_mask & runtime_plan.file_read != 0) return self.chooseRuntimeFile(entry);
+        return self.startRuntimeGranted(entry, null);
+    }
+
+    fn chooseRuntimeFile(self: *Instance, entry: *const catalog_mod.Entry) catalog_mod.Result {
+        if (self.fileBusy() or self.picker_request != 0 or self.panel == null or !entry.lua_rpc or self.runtime_file_next == std.math.maxInt(u32)) return .refused;
+        const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse return .refused;
+        const pick = table.open_files orelse return .refused;
+        if (table.cancel == null) return .refused;
+        self.closeWheel();
+        var title: [192]u8 = undefined;
+        const prompt = std.fmt.bufPrint(&title, "Grant read-only access to ONE file (64 KiB max): {s}", .{entry.titleText()}) catch return .refused;
+        const req = pickers.openFileRequest(prompt, "Allow once", &.{});
+        const digest = entry.digest;
+        self.runtime_ticket = self.selection;
+        self.runtime_epoch = self.owner_epoch;
+        self.runtime_revision = self.tray_view.revision;
+        var id: u64 = 0;
+        if (pick(table.context, &req, &onRuntimeFilePicked, self, &id) != abi.ok or id == 0) return .refused;
+        self.picker = table;
+        self.picker_request = id;
+        self.runtime_picker_digest = digest;
+        self.setStatus("选择一个本地文件，仅允许本次 Lua 读取，最大 64 KiB");
+        self.refreshPanel();
+        return .submitted;
+    }
+
+    fn startRuntimeGranted(self: *Instance, entry: *const catalog_mod.Entry, file_path: ?[]const u8) catalog_mod.Result {
+        if (self.fileBusy() or self.picker_request != 0 or self.panel == null or (entry.lua_mask & runtime_plan.file_read != 0) != (file_path != null)) return .refused;
         self.closeWheel();
         if (!self.runtime_work.prepare(entry.luaSource(), entry.lua_mask, entry.lua_worker, entry.digest, self.selection.count, self.tray_view.items.len)) {
             self.setStatus("Lua 输入或当前选择不符合限制");
             self.refreshPanel();
             return .refused;
+        }
+        var started = false;
+        defer if (!started) {
+            self.runtime_work.file.clear();
+            self.runtime_work.network.clear();
+            self.runtime_work.peer_client = .{};
+            self.runtime_peer_draft = null;
+        };
+        self.runtime_peer_draft = null;
+        if (entry.lua_mask & runtime_plan.peer_connect != 0) {
+            const name = runtime_plan.peerChannel(std.mem.sliceTo(&entry.lua_allowed, 0), false) orelse return .refused;
+            if (!entry.lua_rpc or !self.runtime_work.peer_client.prepare(name)) return .refused;
+        }
+        if (entry.lua_mask & runtime_plan.peer_listen != 0) {
+            const name = runtime_plan.peerChannel(std.mem.sliceTo(&entry.lua_allowed, 0), true) orelse return .refused;
+            if (!entry.lua_rpc) return .refused;
+            self.runtime_peer_draft = self.runtime_peer_bank.begin(entry.digest, self.owner_epoch, name) orelse return .refused;
+        }
+        if (entry.lua_mask & runtime_plan.network_https != 0) {
+            const name = runtime_plan.networkHost(std.mem.sliceTo(&entry.lua_allowed, 0)) orelse return .refused;
+            if (!entry.lua_rpc or !self.runtime_work.network.prepare(name)) return .refused;
+        }
+        if (file_path) |path| {
+            if (self.runtime_file_next == std.math.maxInt(u32)) return .refused;
+            self.runtime_file_next += 1;
+            if (!self.runtime_work.file.prepare(path, self.runtime_file_next)) return .refused;
         }
         const table = async_host.taskTable(self.host) catch {
             self.setStatus("宿主任务接口不可用，Lua 不执行");
@@ -968,6 +1108,35 @@ pub const Instance = struct {
             return .refused;
         };
         self.profile_task = async_host.Task.init(table) catch return .refused;
+        self.runtime_draft = null;
+        self.runtime_persistent = null;
+        self.runtime_surface_draft = null;
+        if (entry.lua_mask & runtime_plan.storage_persist != 0) {
+            if (!entry.lua_rpc or !self.runtime_store_ready) return .refused;
+            self.runtime_persistent = runtime_persist.load(entry.digest) orelse {
+                self.setStatus("动作持久存储不可读或正被其他实例使用");
+                self.refreshPanel();
+                return .refused;
+            };
+        }
+        if (entry.lua_mask & runtime_plan.session_caps != 0) {
+            if (!entry.lua_rpc) return .refused;
+            self.runtime_draft = self.runtime_bank.begin(entry.digest, self.owner_epoch, entry.lua_mask) orelse {
+                self.runtime_persistent = null;
+                self.setStatus("动作会话配额已耗尽");
+                self.refreshPanel();
+                return .refused;
+            };
+        }
+        if (entry.lua_mask & runtime_plan.surface_caps != 0) {
+            self.runtime_surface_draft = self.runtime_surfaces_bank.begin(entry.digest, self.owner_epoch, entry.lua_mask) orelse {
+                self.runtime_draft = null;
+                self.runtime_persistent = null;
+                self.setStatus("动作界面资源配额已耗尽");
+                self.refreshPanel();
+                return .refused;
+            };
+        }
         self.runtime_work.rpc_enabled = entry.lua_rpc;
         self.runtime_ticket = self.selection;
         self.runtime_epoch = self.owner_epoch;
@@ -984,16 +1153,23 @@ pub const Instance = struct {
         desc.user = &self.runtime_work;
         self.timer.set(true) catch {
             self.running_lua = false;
+            self.runtime_draft = null;
+            self.runtime_persistent = null;
+            self.runtime_surface_draft = null;
             self.setStatus("任务计时器不可用，Lua 不执行");
             self.refreshPanel();
             return .failed;
         };
         self.profile_task.?.start(&desc) catch {
             self.running_lua = false;
+            self.runtime_draft = null;
+            self.runtime_persistent = null;
+            self.runtime_surface_draft = null;
             self.setStatus("宿主拒绝启动 Lua 任务");
             self.refreshPanel();
             return .failed;
         };
+        started = true;
         self.profile_apply = true;
         self.setStatus("隔离 Lua 计算中，尚未执行任何宿主动作");
         self.refreshPanel();
@@ -1014,11 +1190,47 @@ pub const Instance = struct {
         return false;
     }
 
-    fn runtimeRpcValues(self: *Instance, method: []const u8) ?[3]u32 {
+    fn runtimeRpcValues(self: *Instance, request: runtime_rpc.Request) ?[3]u32 {
+        const method = request.method;
+        if (std.mem.eql(u8, method, "peer.send")) {
+            if (self.runtime_work.mask & runtime_plan.peer_connect == 0 or !self.runtime_work.peer_client.admits(request)) return null;
+            return .{ 1, 0, 0 }; // actual send is performed by worker after admission
+        }
+        if (std.mem.startsWith(u8, method, "peer.")) {
+            const draft = if (self.runtime_peer_draft) |*d| d else return null;
+            return self.runtime_peer_bank.call(draft, self.owner_epoch, request);
+        }
+        if (std.mem.startsWith(u8, method, "network.")) {
+            if (self.runtime_work.mask & runtime_plan.network_https == 0) return null;
+            return self.runtime_work.network.call(request);
+        }
+        if (std.mem.startsWith(u8, method, "file.")) {
+            if (self.runtime_work.mask & runtime_plan.file_read == 0) return null;
+            return self.runtime_work.file.call(request);
+        }
+        if (std.mem.startsWith(u8, method, "commands.") or std.mem.startsWith(u8, method, "panel.") or std.mem.startsWith(u8, method, "settings.") or std.mem.startsWith(u8, method, "statusbar.") or std.mem.startsWith(u8, method, "provider.")) {
+            const draft = if (self.runtime_surface_draft) |*d| d else return null;
+            return self.runtime_surfaces_bank.call(draft, self.owner_epoch, request);
+        }
+        if (std.mem.startsWith(u8, method, "persist.")) {
+            if (!self.runtime_store_ready or self.runtime_work.mask & runtime_plan.storage_persist == 0) return null;
+            const snapshot = if (self.runtime_persistent) |*s| s else return null;
+            return snapshot.call(request);
+        }
+        if (std.mem.startsWith(u8, method, "storage.") or std.mem.startsWith(u8, method, "events.")) {
+            const draft = if (self.runtime_draft) |*d| d else return null;
+            if (std.mem.startsWith(u8, method, "events.") and self.tray_sub == 0) return null;
+            return self.runtime_bank.call(draft, self.owner_epoch, request);
+        }
+        if (std.mem.eql(u8, method, "tray.item")) return sdk_actions.itemSummary(self.host, request.arg orelse return null, self.runtime_revision) catch null;
+        if (request.arg != null) return null;
         if (std.mem.eql(u8, method, "tray.count")) return .{ @intCast(self.tray_view.items.len), 0, 0 };
         if (std.mem.eql(u8, method, "selection.count")) return .{ @intCast(self.selection.count), 0, 0 };
         if (std.mem.eql(u8, method, "context.summary")) return sdk_actions.contextSummary(self.host) catch null;
+        if (std.mem.eql(u8, method, "context.selection")) return sdk_actions.selectionSummary(self.host) catch null;
+        if (std.mem.eql(u8, method, "tray.summary")) return sdk_actions.traySummary(self.host, self.runtime_revision) catch null;
         if (std.mem.eql(u8, method, "workbench.appearance")) return sdk_actions.appearanceSummary(self.host) catch null;
+        if (std.mem.eql(u8, method, "workbench.visual")) return sdk_actions.visualSummary(self.host) catch null;
         const prefix = "sdk.probe.";
         if (!std.mem.startsWith(u8, method, prefix)) return null;
         const probe = self.host.probeSdkByTag(method[prefix.len..]) orelse return null;
@@ -1030,15 +1242,17 @@ pub const Instance = struct {
         if (!self.running_lua or !self.runtime_work.rpc_enabled or self.runtime_committing) return;
         const request = self.runtime_work.mailbox.take() orelse return;
         if (!self.profile_apply or self.runtime_work.cancelled.load(.acquire) or !self.runtimeCurrent()) {
+            self.runtime_work.cancelled.store(true, .release);
             self.runtime_work.mailbox.respond(request, null);
             return;
         }
         // Native host query can reenter; prevent nested owner dispatch and
         // retain Instance if the host destroys it during a callback.
         self.runtime_committing = true;
-        const values = self.runtimeRpcValues(request.method);
+        const values = self.runtimeRpcValues(request);
         self.runtime_committing = false;
         const live = self.profile_apply and !self.runtime_work.cancelled.load(.acquire) and self.runtimeCurrent();
+        if (!live) self.runtime_work.cancelled.store(true, .release);
         self.runtime_work.mailbox.respond(request, if (live) values else null);
     }
 
@@ -1057,8 +1271,21 @@ pub const Instance = struct {
     }
 
     fn finishRuntime(self: *Instance, state: async_host.TaskState, apply: bool) void {
+        defer {
+            self.runtime_work.file.clear();
+            self.runtime_work.network.clear();
+            self.runtime_work.peer_client = .{};
+        }
+        const pending_peer = self.runtime_peer_draft;
+        self.runtime_peer_draft = null;
+        const pending_session = self.runtime_draft;
+        const pending_store = self.runtime_persistent;
+        const pending_surface = self.runtime_surface_draft;
+        self.runtime_draft = null;
+        self.runtime_persistent = null;
+        self.runtime_surface_draft = null;
         if (!self.active or self.destroyed or self.panel == null) return;
-        if (!apply or state == .cancelled) {
+        if (!apply or state == .cancelled or self.runtime_work.cancelled.load(.acquire)) {
             self.setStatus("Lua 已取消，没有提交动作");
             self.island.signal(4);
             self.refreshPanel();
@@ -1071,6 +1298,7 @@ pub const Instance = struct {
                 4 => "Lua 超时，已请求终止",
                 7 => "Lua 输出计划未通过验证",
                 8 => "隔离资源清理未确认，拒绝提交",
+                9 => "所授权文件不可读、发生变化或超过 64 KiB",
                 else => "Lua 运行失败，没有提交动作",
             });
             self.island.signal(3);
@@ -1094,7 +1322,82 @@ pub const Instance = struct {
                 return;
             }
         }
+        // Session mutations are admitted only after the complete plan passes
+        // preflight. They are committed before host effects (which may reenter).
+        // A later host-effect failure is explicitly partial, never rolled back.
+        if (!self.runtimeCurrent() or self.runtime_work.cancelled.load(.acquire)) {
+            self.setStatus("动作上下文已改变，未提交 Lua 结果");
+            self.refreshPanel();
+            return;
+        }
+        var session_committed = false;
+        if (pending_peer) |*draft| {
+            if (!self.runtime_peer_bank.canCommit(draft, self.owner_epoch)) {
+                self.setStatus("插件通信授权已失效，未提交 Lua 结果");
+                self.refreshPanel();
+                return;
+            }
+        }
+        if (pending_surface) |*draft| {
+            if (!self.runtime_surfaces_bank.canCommit(draft, self.owner_epoch)) {
+                self.setStatus("动作界面资源已失效，未提交 Lua 结果");
+                self.refreshPanel();
+                return;
+            }
+        }
+        if (pending_session) |*draft| {
+            if (!self.runtime_bank.canCommit(draft, self.owner_epoch)) {
+                self.setStatus("动作会话已失效，未提交 Lua 结果");
+                self.refreshPanel();
+                return;
+            }
+        }
+        if (pending_store) |snapshot| {
+            if (!self.runtime_store_ready or !runtime_persist.save(self.runtime_work.definition_digest, snapshot)) {
+                self.setStatus("持久存储提交失败或版本冲突，未执行宿主动作");
+                self.refreshPanel();
+                return;
+            }
+            session_committed = snapshot.dirty;
+        }
+        if (pending_session) |*draft| {
+            if (!self.runtime_bank.commit(draft, self.owner_epoch)) {
+                self.setStatus("动作会话已失效，未提交 Lua 结果");
+                self.refreshPanel();
+                return;
+            }
+            session_committed = true;
+        }
+        if (pending_peer) |*draft| {
+            if (!self.runtime_peer_bank.commit(draft, self.owner_epoch)) {
+                self.setStatus(if (session_committed) "Lua 部分提交；通信监听提交失败" else "通信监听提交失败，未执行宿主动作");
+                self.refreshPanel();
+                return;
+            }
+            if (draft.original != draft.desired or draft.consumed != 0) session_committed = true;
+        }
         self.runtime_committing = true;
+        if (pending_surface) |*draft| {
+            var title: [64]u8 = undefined;
+            var title_len: usize = 0;
+            for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+                if (std.mem.eql(u8, &entry.digest, &draft.digest)) {
+                    const value = entry.titleText();
+                    @memcpy(title[0..value.len], value);
+                    title_len = value.len;
+                    break;
+                }
+            }
+            const outcome = if (title_len == 0) runtime_surfaces.Outcome.failed else self.runtime_surfaces_bank.commit(draft, self.owner_epoch, self.host, self.commands_table, title[0..title_len], self, &onRuntimeCommand, &onRuntimePanel, &onRuntimeStatus, &runtimeSurfaceGate, &runtimeProviderGate);
+            if (outcome == .failed or outcome == .partial or !runtimeSurfaceGate(self)) {
+                self.runtime_committing = false;
+                if (!self.active or self.destroyed or self.panel == null) return;
+                self.setStatus(if (session_committed or outcome == .partial) "Lua 资源部分提交，剩余宿主动作已停止" else "Lua 界面资源提交失败，剩余动作未执行");
+                self.refreshPanel();
+                return;
+            }
+            if (outcome == .committed) session_committed = true;
+        }
         var executed: usize = 0;
         var submitted = false;
         for (p.steps[0..p.len]) |step| {
@@ -1116,13 +1419,13 @@ pub const Instance = struct {
         self.runtime_committing = false;
         if (!self.active or self.destroyed or self.panel == null) return;
         if (executed != p.len) {
-            self.setStatus(if (executed == 0) "Lua 动作未执行：上下文变化或调用失败" else "Lua 计划部分执行；剩余动作已停止，不回滚已完成操作");
+            self.setStatus(if (executed == 0 and !session_committed) "Lua 动作未执行：上下文变化或调用失败" else "Lua 计划部分执行；剩余动作已停止，不回滚已完成操作");
             self.island.signal(3);
         } else if (submitted) {
             self.setStatus("Lua 计划已提交；后续宿主操作结果尚未确认");
             self.island.signal(5);
         } else {
-            self.setStatus(if (p.len == 0) "Lua 已完成，没有请求动作" else "Lua 计划已完成");
+            self.setStatus(if (p.len == 0 and session_committed) "Lua 会话已提交" else if (p.len == 0) "Lua 已完成，没有请求动作" else "Lua 计划已完成");
             self.island.signal(2);
         }
         self.refreshPanel();
@@ -1433,6 +1736,8 @@ pub const Instance = struct {
         if (!self.active or self.destroyed) return;
         self.closeWheel();
         const next_view = shelf.model.TrayView.fromRaw(self.alloc, self.owner_epoch, snapshot) catch |err| {
+            self.runtime_bank.clear();
+            if (self.running_lua) self.runtime_work.cancelled.store(true, .release);
             self.tray_error = true;
             self.tray_snapshot_ready = false;
             self.tray_view.deinit();
@@ -1451,10 +1756,19 @@ pub const Instance = struct {
             stale.deinit();
             return;
         }
+        const changed = self.tray_snapshot_ready and next_view.revision != self.tray_view.revision;
         self.tray_view.deinit();
         self.tray_view = next_view;
         self.tray_error = false;
         self.tray_snapshot_ready = true;
+        if (changed and self.panel != null and self.catalog.ready and !catalog_job.dirty(self.catalog_watch)) {
+            if (self.tray_view.isOverflowed()) {
+                self.runtime_bank.clear();
+            } else {
+                self.runtime_bank.publish(self.tray_view.revision, @intCast(self.tray_view.items.len));
+            }
+        }
+        if (changed and self.running_lua) self.runtime_work.cancelled.store(true, .release);
         _ = self.reducer.applyControl(.{ .tray_revision_changed = self.tray_view.revision }, &self.tray_view, &self.selection, &self.registry, true);
         self.syncSelectionFromTray();
         self.refreshPanel();
@@ -1652,7 +1966,13 @@ pub const Instance = struct {
         self.closeWheel();
         self.cancelPicker();
         self.profile_apply = false;
+        self.runtime_bank.clear();
+        self.runtime_draft = null;
+        self.runtime_persistent = null;
+        self.runtime_store_ready = false;
+        self.runtime_surface_draft = null;
         self.catalog.ready = false;
+        self.retireRuntimeSurfaces(null);
         self.catalog.count = 0;
         self.catalog_selected = null;
         self.catalog_reload_pending = false;
@@ -1747,11 +2067,12 @@ fn onOwnerTick(user: *anyopaque) void {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-disarm", @intFromError(err));
         return;
     }
+    self.runtime_peer_bank.tick(self, &runtimePeerGate);
     self.serviceRuntimeRpc();
     if (self.destroyed or !self.active) return;
     self.finishProfileFile();
     if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null and !self.catalog_reload_pending) {
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -1759,6 +2080,48 @@ fn onOwnerTick(user: *anyopaque) void {
 fn onTraySnapshot(user: ?*anyopaque, snapshot: [*c]const raw.PulseTraySnapshot) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     self.applyTraySnapshot(snapshot);
+}
+
+fn runtimeSurfaceGate(user: *anyopaque) bool {
+    const self: *Instance = @ptrCast(@alignCast(user));
+    return self.runtimeCurrent() and !self.runtime_work.cancelled.load(.acquire);
+}
+
+fn runtimePeerGate(user: *anyopaque, digest: catalog_mod.Digest) bool {
+    const self: *Instance = @ptrCast(@alignCast(user));
+    if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return false;
+    for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+        if (entry.operation == .lua_runtime and entry.lua_mask & runtime_plan.peer_listen != 0 and std.mem.eql(u8, &entry.digest, &digest)) return true;
+    }
+    return false;
+}
+
+fn runtimeProviderGate(user: *anyopaque, digest: catalog_mod.Digest) bool {
+    const self: *Instance = @ptrCast(@alignCast(user));
+    if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return false;
+    for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+        if (entry.operation == .lua_runtime and entry.lua_mask & runtime_plan.ui_data != 0 and std.mem.eql(u8, &entry.digest, &digest)) return true;
+    }
+    return false;
+}
+
+fn onRuntimeCommand(user: ?*anyopaque, id: commands.CommandId, _: [*c]const commands.SelectionSnapshot) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    const digest = self.runtime_surfaces_bank.commandDigest(id) orelse return;
+    self.invokeRuntimeSurface(digest);
+}
+
+fn onRuntimeStatus(user: ?*anyopaque, id: raw.PulseStatusItemHandle) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    const digest = self.runtime_surfaces_bank.statusDigest(id) orelse return;
+    self.invokeRuntimeSurface(digest);
+}
+
+fn onRuntimePanel(user: ?*anyopaque, id: u64, cmd: abi.StringView) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    if (!std.mem.eql(u8, abi.slice(cmd) orelse return, runtime_surfaces.run_command)) return;
+    const digest = self.runtime_surfaces_bank.panelDigest(id) orelse return;
+    self.invokeRuntimeSurface(digest);
 }
 
 fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands.SelectionSnapshot) callconv(.c) void {
@@ -1769,6 +2132,29 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
         return;
     };
     if (self.visual.trigger == 3) self.openWheel();
+}
+
+fn onRuntimeFilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
+    self.picker_request = 0;
+    self.picker = null;
+    const digest = self.runtime_picker_digest orelse return;
+    self.runtime_picker_digest = null;
+    if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest) or self.owner_epoch != self.runtime_epoch or self.tray_view.revision != self.runtime_revision or !std.mem.eql(u64, self.runtime_ticket.selectedIds(), self.selection.selectedIds())) return;
+    if (result[0].outcome != pickers.accepted or result[0].path_count != 1 or result[0].paths == null) {
+        self.setStatus("未授权文件读取，Lua 未执行");
+        self.refreshPanel();
+        return;
+    }
+    const path = abi.slice(result[0].paths[0]) orelse return;
+    if (!action_sdk.validateDrop(&.{abi.view(path)})) return;
+    for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+        if (entry.operation == .lua_runtime and entry.lua_mask & runtime_plan.file_read != 0 and std.mem.eql(u8, &entry.digest, &digest) and self.evaluateAction(entry.idText()).enabled) {
+            _ = self.startRuntimeGranted(entry, path);
+            return;
+        }
+    }
 }
 
 fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
@@ -1951,7 +2337,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
     self.finishProfileFile();
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -2019,7 +2405,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     catalog_job.close(&self.catalog_watch);
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or self.runtime_committing or timer_outcome == .callback_retained) {
+    if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or self.runtime_committing or timer_outcome == .callback_retained) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }
@@ -2501,6 +2887,13 @@ test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(runtime_plan);
     std.testing.refAllDecls(runtime_job);
     std.testing.refAllDecls(runtime_rpc);
+    std.testing.refAllDecls(runtime_session);
+    std.testing.refAllDecls(runtime_persist);
+    std.testing.refAllDecls(runtime_surfaces);
+    std.testing.refAllDecls(runtime_provider);
+    std.testing.refAllDecls(runtime_file);
+    std.testing.refAllDecls(runtime_net);
+    std.testing.refAllDecls(runtime_peer);
 }
 
 test "custom action requires exact grant, uses real clipboard provider and preserves independent slot bytes" {
@@ -2580,4 +2973,51 @@ test "released Lua plans recheck digest, selection revision, permissions and can
     inst.finishRuntime(.completed, true);
     try std.testing.expectEqual(@as(u32, 1), mock.copy_calls);
     try std.testing.expectEqualStrings("alpha.txt", mock.copied_buf[0..mock.copied_len]);
+}
+
+test "SDK 3 session commits and actual mock tray callback enqueue only authorized owner data" {
+    const entries = [_]raw.PulseTrayEntry{
+        .{ .item_id = 10, .batch_id = 1, .size_bytes = 50, .path = abi.view("C:\\work\\alpha.txt"), .name = abi.view("alpha.txt") },
+    };
+    var mock: MockHost = .{ .provide_tray = true, .tray_entries = &entries, .tray_revision = 7 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+    const definition = "PULSE-SHELF-LUA/2\nuser.session\n1\nSession\nState and events\nTray\nnone\nstorage.session,events.tray\n" ++ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ++ "\nreturn sdk.plan()";
+    try inst.catalog.load("\x01" ++ definition ++ "\x00");
+    try std.testing.expect(inst.catalog_prefs.choose("C:\\actions"));
+    const entry = inst.catalog.find("user.session").?;
+    const digest = entry.digest;
+    try std.testing.expect(inst.catalog_prefs.authorize(digest));
+    try std.testing.expect(inst.runtime_work.prepare(entry.luaSource(), entry.lua_mask, entry.lua_worker, digest, inst.selection.count, inst.tray_view.items.len));
+    inst.runtime_work.rpc_enabled = true;
+    inst.runtime_ticket = inst.selection;
+    inst.runtime_epoch = inst.owner_epoch;
+    inst.runtime_revision = inst.tray_view.revision;
+    const output = "PULSE-SHELF-RUNTIME-RESULT/1\n";
+    @memcpy(inst.runtime_work.output[0..output.len], output);
+    inst.runtime_work.output_len = output.len;
+    inst.runtime_draft = inst.runtime_bank.begin(digest, inst.owner_epoch, runtime_plan.session_caps);
+    try std.testing.expectEqual(@as([3]u32, .{ 1, 0, 0 }), inst.runtimeRpcValues(.{ .seq = 1, .method = "storage.set.0", .arg = 42 }).?);
+    const handle = inst.runtimeRpcValues(.{ .seq = 2, .method = "events.subscribe" }).?[0];
+    inst.finishRuntime(.completed, true);
+    mock.tray_revision = 8;
+    try std.testing.expectEqual(abi.ok, MockHost.traySnapshot(&mock, mock.tray_cb.?, mock.tray_user));
+    inst.runtime_ticket = inst.selection;
+    inst.runtime_revision = inst.tray_view.revision;
+    inst.runtime_draft = inst.runtime_bank.begin(digest, inst.owner_epoch, runtime_plan.session_caps);
+    try std.testing.expectEqual(@as([3]u32, .{ 1, 42, 0 }), inst.runtimeRpcValues(.{ .seq = 1, .method = "storage.get", .arg = 0 }).?);
+    try std.testing.expectEqual(@as([3]u32, .{ 8, 0, 1 }), inst.runtimeRpcValues(.{ .seq = 2, .method = "events.poll", .arg = handle }).?);
+    inst.finishRuntime(.completed, false);
+    inst.runtime_draft = inst.runtime_bank.begin(digest, inst.owner_epoch, runtime_plan.session_caps);
+    try std.testing.expectEqual(@as([3]u32, .{ 8, 0, 1 }), inst.runtimeRpcValues(.{ .seq = 1, .method = "events.poll", .arg = handle }).?);
+    inst.finishRuntime(.completed, true);
+    try inst.closePanel();
+    var retired = inst.runtime_bank.begin(digest, inst.owner_epoch, runtime_plan.session_caps).?;
+    try std.testing.expectEqual(@as([3]u32, .{ 0, 0, 0 }), inst.runtime_bank.call(&retired, inst.owner_epoch, .{ .seq = 1, .method = "storage.get", .arg = 0 }).?);
+    try std.testing.expect(inst.runtime_bank.call(&retired, inst.owner_epoch, .{ .seq = 2, .method = "events.poll", .arg = handle }) == null);
 }

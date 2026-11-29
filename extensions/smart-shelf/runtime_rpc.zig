@@ -9,6 +9,7 @@ const Phase = enum(u8) { idle, pending, owner, ready };
 pub const Request = struct {
     seq: u32,
     method: []const u8,
+    arg: ?u32 = null,
 
     pub fn parse(bytes: []const u8) ?Request {
         const prefix = "PULSE-RPC/1 ";
@@ -22,12 +23,23 @@ pub const Request = struct {
         }
         const seq = std.fmt.parseInt(u32, seq_text, 10) catch return null;
         if (seq == 0 or seq > max_calls) return null;
-        const method = content[space + 1 ..];
+        const body = content[space + 1 ..];
+        const separator = std.mem.indexOfScalar(u8, body, ' ');
+        const method = if (separator) |pos| body[0..pos] else body;
         if (method.len == 0 or method.len > 64) return null;
         for (method) |ch| {
             if (!((ch >= 'a' and ch <= 'z') or (ch >= '0' and ch <= '9') or ch == '_' or ch == '.')) return null;
         }
-        return .{ .seq = seq, .method = method };
+        var arg: ?u32 = null;
+        if (separator) |pos| {
+            const digits = body[pos + 1 ..];
+            if (digits.len == 0 or digits.len > 10 or (digits.len > 1 and digits[0] == '0')) return null;
+            for (digits) |ch| {
+                if (ch < '0' or ch > '9') return null;
+            }
+            arg = std.fmt.parseInt(u32, digits, 10) catch return null;
+        }
+        return .{ .seq = seq, .method = method, .arg = arg };
     }
 };
 
@@ -103,4 +115,17 @@ test "mailbox enforces one request, sequence, typed reply and strict grammar" {
     }
     box.reset();
     try std.testing.expectEqual(@as(c_int, 0), box.poll(first, &reply));
+}
+
+test "RPC scalar arguments are canonical uint32 and cannot smuggle additional fields" {
+    const req = Request.parse("PULSE-RPC/1 1 tray.item 4294967295\n").?;
+    try std.testing.expectEqualStrings("tray.item", req.method);
+    try std.testing.expectEqual(@as(?u32, 4294967295), req.arg);
+    try std.testing.expectEqual(@as(?u32, 0), Request.parse("PULSE-RPC/1 1 tray.item 0\n").?.arg);
+    try std.testing.expect(Request.parse("PULSE-RPC/1 1 tray.count\n").?.arg == null);
+    for ([_][]const u8{ "", "00", "-1", "+1", "1.0", "4294967296", "1 2", " 1", "1 ", "1\t" }) |bad| {
+        var buffer: [128]u8 = undefined;
+        const line = try std.fmt.bufPrint(&buffer, "PULSE-RPC/1 1 tray.item {s}\n", .{bad});
+        try std.testing.expect(Request.parse(line) == null);
+    }
 }

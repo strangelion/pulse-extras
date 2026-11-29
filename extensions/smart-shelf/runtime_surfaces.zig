@@ -1,0 +1,562 @@
+//! Native command/panel broker. All entry points are owner-thread only.
+//! Worker handles are never native IDs. Retirement precedes native removal.
+const std = @import("std");
+const raw = @import("pulse_raw");
+const abi = @import("pulse_abi");
+const host_mod = @import("pulse_host");
+const commands = @import("pulse_commands");
+const ui = @import("pulse_ui_model");
+const plan = @import("runtime_plan.zig");
+const rpc = @import("runtime_rpc.zig");
+const data_provider = @import("runtime_provider.zig");
+const Digest = [32]u8;
+const Kind = enum { command, panel, settings, status, provider };
+fn capability(kind: Kind) u32 {
+    return switch (kind) {
+        .command => plan.commands_register,
+        .panel => plan.ui_panel,
+        .settings => plan.ui_settings,
+        .status => plan.ui_statusbar,
+        .provider => plan.ui_data,
+    };
+}
+fn quota(kind: Kind) usize {
+    return switch (kind) {
+        .command => 24,
+        .panel => 8,
+        .settings => 6,
+        .status => 2,
+        .provider => 4,
+    };
+}
+const State = enum { free, creating, creating_retired, live, closing, retired };
+const Entry = struct {
+    state: State = .free,
+    kind: Kind = .command,
+    digest: Digest = @splat(0),
+    handle: u32 = 0,
+    native_command: u64 = 0,
+    command_table: ?commands.Table = null,
+    native_panel: ?ui.Panel = null,
+    settings_table: ?raw.PulseSettingsPagesV2 = null,
+    settings_page: u64 = 0,
+    status_table: ?raw.PulseStatusBarV1 = null,
+    status_item: u64 = 0,
+    unresolved: bool = false,
+    provider: data_provider.Provider = .{},
+};
+const Handles = struct {
+    command: u32 = 0,
+    panel: u32 = 0,
+    settings: u32 = 0,
+    status: u32 = 0,
+    provider: u32 = 0,
+
+    fn slot(self: *Handles, kind: Kind) *u32 {
+        return switch (kind) {
+            .command => &self.command,
+            .panel => &self.panel,
+            .settings => &self.settings,
+            .status => &self.status,
+            .provider => &self.provider,
+        };
+    }
+    fn get(self: Handles, kind: Kind) u32 {
+        return switch (kind) {
+            .command => self.command,
+            .panel => self.panel,
+            .settings => self.settings,
+            .status => self.status,
+            .provider => self.provider,
+        };
+    }
+};
+pub const Draft = struct {
+    digest: Digest,
+    epoch: u64,
+    generation: u64,
+    mask: u32,
+    original: Handles,
+    desired: Handles,
+    values: data_provider.Values = .{},
+};
+pub const Outcome = enum { unchanged, committed, partial, failed };
+pub const run_command = "shelf.lua.run";
+const panel_commands = [_]abi.StringView{abi.view(run_command)};
+
+pub const Bank = struct {
+    // 24 commands, eight panels, six settings tabs, two status items.
+    // Failed retirement occupies a slot.
+    entries: [44]Entry = @splat(.{}),
+    generation: u64 = 0,
+    next_handle: u32 = 0,
+
+    fn same(a: Digest, b: Digest) bool {
+        return std.mem.eql(u8, &a, &b);
+    }
+
+    fn current(self: *const Bank, digest: Digest, kind: Kind) u32 {
+        for (&self.entries) |*e| {
+            if (e.state == .live and e.kind == kind and same(e.digest, digest)) return e.handle;
+        }
+        return 0;
+    }
+
+    fn valid(self: *const Bank, draft: *const Draft, epoch: u64) bool {
+        return self.generation != std.math.maxInt(u64) and draft.generation == self.generation and draft.epoch == epoch;
+    }
+
+    pub fn begin(self: *const Bank, digest: Digest, epoch: u64, mask: u32) ?Draft {
+        if (self.generation == std.math.maxInt(u64) or mask & plan.surface_caps == 0) return null;
+        var pair: Handles = .{};
+        for (std.enums.values(Kind)) |kind| pair.slot(kind).* = self.current(digest, kind);
+        var values: data_provider.Values = .{};
+        for (&self.entries) |*e| {
+            if (e.state == .live and e.kind == .provider and same(e.digest, digest)) values = e.provider.values;
+        }
+        return .{ .digest = digest, .epoch = epoch, .generation = self.generation, .mask = mask, .original = pair, .desired = pair, .values = values };
+    }
+
+    pub fn call(self: *Bank, draft: *Draft, epoch: u64, request: rpc.Request) ?[3]u32 {
+        if (!self.valid(draft, epoch)) return null;
+        const dot = std.mem.indexOfScalar(u8, request.method, '.') orelse return null;
+        const prefix = request.method[0..dot];
+        const kind: Kind = if (std.mem.eql(u8, prefix, "commands")) .command else if (std.mem.eql(u8, prefix, "panel")) .panel else if (std.mem.eql(u8, prefix, "settings")) .settings else if (std.mem.eql(u8, prefix, "statusbar")) .status else if (std.mem.eql(u8, prefix, "provider")) .provider else return null;
+        if (draft.mask & capability(kind) == 0) return null;
+        const method = request.method[dot + 1 ..];
+        const desired = draft.desired.slot(kind);
+        const original = draft.original.get(kind);
+        if (kind == .provider and (std.mem.startsWith(u8, method, "set.") or std.mem.eql(u8, method, "get") or std.mem.eql(u8, method, "clear"))) {
+            if (desired.* == 0) return null;
+            return draft.values.call(request);
+        }
+        if (std.mem.eql(u8, method, "handle")) {
+            if (request.arg != null) return null;
+            return .{ desired.*, 0, 0 };
+        }
+        if (std.mem.eql(u8, method, if (kind == .command or kind == .status) "register" else "open")) {
+            if (request.arg != null) return null;
+            if (desired.* == 0) {
+                // One transition per resource per invocation. Don't replace a
+                // retired handle in the same draft or wrap handle IDs.
+                if (original != 0 or self.next_handle == std.math.maxInt(u32)) return null;
+                self.next_handle += 1;
+                desired.* = self.next_handle;
+            }
+            return .{ desired.*, 0, 0 };
+        }
+        if (std.mem.eql(u8, method, if (kind == .command or kind == .status) "unregister" else "close")) {
+            if (desired.* == 0 or request.arg != desired.*) return null;
+            desired.* = 0;
+            return .{ 1, 0, 0 };
+        }
+        return null;
+    }
+
+    pub fn canCommit(self: *const Bank, draft: *const Draft, epoch: u64) bool {
+        if (!self.valid(draft, epoch)) return false;
+        for (std.enums.values(Kind)) |kind| {
+            if (self.current(draft.digest, kind) != draft.original.get(kind)) return false;
+        }
+        return true;
+    }
+
+    fn closeEntry(e: *Entry) bool {
+        if (e.state == .free) return true;
+        if (e.state == .creating or e.state == .creating_retired) {
+            // The creator will retire the returned resource, even if close
+            // or unload reenters the native registration call.
+            e.state = .creating_retired;
+            return false;
+        }
+        if (e.state == .closing or e.unresolved) return false;
+        e.state = .closing;
+        if (!e.provider.retire()) {
+            e.state = .retired;
+            return false;
+        }
+        if (e.native_command != 0) {
+            const table = e.command_table orelse {
+                e.state = .retired;
+                return false;
+            };
+            table.unregister(e.native_command) catch |err| switch (err) {
+                error.State => {},
+                else => {
+                    e.state = .retired;
+                    return false;
+                },
+            };
+        }
+        if (e.native_panel) |*panel| {
+            panel.close() catch {
+                e.state = .retired;
+                return false;
+            };
+        }
+        if (e.settings_page != 0) {
+            const t = e.settings_table orelse {
+                e.state = .retired;
+                return false;
+            };
+            const remove = t.remove orelse {
+                e.state = .retired;
+                return false;
+            };
+            host_mod.mapStatus(remove(t.context, e.settings_page)) catch |err| switch (err) {
+                error.State => {},
+                else => {
+                    e.state = .retired;
+                    return false;
+                },
+            };
+        }
+        if (e.status_item != 0) {
+            const t = e.status_table orelse {
+                e.state = .retired;
+                return false;
+            };
+            const remove = t.remove_item orelse {
+                e.state = .retired;
+                return false;
+            };
+            host_mod.mapStatus(remove(t.context, e.status_item)) catch |err| switch (err) {
+                error.State => {},
+                else => {
+                    e.state = .retired;
+                    return false;
+                },
+            };
+        }
+        e.* = .{};
+        return true;
+    }
+
+    pub fn retire(self: *Bank, digest: ?Digest) bool {
+        self.generation +|= 1;
+        var ok = true;
+        // First retire ALL matching live callbacks before invoking any host
+        // removal. A host callback can reenter during unregister/close.
+        for (&self.entries) |*e| {
+            if (digest != null and !same(e.digest, digest.?)) continue;
+            if (e.state == .live) e.state = .retired;
+            e.provider.active = false;
+            if (e.state == .creating) e.state = .creating_retired;
+        }
+        for (&self.entries) |*e| {
+            if (e.state != .free and (digest == null or same(e.digest, digest.?))) {
+                if (!closeEntry(e)) ok = false;
+            }
+        }
+        return ok;
+    }
+
+    pub fn retained(self: *const Bank) bool {
+        for (&self.entries) |*e| {
+            if (e.state != .free) return true;
+        }
+        return false;
+    }
+
+    pub fn commandDigest(self: *const Bank, id: u64) ?Digest {
+        if (id == 0) return null;
+        for (&self.entries) |*e| {
+            if (e.state == .live and e.native_command == id) return e.digest;
+        }
+        return null;
+    }
+
+    pub fn panelDigest(self: *const Bank, id: u64) ?Digest {
+        if (id == 0) return null;
+        for (&self.entries) |*e| {
+            if (e.state == .live) {
+                if (e.settings_page == id) return e.digest;
+                if (e.native_panel) |panel| {
+                    if (panel.id == id) return e.digest;
+                }
+            }
+        }
+        return null;
+    }
+
+    pub fn statusDigest(self: *const Bank, id: u64) ?Digest {
+        if (id == 0) return null;
+        for (&self.entries) |*e| {
+            if (e.state == .live and e.status_item == id) return e.digest;
+        }
+        return null;
+    }
+
+    fn allocate(self: *Bank, kind: Kind, digest: Digest, handle: u32) ?*Entry {
+        var count: usize = 0;
+        var free: ?*Entry = null;
+        for (&self.entries) |*e| {
+            if (e.state == .free) {
+                if (free == null) free = e;
+            } else if (e.kind == kind) {
+                count += 1;
+                if (same(e.digest, digest)) return null; // even failed retirement
+            }
+        }
+        if (count >= quota(kind)) return null;
+        const e = free orelse return null;
+        e.* = .{ .state = .creating, .kind = kind, .digest = digest, .handle = handle };
+        return e;
+    }
+
+    fn applyOne(self: *Bank, draft: *const Draft, kind: Kind, before: u32, after: u32, host: host_mod.Host, table: ?commands.Table, title: []const u8, user: *anyopaque, command_cb: commands.InvokeFn, panel_cb: ui.ClickFn, status_cb: raw.PulseStatusItemClickFn, provider_gate: data_provider.Gate) bool {
+        if (before == after) {
+            if (kind != .provider or before == 0) return true;
+            for (&self.entries) |*e| {
+                if (e.state == .live and e.kind == .provider and same(e.digest, draft.digest) and e.handle == before) return e.provider.update(draft.values);
+            }
+            return false;
+        }
+        if (before != 0) {
+            for (&self.entries) |*e| {
+                if (e.state == .live and e.kind == kind and same(e.digest, draft.digest) and e.handle == before) return closeEntry(e);
+            }
+            return false;
+        }
+        const e = self.allocate(kind, draft.digest, after) orelse return false;
+        if (kind == .command) {
+            const t = table orelse {
+                e.* = .{};
+                return false;
+            };
+            if (t.raw.unregister_command == null) {
+                e.* = .{};
+                return false;
+            }
+            var id_buffer: [64]u8 = undefined;
+            const id = std.fmt.bufPrint(&id_buffer, "strangelion.smart-shelf.lua.{d}", .{after}) catch unreachable;
+            var desc = commands.descriptor(id, title, command_cb);
+            desc.kinds = commands.Kind.files | commands.Kind.directories | commands.Kind.background;
+            desc.user = user;
+            e.command_table = t;
+            const native_id = t.register(&desc) catch {
+                e.* = .{};
+                return false;
+            };
+            if (native_id == 0) {
+                // A broken host may have retained the callback despite the
+                // invalid ID. Keep the owner alive rather than guess cleanup.
+                e.unresolved = true;
+                e.state = .retired;
+                return false;
+            }
+            e.native_command = native_id;
+        } else if (kind == .status) {
+            const t = host.sdk(.statusbar_v1) catch {
+                e.* = .{};
+                return false;
+            };
+            const add = t.add_item orelse {
+                e.* = .{};
+                return false;
+            };
+            if (t.remove_item == null) {
+                e.* = .{};
+                return false;
+            }
+            var id_buf: [64]u8 = undefined;
+            const id = std.fmt.bufPrint(&id_buf, "strangelion.smart-shelf.lua.{d}", .{after}) catch unreachable;
+            var desc = std.mem.zeroes(raw.PulseStatusItemDesc);
+            desc.size = @sizeOf(raw.PulseStatusItemDesc);
+            desc.id = abi.view(id);
+            desc.text = abi.view(title);
+            desc.tooltip = abi.view("Run reviewed Smart Shelf action");
+            desc.on_click = status_cb;
+            desc.user = user;
+            e.status_table = t;
+            var native_id: u64 = 0;
+            host_mod.mapStatus(add(t.context, &desc, &native_id)) catch {
+                e.* = .{};
+                return false;
+            };
+            if (native_id == 0) {
+                e.unresolved = true;
+                e.state = .retired;
+                return false;
+            }
+            e.status_item = native_id;
+        } else {
+            // The host copies this bounded tree synchronously; no raw script
+            // pointer, arbitrary UI tree or user callback crosses the ABI.
+            var children = [_]ui.Node{ ui.text(title), ui.button("Run action / 运行此动作", run_command), ui.node(ui.NodeKind.virtual_list) };
+            children[0].id = abi.view("shelf.lua.title");
+            children[1].id = abi.view("shelf.lua.button");
+            var root = ui.node(ui.NodeKind.stack);
+            root.id = abi.view("shelf.lua.root");
+            children[2].id = abi.view(data_provider.node_id);
+            children[2].state = .{ .present = 1, .value = abi.view(data_provider.selection_key) };
+            children[2].min_height = .{ .present = 1, .value = 120 };
+            ui.withChildren(&root, children[0..if (kind == .provider) @as(usize, 3) else 2]);
+            var tree = std.mem.zeroes(ui.Tree);
+            tree.size = @sizeOf(ui.Tree);
+            tree.root = &root;
+            tree.commands = &panel_commands;
+            tree.command_count = panel_commands.len;
+            const selection = [_]ui.State{.{ .key = abi.view(data_provider.selection_key), .value = abi.view("") }};
+            if (kind == .provider) {
+                tree.states = &selection;
+                tree.state_count = selection.len;
+            }
+            if (kind == .settings) {
+                const t = host.sdk(.settings_pages_v2) catch {
+                    e.* = .{};
+                    return false;
+                };
+                const create = t.create_tab orelse {
+                    e.* = .{};
+                    return false;
+                };
+                const query = t.query orelse {
+                    e.* = .{};
+                    return false;
+                };
+                if (t.remove == null) {
+                    e.* = .{};
+                    return false;
+                }
+                var id_buf: [64]u8 = undefined;
+                const id = std.fmt.bufPrint(&id_buf, "shelf.lua.{d}", .{after}) catch unreachable;
+                var desc = std.mem.zeroes(raw.PulseSettingsTabDesc);
+                desc.size = @sizeOf(raw.PulseSettingsTabDesc);
+                desc.id = abi.view(id);
+                desc.title = abi.view(title);
+                e.settings_table = t;
+                var page: u64 = 0;
+                host_mod.mapStatus(create(t.context, &desc, &tree, &page)) catch {
+                    e.* = .{};
+                    return false;
+                };
+                if (page == 0) {
+                    e.unresolved = true;
+                    e.state = .retired;
+                    return false;
+                }
+                e.settings_page = page;
+                if (e.state == .creating and self.generation == draft.generation) {
+                    var model = std.mem.zeroes(ui.TableV1);
+                    host_mod.mapStatus(query(t.context, page, abi.view(ui.interface_name), ui.version_1, @ptrCast(&model), @sizeOf(ui.TableV1))) catch {
+                        e.state = .retired;
+                        _ = closeEntry(e);
+                        return false;
+                    };
+                    if (model.size < @sizeOf(ui.TableV1) or model.version != ui.version_1 or e.state != .creating or self.generation != draft.generation) {
+                        e.state = .retired;
+                        _ = closeEntry(e);
+                        return false;
+                    }
+                    var panel: ui.Panel = .{ .table = model, .id = page };
+                    _ = panel.subscribeCommand(run_command, panel_cb, user) catch {
+                        e.state = .retired;
+                        _ = closeEntry(e);
+                        return false;
+                    };
+                    // Settings IDs are retired by settings.remove, not ui.close.
+                }
+            } else {
+                var panel = ui.Panel.open(host, title, &tree) catch {
+                    e.* = .{};
+                    return false;
+                };
+                e.native_panel = panel;
+                if (e.state == .creating and self.generation == draft.generation) {
+                    _ = panel.subscribeCommand(run_command, panel_cb, user) catch {
+                        e.state = .retired;
+                        _ = closeEntry(e);
+                        return false;
+                    };
+                    e.native_panel = panel;
+                }
+                if (kind == .provider and e.state == .creating and self.generation == draft.generation) {
+                    if (!e.provider.register(host, panel.id, draft.digest, user, provider_gate, draft.values) or e.state != .creating or self.generation != draft.generation or !e.provider.bind()) {
+                        e.state = .retired;
+                        _ = closeEntry(e);
+                        return false;
+                    }
+                }
+            }
+        }
+        if (e.state != .creating or self.generation != draft.generation) {
+            e.state = .retired;
+            _ = closeEntry(e);
+            return false;
+        }
+        e.state = .live;
+        if (kind == .provider) {
+            e.provider.active = true;
+            if (!e.provider.refresh()) {
+                if (e.state != .free) _ = closeEntry(e);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    pub fn commit(self: *Bank, draft: *const Draft, epoch: u64, host: host_mod.Host, table: ?commands.Table, title: []const u8, user: *anyopaque, command_cb: commands.InvokeFn, panel_cb: ui.ClickFn, status_cb: raw.PulseStatusItemClickFn, gate: *const fn (*anyopaque) bool, provider_gate: data_provider.Gate) Outcome {
+        if (!self.canCommit(draft, epoch)) return .failed;
+        var changed = false;
+        for (std.enums.values(Kind)) |kind| {
+            const before = draft.original.get(kind);
+            const after = draft.desired.get(kind);
+            if (before == after and (kind != .provider or before == 0)) continue;
+            if (!gate(user) or !self.valid(draft, epoch) or !self.applyOne(draft, kind, before, after, host, table, title, user, command_cb, panel_cb, status_cb, provider_gate)) {
+                return if (changed) .partial else .failed;
+            }
+            changed = true;
+            if (!gate(user)) {
+                _ = self.retire(draft.digest);
+                return .partial;
+            }
+        }
+        return if (changed) .committed else .unchanged;
+    }
+};
+
+test "surface handles are capability-scoped, monotonic and never publish before native commit" {
+    var bank: Bank = .{};
+    var a = bank.begin(@splat(1), 5, plan.commands_register).?;
+    const h = bank.call(&a, 5, .{ .seq = 1, .method = "commands.register" }).?[0];
+    try std.testing.expect(h != 0);
+    try std.testing.expect(bank.call(&a, 5, .{ .seq = 2, .method = "panel.open" }) == null);
+    try std.testing.expect(bank.commandDigest(h) == null);
+    var b = bank.begin(@splat(2), 5, plan.commands_register).?;
+    try std.testing.expect(bank.call(&b, 5, .{ .seq = 1, .method = "commands.unregister", .arg = h }) == null);
+    const h2 = bank.call(&b, 5, .{ .seq = 2, .method = "commands.register" }).?[0];
+    try std.testing.expect(h2 > h);
+    try std.testing.expect(bank.retire(null));
+    try std.testing.expect(!bank.canCommit(&a, 5));
+    try std.testing.expect(bank.call(&b, 5, .{ .seq = 3, .method = "commands.handle" }) == null);
+}
+
+test "settings and status handles are independently authorized and retired" {
+    var bank: Bank = .{};
+    var a = bank.begin(@splat(1), 1, plan.ui_settings).?;
+    const h = bank.call(&a, 1, .{ .seq = 1, .method = "settings.open" }).?[0];
+    try std.testing.expect(bank.call(&a, 1, .{ .seq = 2, .method = "statusbar.register" }) == null);
+    try std.testing.expect(bank.panelDigest(h) == null);
+    var b = bank.begin(@splat(2), 1, plan.ui_statusbar).?;
+    const h2 = bank.call(&b, 1, .{ .seq = 1, .method = "statusbar.register" }).?[0];
+    try std.testing.expect(h2 > h);
+    try std.testing.expect(bank.statusDigest(h2) == null);
+    try std.testing.expect(bank.call(&b, 1, .{ .seq = 2, .method = "statusbar.unregister", .arg = h }) == null);
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&b, 1, .{ .seq = 3, .method = "statusbar.unregister", .arg = h2 }).?[0]);
+    try std.testing.expect(bank.retire(null));
+    try std.testing.expect(!bank.canCommit(&a, 1));
+}
+
+test "provider handle and values are staged under their own grant" {
+    var bank: Bank = .{};
+    var a = bank.begin(@splat(1), 1, plan.ui_data).?;
+    try std.testing.expect(bank.call(&a, 1, .{ .seq = 1, .method = "provider.set.0", .arg = 7 }) == null);
+    const h = bank.call(&a, 1, .{ .seq = 2, .method = "provider.open" }).?[0];
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&a, 1, .{ .seq = 3, .method = "provider.set.0", .arg = 7 }).?[0]);
+    var b = bank.begin(@splat(2), 1, plan.ui_data).?;
+    try std.testing.expect(bank.call(&b, 1, .{ .seq = 1, .method = "provider.close", .arg = h }) == null);
+    try std.testing.expectEqual(@as(u32, 0), bank.call(&b, 1, .{ .seq = 2, .method = "provider.handle" }).?[0]);
+    try std.testing.expect(bank.retire(null));
+    try std.testing.expect(!bank.canCommit(&a, 1));
+}

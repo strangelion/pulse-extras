@@ -20,7 +20,7 @@
 #include "lualib.h"
 #define INPUT_MAX (64u*1024u)
 #define MEMORY_MAX (16u*1024u*1024u)
-typedef struct { size_t used; unsigned ticks, runtime, mask, selected, tray, rpc_seq; FILE *reply; } Budget;
+typedef struct { size_t used; unsigned ticks, runtime, mask, selected, tray, rpc_seq; FILE *reply; void *bundle; } Budget;
 static const char *const steps[]={"copy.path","copy.name","select.next","refresh.none","reveal.path","search.name"};
 #define STEP_COUNT (sizeof(steps)/sizeof(steps[0]))
 #define PLAN_MAX 4u
@@ -32,7 +32,13 @@ static Budget *budget_of(lua_State *L) {void *ctx=NULL;(void)lua_getallocf(L,&ct
 /* The transport has no Lua-controlled file descriptor, sequence or raw payload. */
 static int rpc_call(lua_State *L) {
     Budget *b=budget_of(L);
-    if(!b->reply||lua_gettop(L)!=1||lua_type(L,1)!=LUA_TSTRING||b->rpc_seq>=16)return luaL_error(L,"RPC unavailable or quota exhausted");
+    int argc=lua_gettop(L);
+    if(!b->reply||(argc!=1&&argc!=2)||lua_type(L,1)!=LUA_TSTRING||b->rpc_seq>=16)return luaL_error(L,"RPC unavailable or quota exhausted");
+    uint32_t arg=0;
+    if(argc==2) {
+        if(!lua_isinteger(L,2)||lua_tointeger(L,2)<0||(uint64_t)lua_tointeger(L,2)>UINT32_MAX)return luaL_error(L,"invalid uint32 argument");
+        arg=(uint32_t)lua_tointeger(L,2);
+    }
     size_t n=0;const char *method=lua_tolstring(L,1,&n);
     if(!n||n>64)return luaL_error(L,"invalid method");
     for(size_t j=0;j<n;j++) {
@@ -40,7 +46,8 @@ static int rpc_call(lua_State *L) {
         if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='_'||ch=='.'))return luaL_error(L,"invalid method");
     }
     unsigned seq=++b->rpc_seq;
-    if(printf("PULSE-RPC/1 %u %.*s\n",seq,(int)n,method)<0||fflush(stdout))return luaL_error(L,"RPC write failed");
+    int written=argc==2?printf("PULSE-RPC/1 %u %.*s %lu\n",seq,(int)n,method,(unsigned long)arg):printf("PULSE-RPC/1 %u %.*s\n",seq,(int)n,method);
+    if(written<0||fflush(stdout))return luaL_error(L,"RPC write failed");
     unsigned char reply[20];uint32_t values[5]={0};
     if(fread(reply,1,sizeof(reply),b->reply)!=sizeof(reply))return luaL_error(L,"RPC reply missing");
     for(size_t i=0;i<5;i++)for(size_t j=0;j<4;j++)values[i]|=(uint32_t)reply[i*4+j]<<(8*j);
@@ -111,7 +118,7 @@ static int number_line(const unsigned char *src,size_t n,size_t *pos,unsigned *o
     unsigned value=0,digits=0;
     while(*pos<n&&src[*pos]!='\n') {
         unsigned char ch=src[(*pos)++];
-        if(ch<'0'||ch>'9'||++digits>4)return 0;
+        if(ch<'0'||ch>'9'||++digits>6)return 0;
         value=value*10u+(unsigned)(ch-'0');
     }
     if(!digits||*pos>=n)return 0;
@@ -121,8 +128,11 @@ static int runtime_header(const unsigned char *src,size_t n,size_t *offset,Budge
     const char magic[]="PULSE-SHELF-RUNTIME/1\n";
     size_t pos=sizeof(magic)-1;
     if(n<=pos||memcmp(src,magic,pos))return 0;
+    /* Only the RPC runtime can carry additional capability bits;
+     * they are not added to steps[] or accepted as final plan operations. */
+    unsigned mask_limit=b->reply?262144u:(1u<<STEP_COUNT);
     if(!number_line(src,n,&pos,&b->mask)||!number_line(src,n,&pos,&b->selected)||
-       !number_line(src,n,&pos,&b->tray)||!b->mask||b->mask>=1u<<STEP_COUNT||
+       !number_line(src,n,&pos,&b->tray)||!b->mask||b->mask>=mask_limit||
        b->selected>b->tray||b->tray>256u||pos>=n||n-pos>4096u||memchr(src+pos,0,n-pos))return 0;
     *offset=pos;return 1;
 }
@@ -149,6 +159,7 @@ static void hook(lua_State *L,lua_Debug *ar) {
     Budget *b=ctx;
     if(++b->ticks>=1000) luaL_error(L,"instruction budget exceeded");
 }
+#include "runtime_bundle.h"
 static int action(lua_State *L) {
     size_t n=0;
     const char *s=luaL_checklstring(L,1,&n);
@@ -174,6 +185,7 @@ static int init(lua_State *L) {
         if(b->reply){lua_pushcfunction(L,rpc_call);lua_setfield(L,-2,"call");}
     } else {lua_pushcfunction(L,action);lua_setfield(L,-2,"action");}
     lua_setglobal(L,"sdk");
+    if(b->reply)install_bundle_api(L,(ShelfBundle *)b->bundle);
     return 0;
 }
 int main(int argc,char **argv) {
@@ -191,13 +203,15 @@ int main(int argc,char **argv) {
     Budget budget={0};budget.runtime=(unsigned)runtime;
     if(rpc&&!(budget.reply=reply_stream(argv[2]))){free(src);return 2;}
     size_t offset=0;
-    if(runtime&&!runtime_header(src,n,&offset,&budget)){free(src);fputs("invalid runtime request\n",stderr);return 2;}
+    if(runtime&&!runtime_header(src,n,&offset,&budget)){free(src);if(budget.reply)fclose(budget.reply);fputs("invalid runtime request\n",stderr);return 2;}
+    ShelfBundle bundle={0};budget.bundle=&bundle;
+    const char *entry=(const char *)src+offset;size_t entry_len=n-offset;
+    if(rpc&&!parse_bundle(&bundle,&entry,&entry_len)){free(src);fclose(budget.reply);return 2;}
     lua_State *L=lua_newstate(limited,&budget);
-    if(!L) {free(src);return 2;}
+    if(!L) {free(src);if(budget.reply)fclose(budget.reply);return 2;}
     lua_pushcfunction(L,init);
     int status=lua_pcall(L,0,0,0);
-    if(status==LUA_OK) status=luaL_loadbufferx(L,(const char *)src+offset,n-offset,"action","t");
-    free(src);
+    if(status==LUA_OK) status=luaL_loadbufferx(L,entry,entry_len,"action","t");
     if(status==LUA_OK) {
         lua_sethook(L,hook,LUA_MASKCOUNT,1000);
         status=lua_pcall(L,0,1,0);
@@ -205,7 +219,7 @@ int main(int argc,char **argv) {
     if(runtime) {
         int ok=status==LUA_OK&&runtime_result(L,&budget);
         if(!ok)fputs("runtime plan rejected: syntax, budget, permission or result\n",stderr);
-        lua_close(L);if(budget.reply)fclose(budget.reply);return ok?0:1;
+        lua_close(L);free(src);if(budget.reply)fclose(budget.reply);return ok?0:1;
     }
     const char *id=NULL;
     if(status==LUA_OK&&lua_type(L,-1)==LUA_TSTRING) {
@@ -215,6 +229,6 @@ int main(int argc,char **argv) {
     }
     if(id) printf("PULSE-SHELF-ACTION/1\n%s\n",id);
     else fputs("action rejected: unsupported result, syntax, runtime or resource limit\n",stderr);
-    lua_close(L);
+    lua_close(L);free(src);
     return id?0:1;
 }

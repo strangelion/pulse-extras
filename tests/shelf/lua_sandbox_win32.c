@@ -51,6 +51,14 @@ int main(int argc,char **argv) {
     RpcFixture rpc={0};
     result=pulse_sandbox_run_rpc(worker,worker_hash,rpc_input,sizeof(rpc_input)-1,output,sizeof(output),&n,10000,NULL,rpc_reply,&rpc);
     CHECK(result==PULSE_SANDBOX_OK&&n==sizeof(expected)-1&&!memcmp(output,expected,n)&&rpc.calls==2);
+    const unsigned char bundle_input[]="PULSE-SHELF-RUNTIME/1\n2\n1\n2\nPULSE-SHELF-BUNDLE/1\nm 8\nreturn 1\nentry 151\nlocal m=sdk.require('m'); local x=0; sdk.run(function() x=x+m; sdk.yield(); x=x+1 end,function() x=x+2 end); assert(x==4); return sdk.plan('copy.name')";
+    rpc.calls=0;
+    result=pulse_sandbox_run_rpc(worker,worker_hash,bundle_input,sizeof(bundle_input)-1,output,sizeof(output),&n,10000,NULL,rpc_reply,&rpc);
+    CHECK(result==PULSE_SANDBOX_OK&&n==sizeof(expected)-1&&!memcmp(output,expected,n)&&rpc.calls==0);
+    const unsigned char session_input[]="PULSE-SHELF-RUNTIME/1\n192\n1\n2\nreturn sdk.plan()";
+    const char empty_plan[]="PULSE-SHELF-RUNTIME-RESULT/1\n";
+    result=pulse_sandbox_run_rpc(worker,worker_hash,session_input,sizeof(session_input)-1,output,sizeof(output),&n,10000,NULL,rpc_reply,&rpc);
+    CHECK(result==PULSE_SANDBOX_OK&&n==sizeof(empty_plan)-1&&!memcmp(output,empty_plan,n)&&rpc.calls==0);
     rpc.calls=0;rpc.waiting=1;
     result=pulse_sandbox_run_rpc(worker,worker_hash,rpc_input,sizeof(rpc_input)-1,output,sizeof(output),&n,250,NULL,rpc_reply,&rpc);
     CHECK(result==PULSE_SANDBOX_TIMEOUT&&n==0);

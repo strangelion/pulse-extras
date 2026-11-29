@@ -6,7 +6,19 @@ import stat
 from pathlib import Path
 
 ALLOWED = frozenset(("copy.path", "copy.name", "select.next", "refresh.none", "reveal.path", "search.name"))
+SDK3_CAPABILITIES = frozenset(("storage.session", "events.tray", "storage.persist", "commands.register", "ui.panel", "ui.settings", "ui.statusbar", "ui.data", "file.read"))
 MAX_RECORD = 4096
+
+
+def network_permission(item: str) -> bool:
+    prefix = "network.https."
+    if not item.startswith(prefix):
+        return False
+    host = item[len(prefix):]
+    labels = host.split(".")
+    return (3 <= len(host) <= 96 and len(labels) >= 2
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+            and any("a" <= c <= "z" for c in labels[-1]))
 
 
 def text(value: str, limit: int) -> str:
@@ -26,7 +38,12 @@ def assemble(source: bytes, action_id: str, revision: int, title: str,
     if icon not in ("copy", "cycle", "refresh", "none"):
         raise ValueError("invalid icon")
     items = allowed.split(",")
-    if len(items) != len(set(items)) or not set(items) <= ALLOWED:
+    admitted = ALLOWED | SDK3_CAPABILITIES if sdk == 3 else ALLOWED
+    network = [item for item in items if sdk == 3 and network_permission(item)]
+    listeners = [item for item in items if sdk == 3 and re.fullmatch(r"peer\.listen\.[a-z][a-z0-9_]{0,31}", item)]
+    peers = [item for item in items if sdk == 3 and re.fullmatch(r"peer\.connect\.[a-z][a-z0-9_]{0,31}", item)]
+    if (len(items) != len(set(items)) or len(network) > 1 or len(listeners) > 1 or len(peers) > 1
+            or not set(items) <= admitted | set(network) | set(listeners) | set(peers)):
         raise ValueError("invalid or duplicate permission")
     if not re.fullmatch(r"[0-9a-f]{64}", worker_sha256):
         raise ValueError("approved worker SHA-256 required")
