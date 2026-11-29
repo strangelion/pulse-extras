@@ -204,6 +204,15 @@ def regressions(current: list[int], baseline: list[int]) -> list[str]:
     ]
 
 
+def format_location(row: dict) -> str:
+    symbol = row.get("symbol", {})
+    location = (f"{row['rva']} {symbol.get('origin', 'unknown')} "
+                f"{symbol.get('function', '<unresolved>')} "
+                f"{symbol.get('source', '')}:{symbol.get('line', 0)}")
+    return location.replace("\r", " ").replace("\n", " ").encode(
+        "ascii", errors="backslashreplace").decode("ascii")
+
+
 def ranked_regressions(rows: list[dict], baseline: list[int]) -> list[str]:
     """Keep exactly the old rank limits; attach the actual failing frame."""
     ranked = sorted((row for row in rows if row["bytes"] > LIMIT),
@@ -213,14 +222,66 @@ def ranked_regressions(rows: list[dict], baseline: list[int]) -> list[str]:
     for message in errors:
         rank = int(message.split(":", 1)[0].split()[1])
         row = ranked[rank - 1]
-        symbol = row.get("symbol", {})
-        location = (f"{row['rva']} {symbol.get('origin', 'unknown')} "
-                    f"{symbol.get('function', '<unresolved>')} "
-                    f"{symbol.get('source', '')}:{symbol.get('line', 0)}")
-        location = location.replace("\r", " ").replace("\n", " ").encode(
-            "ascii", errors="backslashreplace").decode("ascii")
-        result.append(f"{message} [{location}]")
+        result.append(f"{message} [{format_location(row)}]")
     return result
+
+
+def symbol_key(row: dict) -> str | None:
+    symbol = row.get("symbol")
+    if not isinstance(symbol, dict):
+        return None
+    origin = symbol.get("origin", "")
+    source = symbol.get("source", "")
+    function = symbol.get("function", "")
+    if not function or not origin or origin == "unknown":
+        return None
+    return f"{origin}:{source}:{function}"
+
+
+def normalize_symbol_limits(value: int | list[int]) -> list[int]:
+    limits = [value] if type(value) is int else value
+    if (not isinstance(limits, list) or not limits
+            or any(type(n) is not int or n <= LIMIT for n in limits)
+            or limits != sorted(limits, reverse=True)):
+        raise ValueError("symbol baseline must be an integer or descending integer list above 128 KiB")
+    return limits
+
+
+def symbol_regressions(rows: list[dict], baseline: dict[str, int | list[int]]) -> list[str]:
+    """Compare each >128 KiB frame against its exact symbol ceiling.
+
+    Eliminates rank-shift cascades across unrelated neighbors and prevents an
+    unbaselined >128 KiB project function from hiding under a larger stdlib rank.
+    """
+    if not isinstance(baseline, dict):
+        raise ValueError("symbol baseline must be a mapping")
+    normalized = {key: normalize_symbol_limits(val) for key, val in baseline.items()}
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        if row["bytes"] <= LIMIT:
+            continue
+        key = symbol_key(row)
+        if key is None:
+            raise ValueError(f"unresolved symbol at {row['rva']}")
+        grouped.setdefault(key, []).append(row)
+    failures = []
+    for key in sorted(grouped):
+        items = sorted(grouped[key], key=lambda row: (-row["bytes"], row["rva"]))
+        allowed = normalized.get(key)
+        for i, row in enumerate(items):
+            if allowed is None:
+                failures.append(
+                    f"symbol {key}: {row['bytes']} bytes exceeds {LIMIT} (unbaselined) [{format_location(row)}]"
+                )
+            elif i >= len(allowed):
+                failures.append(
+                    f"symbol {key} #{i + 1}: {row['bytes']} bytes exceeds {LIMIT} (extra instance) [{format_location(row)}]"
+                )
+            elif row["bytes"] > allowed[i]:
+                failures.append(
+                    f"symbol {key}: {row['bytes']} bytes exceeds {allowed[i]} [{format_location(row)}]"
+                )
+    return failures
 
 
 def find_symbolizer() -> str | None:
@@ -307,12 +368,31 @@ def symbolize(path: Path, pe: PE, rows: list[dict], tool: str | None) -> dict:
         return {"status": "tool-error", "resolved": count, "total": len(rows)}
 
 
-def audit(directory: Path, baseline: dict, profile: str, symbolizer: str | None = None) -> tuple[dict, list[str]]:
+def audit(
+    directory: Path,
+    baseline: dict,
+    profile: str,
+    symbolizer: str | None = None,
+    *,
+    symbol_baselines: dict | None = None,
+    required: list[str] | tuple[str, ...] | None = None,
+    require_all: bool = False,
+) -> tuple[dict, list[str]]:
     if not directory.is_dir():
         raise ValueError(f"missing build directory: {directory}")
+    if profile not in baseline or not isinstance(baseline[profile], dict):
+        raise ValueError(f"unknown baseline profile: {profile}")
+    expected = baseline[profile]
+    expected_symbols: dict = {}
+    if symbol_baselines is not None:
+        if not isinstance(symbol_baselines, dict):
+            raise ValueError("invalid symbol baseline section")
+        if profile in symbol_baselines:
+            if not isinstance(symbol_baselines[profile], dict):
+                raise ValueError(f"invalid symbol baseline profile: {profile}")
+            expected_symbols = symbol_baselines[profile]
     report = {"schema": 1, "profile": profile, "images": {}, "excluded": [], "errors": []}
     failures = []
-    expected = baseline.get(profile, {})
     for path in sorted(directory.iterdir()):
         if path.name in SKIPPED:
             report["excluded"].append(path.name)
@@ -344,12 +424,25 @@ def audit(directory: Path, baseline: dict, profile: str, symbolizer: str | None 
                 if path.suffix.lower() == ".dll" and row["exports"] and row["bytes"] > LIMIT:
                     failures.append(f"{path.name}: oversized DLL export {row['exports']} ({row['bytes']} bytes)")
             if path.name in expected:
-                failures.extend(f"{path.name}: {msg}" for msg in
-                                ranked_regressions(info["frames"], expected[path.name]))
+                over_rows = [row for row in info["frames"] if row["bytes"] > LIMIT]
+                if path.name in expected_symbols and all(symbol_key(row) is not None for row in over_rows):
+                    info["comparison"] = "symbol"
+                    failures.extend(f"{path.name}: {msg}" for msg in
+                                    symbol_regressions(info["frames"], expected_symbols[path.name]))
+                else:
+                    info["comparison"] = "rank-fallback" if path.name in expected_symbols else "rank"
+                    failures.extend(f"{path.name}: {msg}" for msg in
+                                    ranked_regressions(info["frames"], expected[path.name]))
             elif info["over_limit"]:
                 print(f"  BASELINE PENDING: {path.name}; review measured frames before recording")
         except (OSError, ValueError) as exc:
             failures.append(f"{path.name}: {exc}")
+    required_images = set(required or ())
+    if require_all:
+        required_images.update(expected.keys())
+    for name in sorted(required_images):
+        if name not in report["images"]:
+            failures.append(f"missing required image: {name}")
     if not report["images"]:
         failures.append("no native images successfully inventoried")
     report["errors"] = failures
@@ -363,12 +456,24 @@ def main() -> int:
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--profile", default="normal")
     parser.add_argument("--symbolizer", help="local llvm-symbolizer executable; default auto-discovery")
+    parser.add_argument("--require", action="append", default=[],
+                        help="image filename that must be present and inventoried (repeatable)")
+    parser.add_argument("--require-all", action="store_true",
+                        help="require every image listed in the selected baseline profile")
     args = parser.parse_args()
     try:
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
         if baseline.get("schema") != 1 or not isinstance(baseline.get("profiles"), dict):
             raise ValueError("invalid baseline schema")
-        report, failures = audit(args.directory, baseline["profiles"], args.profile, args.symbolizer or find_symbolizer())
+        report, failures = audit(
+            args.directory,
+            baseline["profiles"],
+            args.profile,
+            args.symbolizer or find_symbolizer(),
+            symbol_baselines=baseline.get("symbols"),
+            required=args.require,
+            require_all=args.require_all,
+        )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
         for failure in failures:

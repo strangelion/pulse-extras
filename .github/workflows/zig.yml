@@ -290,7 +290,16 @@ jobs:
         run: zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --summary all
       - name: Inspect existing native stack frames
         if: runner.os == 'Windows' && needs.scope.outputs.level != 'companion'
-        run: python scripts/stack_audit.py zig-out/bin --output zig-out/stack-audit.json --baseline scripts/stack-baseline.json
+        shell: bash
+        env:
+          CI_LEVEL: ${{ needs.scope.outputs.level }}
+        run: |
+          case "$CI_LEVEL" in
+            full) python scripts/stack_audit.py zig-out/bin --output zig-out/stack-audit.json --baseline scripts/stack-baseline.json --require-all ;;
+            vcs|companion-host) python scripts/stack_audit.py zig-out/bin --output zig-out/stack-audit.json --baseline scripts/stack-baseline.json --require pulse_abi_probe.dll --require pulse_hello_panel.dll --require pulse_vcs_panel.dll --require pulse_companion.dll ;;
+            share) python scripts/stack_audit.py zig-out/bin --output zig-out/stack-audit.json --baseline scripts/stack-baseline.json --require pulse-share-desktop.exe --require pulse-share-local.exe --require pulse-share-worker.exe --require pulse_share.dll ;;
+            *) exit 1 ;;
+          esac
       - name: Preserve native stack inventory
         if: always() && runner.os == 'Windows' && needs.scope.outputs.level != 'companion'
         uses: actions/upload-artifact@v6
@@ -560,7 +569,7 @@ jobs:
           if ($dll.Count -ne 1) { throw "Expected one bundled Companion DLL" }
           Copy-Item zig-out/bin/pulse_companion_runtime.dll $dll[0].DirectoryName
           Copy-Item zig-out/bin/pulse-pet.exe $dll[0].DirectoryName
-          python scripts/stack_audit.py $dll[0].DirectoryName --output zig-out/companion-stack-audit.json --baseline scripts/stack-baseline.json --profile bundled
+          python scripts/stack_audit.py $dll[0].DirectoryName --output zig-out/companion-stack-audit.json --baseline scripts/stack-baseline.json --profile bundled --require-all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu -I.sdk-cache/include tests/abi/companion_loader.c -o zig-out/companion-bundled-loader.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

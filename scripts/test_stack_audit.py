@@ -2,9 +2,13 @@
 import json
 from pathlib import Path
 import struct
+import tempfile
 import unittest
 
-from stack_audit import LIMIT, PE, apply_symbols, ranked_regressions, regressions, source_location
+from stack_audit import (
+    LIMIT, PE, apply_symbols, audit, ranked_regressions, regressions,
+    source_location, symbol_regressions,
+)
 
 
 def image(codes, *, flags=0, count=None):
@@ -110,12 +114,99 @@ class StackAudit(unittest.TestCase):
         with self.assertRaises(ValueError):
             regressions([], [LIMIT])
 
+    def test_symbol_regressions_prevent_rank_cascade_and_project_hiding(self):
+        std_a = {"origin": "zig-stdlib", "source": "std/Io/Threaded.zig", "function": "dirCreateFileWindows", "line": 10}
+        std_b = {"origin": "zig-stdlib", "source": "std/Io/Threaded.zig", "function": "dirDeleteWindows", "line": 20}
+        proj = {"origin": "project", "source": "shared/vcs/panel.zig", "function": "build", "line": 30}
+        baseline = {
+            "zig-stdlib:std/Io/Threaded.zig:dirCreateFileWindows": 262648,
+            "zig-stdlib:std/Io/Threaded.zig:dirDeleteWindows": 262472,
+        }
+        # Swapping ranks without exceeding each symbol's own ceiling passes.
+        swapped = [
+            {"rva": "0x00001000", "bytes": 262400, "symbol": std_a},
+            {"rva": "0x00002000", "bytes": 262472, "symbol": std_b},
+        ]
+        self.assertEqual(symbol_regressions(swapped, baseline), [])
+
+        # A new unbaselined project frame >128 KiB fails even if a larger stdlib frame vanished.
+        hidden_project = [
+            {"rva": "0x00002000", "bytes": 262472, "symbol": std_b},
+            {"rva": "0x00003000", "bytes": 150000, "symbol": proj},
+        ]
+        failures = symbol_regressions(hidden_project, baseline)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("project:shared/vcs/panel.zig:build", failures[0])
+        self.assertIn("unbaselined", failures[0])
+
+        # Growing one baselined symbol reports only that symbol (no cascade to neighbors).
+        grown = [
+            {"rva": "0x00001000", "bytes": 262656, "symbol": std_a},
+            {"rva": "0x00002000", "bytes": 262472, "symbol": std_b},
+        ]
+        grown_failures = symbol_regressions(grown, baseline)
+        self.assertEqual(len(grown_failures), 1)
+        self.assertIn("dirCreateFileWindows: 262656 bytes exceeds 262648", grown_failures[0])
+
+        # Extra duplicate instance above 128 KiB is rejected.
+        duplicate = [
+            {"rva": "0x00001000", "bytes": 262648, "symbol": std_a},
+            {"rva": "0x00001100", "bytes": 140000, "symbol": std_a},
+        ]
+        dup_failures = symbol_regressions(duplicate, baseline)
+        self.assertEqual(len(dup_failures), 1)
+        self.assertIn("extra instance", dup_failures[0])
+
+        with self.assertRaises(ValueError):
+            symbol_regressions([], {"zig-stdlib:std/a.zig:f": LIMIT})
+
+    def test_audit_rejects_unknown_profile_and_missing_required_images(self):
+        codes = bytes([0, 0x11]) + struct.pack("<I", 200000)
+        pe_bytes = bytes(image(codes))
+        profiles = {"normal": {"pulse_a.dll": [200000], "pulse_b.dll": []}}
+        symbols = {"normal": {"pulse_a.dll": {"zig-stdlib:std/a.zig:big": 200000}, "pulse_b.dll": {}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pulse_a.dll").write_bytes(pe_bytes)
+            with self.assertRaisesRegex(ValueError, "unknown baseline profile"):
+                audit(root, profiles, "typo", symbolizer=None)
+
+            # Without symbolizer, falls back to rank check and succeeds when only pulse_a.dll is required.
+            report, failures = audit(
+                root, profiles, "normal", symbolizer=None,
+                symbol_baselines=symbols, required=["pulse_a.dll"],
+            )
+            self.assertEqual(failures, [])
+            self.assertEqual(report["images"]["pulse_a.dll"]["comparison"], "rank-fallback")
+
+            # Requiring pulse_b.dll explicitly or via require_all catches the missing DLL.
+            _, missing_explicit = audit(
+                root, profiles, "normal", symbolizer=None,
+                symbol_baselines=symbols, required=["pulse_a.dll", "pulse_b.dll"],
+            )
+            self.assertEqual(missing_explicit, ["missing required image: pulse_b.dll"])
+
+            _, missing_all = audit(
+                root, profiles, "normal", symbolizer=None,
+                symbol_baselines=symbols, require_all=True,
+            )
+            self.assertEqual(missing_all, ["missing required image: pulse_b.dll"])
+
+            # Adding pulse_b.dll satisfies require_all.
+            (root / "pulse_b.dll").write_bytes(bytes(image(bytes([0, 0x32]))))
+            _, present_all = audit(
+                root, profiles, "normal", symbolizer=None,
+                symbol_baselines=symbols, require_all=True,
+            )
+            self.assertEqual(present_all, [])
+
     def test_repository_baseline_profiles(self):
         baseline_path = Path(__file__).resolve().with_name("stack-baseline.json")
         data = json.loads(baseline_path.read_text(encoding="utf-8"))
         self.assertEqual(data["schema"], 1)
         normal = data["profiles"]["normal"]
         bundled = data["profiles"]["bundled"]
+        symbols = data["symbols"]
         for name in ("pulse_abi_probe.dll", "pulse_hello_panel.dll", "pulse_vcs_panel.dll", "pulse_companion.dll"):
             self.assertIn(name, normal)
             self.assertEqual(regressions(normal[name], normal[name]), [])
@@ -125,6 +216,15 @@ class StackAudit(unittest.TestCase):
         )
         for values in bundled.values():
             self.assertEqual(regressions(values, values), [])
+        # Every symbol-level baseline must match its ranked profile 1-to-1 with zero relaxation.
+        for prof, images in symbols.items():
+            self.assertIn(prof, data["profiles"])
+            for img, mapping in images.items():
+                self.assertIn(img, data["profiles"][prof])
+                flat = []
+                for val in mapping.values():
+                    flat.extend([val] if isinstance(val, int) else val)
+                self.assertEqual(sorted(flat, reverse=True), data["profiles"][prof][img])
 
 
 if __name__ == "__main__":
