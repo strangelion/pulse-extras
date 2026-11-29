@@ -90,3 +90,5 @@ For upstream interface authoring read `PULSE-SDK-BOUNDARIES.md`; `pulse_host.Hos
 ## Live Lua runtime SDK 2 (S3)
 
 Read `RUNTIME-SDK.md`, `runtime-copy.lua`, and `pack_runtime.py`. The legacy SDK 1 authoring worker remains inert; the distinct runtime manifest is approved by exact definition/worker digest. Only `sdk.selection_count`, `sdk.tray_count`, `sdk.version`, `sdk.plan(...)` and bounded pure libraries are exposed. Use documented step names and explicit permissions. No generic Pulse ABI, filesystem/network, raw RPC, arbitrary executable, or automatic approval. Review verified worker digest and use the action directory. On unsupported AppContainer or denied permission, refuse; never launch outside isolation.
+
+SDK 3 opt-in: `RUNTIME-SDK-3.md`, `runtime-rpc.lua`, `pack_runtime.py --sdk 3`. Read-only `sdk.call` methods are exact; probe only reports table availability. No automatic promotion of SDK 2, no raw ABI, no generic RPC or direct file/network. Respect outstanding S3 milestones and resource caps.

@@ -321,3 +321,11 @@ test "runtime definition binds exact worker and permissions without executing Lu
     try std.testing.expectError(error.InvalidManifest, Entry.parse(prefix));
     try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.lua\n1\nLua\nDemo\nTray\ncopy\nlua_runtime\nnone\nlua_plan\n"));
 }
+
+test "SDK 3 opt-in is digest-bound and SDK 2 remains compatible" {
+    const body = "\nuser.rpc\n1\nRPC\nRead-only RPC\nTray\ncopy\ncopy.name\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nreturn sdk.plan()";
+    const v2 = try Entry.parse("PULSE-SHELF-LUA/1" ++ body);
+    const v3 = try Entry.parse("PULSE-SHELF-LUA/2" ++ body);
+    try std.testing.expect(!v2.lua_rpc and v3.lua_rpc);
+    try std.testing.expect(!std.mem.eql(u8, &v2.digest, &v3.digest));
+}

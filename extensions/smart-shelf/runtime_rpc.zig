@@ -1,0 +1,106 @@
+//! Single-producer/single-consumer mailbox. The worker polls; only the owner
+//! may execute host callbacks. No host pointer or raw method reaches Lua.
+const std = @import("std");
+pub const max_calls = 16;
+pub const max_request = 128;
+pub const Reply = [5]u32;
+const Phase = enum(u8) { idle, pending, owner, ready };
+
+pub const Request = struct {
+    seq: u32,
+    method: []const u8,
+
+    pub fn parse(bytes: []const u8) ?Request {
+        const prefix = "PULSE-RPC/1 ";
+        if (bytes.len > max_request or !std.mem.startsWith(u8, bytes, prefix) or !std.mem.endsWith(u8, bytes, "\n")) return null;
+        const content = bytes[prefix.len .. bytes.len - 1];
+        const space = std.mem.indexOfScalar(u8, content, ' ') orelse return null;
+        const seq_text = content[0..space];
+        if (seq_text.len == 0 or seq_text.len > 2 or seq_text[0] == '0') return null;
+        for (seq_text) |ch| {
+            if (ch < '0' or ch > '9') return null;
+        }
+        const seq = std.fmt.parseInt(u32, seq_text, 10) catch return null;
+        if (seq == 0 or seq > max_calls) return null;
+        const method = content[space + 1 ..];
+        if (method.len == 0 or method.len > 64) return null;
+        for (method) |ch| {
+            if (!((ch >= 'a' and ch <= 'z') or (ch >= '0' and ch <= '9') or ch == '_' or ch == '.')) return null;
+        }
+        return .{ .seq = seq, .method = method };
+    }
+};
+
+pub const Mailbox = struct {
+    phase: std.atomic.Value(u8) = .init(@intFromEnum(Phase.idle)),
+    bytes: [max_request]u8 = undefined,
+    len: usize = 0,
+    sequence: u32 = 0,
+    reply: Reply = undefined,
+
+    // Only reset after terminal release, never while a worker owns this object.
+    pub fn reset(self: *Mailbox) void {
+        self.sequence = 0;
+        self.len = 0;
+        self.phase.store(@intFromEnum(Phase.idle), .release);
+    }
+
+    // Worker only: 0 pending, 1 response ready, -1 malformed.
+    pub fn poll(self: *Mailbox, bytes: []const u8, reply: *Reply) c_int {
+        const request = Request.parse(bytes) orelse return -1;
+        const phase: Phase = @enumFromInt(self.phase.load(.acquire));
+        if (phase == .idle) {
+            if (request.seq != self.sequence + 1) return -1;
+            self.sequence = request.seq;
+            self.len = bytes.len;
+            @memcpy(self.bytes[0..bytes.len], bytes);
+            self.phase.store(@intFromEnum(Phase.pending), .release);
+            return 0;
+        }
+        if (!std.mem.eql(u8, bytes, self.bytes[0..self.len])) return -1;
+        if (phase != .ready) return 0;
+        reply.* = self.reply;
+        self.phase.store(@intFromEnum(Phase.idle), .release);
+        return 1;
+    }
+
+    // Owner only; returned method slice stays stable until respond.
+    pub fn take(self: *Mailbox) ?Request {
+        if (self.phase.load(.acquire) != @intFromEnum(Phase.pending)) return null;
+        self.phase.store(@intFromEnum(Phase.owner), .release);
+        return Request.parse(self.bytes[0..self.len]);
+    }
+
+    pub fn respond(self: *Mailbox, request: Request, values: ?[3]u32) void {
+        if (self.phase.load(.acquire) != @intFromEnum(Phase.owner)) return;
+        self.reply = if (values) |v| .{ request.seq, 0, v[0], v[1], v[2] } else .{ request.seq, 1, 0, 0, 0 };
+        self.phase.store(@intFromEnum(Phase.ready), .release);
+    }
+};
+
+test "mailbox enforces one request, sequence, typed reply and strict grammar" {
+    var box: Mailbox = .{};
+    var reply: Reply = undefined;
+    const first = "PULSE-RPC/1 1 sdk.probe.context_v1\n";
+    try std.testing.expectEqual(@as(c_int, -1), box.poll("PULSE-RPC/1 2 tray.count\n", &reply));
+    try std.testing.expectEqual(@as(c_int, 0), box.poll(first, &reply));
+    try std.testing.expectEqual(@as(c_int, -1), box.poll("PULSE-RPC/1 1 tray.count\n", &reply));
+    const req = box.take().?;
+    try std.testing.expectEqualStrings("sdk.probe.context_v1", req.method);
+    try std.testing.expect(box.take() == null);
+    try std.testing.expectEqual(@as(c_int, 0), box.poll(first, &reply));
+    box.respond(req, .{ 1, 4, 4 });
+    try std.testing.expectEqual(@as(c_int, 1), box.poll(first, &reply));
+    try std.testing.expectEqualSlices(u32, &.{ 1, 0, 1, 4, 4 }, &reply);
+    try std.testing.expectEqual(@as(c_int, -1), box.poll(first, &reply));
+    const second = "PULSE-RPC/1 2 tray.count\n";
+    try std.testing.expectEqual(@as(c_int, 0), box.poll(second, &reply));
+    box.respond(box.take().?, null);
+    try std.testing.expectEqual(@as(c_int, 1), box.poll(second, &reply));
+    try std.testing.expectEqualSlices(u32, &.{ 2, 1, 0, 0, 0 }, &reply);
+    for ([_][]const u8{ "PULSE-RPC/1 01 a\n", "PULSE-RPC/1 17 a\n", "PULSE-RPC/1 1 a b\n", "PULSE-RPC/1 1 a\r\n", "PULSE-RPC/1 1 a\x00\n" }) |bad| {
+        try std.testing.expect(Request.parse(bad) == null);
+    }
+    box.reset();
+    try std.testing.expectEqual(@as(c_int, 0), box.poll(first, &reply));
+}

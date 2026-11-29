@@ -341,6 +341,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./zig-out/smart-shelf/lua-sandbox-test.exe zig-out/smart-shelf/bin/pulse-shelf-lua.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify typed SDK inventory against pinned headers
+        if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
+        run: python scripts/test_sdk_catalog.py
       - name: Test Smart Shelf runtime authoring contract
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
         run: python tests/shelf/runtime_author.py

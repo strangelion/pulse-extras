@@ -38,6 +38,7 @@ const catalog_job = @import("catalog_job.zig");
 const sdk_actions = @import("sdk_actions.zig");
 const runtime_plan = @import("runtime_plan.zig");
 const runtime_job = @import("runtime_job.zig");
+const runtime_rpc = @import("runtime_rpc.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -287,7 +288,7 @@ const PanelFrame = struct {
         self.nodes[45].enabled = .{ .present = 1, .value = @intFromBool(selected != null) };
         self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
         self.nodes[47] = ui_model.button("复制宿主 SDK 接口及版本报告", action_sdk_report);
-        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua runtime · 允许动作：{s}\nWorker SHA-256：{s}", .{ std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
+        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua SDK {d} · {s} · 允许动作：{s}\nWorker SHA-256：{s}", .{ @as(u32, if (selected.?.lua_rpc) 3 else 2), if (selected.?.lua_rpc) "只读 RPC：SDK 探测、计数和外观" else "计划模式", std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -967,6 +968,7 @@ pub const Instance = struct {
             return .refused;
         };
         self.profile_task = async_host.Task.init(table) catch return .refused;
+        self.runtime_work.rpc_enabled = entry.lua_rpc;
         self.runtime_ticket = self.selection;
         self.runtime_epoch = self.owner_epoch;
         self.runtime_revision = self.tray_view.revision;
@@ -1010,6 +1012,34 @@ pub const Instance = struct {
             if (entry.operation == .lua_runtime and std.mem.eql(u8, &entry.digest, &self.runtime_work.definition_digest)) return true;
         }
         return false;
+    }
+
+    fn runtimeRpcValues(self: *Instance, method: []const u8) ?[3]u32 {
+        if (std.mem.eql(u8, method, "tray.count")) return .{ @intCast(self.tray_view.items.len), 0, 0 };
+        if (std.mem.eql(u8, method, "selection.count")) return .{ @intCast(self.selection.count), 0, 0 };
+        if (std.mem.eql(u8, method, "context.summary")) return sdk_actions.contextSummary(self.host) catch null;
+        if (std.mem.eql(u8, method, "workbench.appearance")) return sdk_actions.appearanceSummary(self.host) catch null;
+        const prefix = "sdk.probe.";
+        if (!std.mem.startsWith(u8, method, prefix)) return null;
+        const probe = self.host.probeSdkByTag(method[prefix.len..]) orelse return null;
+        if (probe.state != .available) return null;
+        return .{ probe.version, @intCast(probe.present), @intCast(probe.total) };
+    }
+
+    fn serviceRuntimeRpc(self: *Instance) void {
+        if (!self.running_lua or !self.runtime_work.rpc_enabled or self.runtime_committing) return;
+        const request = self.runtime_work.mailbox.take() orelse return;
+        if (!self.profile_apply or self.runtime_work.cancelled.load(.acquire) or !self.runtimeCurrent()) {
+            self.runtime_work.mailbox.respond(request, null);
+            return;
+        }
+        // Native host query can reenter; prevent nested owner dispatch and
+        // retain Instance if the host destroys it during a callback.
+        self.runtime_committing = true;
+        const values = self.runtimeRpcValues(request.method);
+        self.runtime_committing = false;
+        const live = self.profile_apply and !self.runtime_work.cancelled.load(.acquire) and self.runtimeCurrent();
+        self.runtime_work.mailbox.respond(request, if (live) values else null);
     }
 
     fn runtimeStepAvailable(self: *const Instance, step: runtime_plan.Step) bool {
@@ -1717,6 +1747,8 @@ fn onOwnerTick(user: *anyopaque) void {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-disarm", @intFromError(err));
         return;
     }
+    self.serviceRuntimeRpc();
+    if (self.destroyed or !self.active) return;
     self.finishProfileFile();
     if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
     if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null and !self.catalog_reload_pending) {
@@ -2468,6 +2500,7 @@ test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(sdk_actions);
     std.testing.refAllDecls(runtime_plan);
     std.testing.refAllDecls(runtime_job);
+    std.testing.refAllDecls(runtime_rpc);
 }
 
 test "custom action requires exact grant, uses real clipboard provider and preserves independent slot bytes" {

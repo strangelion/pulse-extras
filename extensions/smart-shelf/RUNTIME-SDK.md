@@ -107,3 +107,7 @@ plans, grant invalidation, request ownership and owner-side stale/cancel/
 permission refusal using a mock clipboard provider. Actual installed host,
 environment-specific isolation and long-running resource measurements are
 S4 acceptance, not inferred from fixtures.
+
+## SDK 3 compatibility extension
+
+Use `RUNTIME-SDK-3.md` for the separate opt-in PULSE-SHELF-LUA/2 contract. SDK 2 remains unchanged. SDK 3 adds bounded read-only request/reply calls and an exact base-function whitelist; all effects still use the plan broker. The new duplex transport and actual host queries are pending exact-SHA CI, not evidence of arbitrary SDK method coverage.

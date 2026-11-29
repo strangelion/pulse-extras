@@ -13,6 +13,11 @@ class RuntimeAuthorTests(unittest.TestCase):
         self.assertTrue(record.startswith(b"PULSE-SHELF-LUA/1\nuser.demo\n1\n"))
         self.assertTrue(record.endswith(b"return sdk.plan('copy.name')"))
 
+    def test_sdk3(self):
+        record = assemble(b"return sdk.plan()", "user.rpc", 1, "RPC", "Demo",
+                          "Tray", "none", "copy.name", "a" * 64, 3)
+        self.assertTrue(record.startswith(b"PULSE-SHELF-LUA/2\n"))
+
     def test_invalid(self):
         for permission in ("copy.name,copy.name", "shell.run", ""):
             with self.assertRaises(ValueError):

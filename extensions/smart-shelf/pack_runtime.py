@@ -18,7 +18,7 @@ def text(value: str, limit: int) -> str:
 
 def assemble(source: bytes, action_id: str, revision: int, title: str,
              description: str, category: str, icon: str, allowed: str,
-             worker_sha256: str) -> bytes:
+             worker_sha256: str, sdk: int = 2) -> bytes:
     if not re.fullmatch(r"user\.[a-z0-9_.-]{1,59}", action_id) or ".." in action_id or action_id.endswith("."):
         raise ValueError("invalid stable ID")
     if not 1 <= revision <= 0xFFFFFFFF:
@@ -35,7 +35,9 @@ def assemble(source: bytes, action_id: str, revision: int, title: str,
     source.decode("utf-8", errors="strict")
     if source.startswith(b"\x1bLua"):
         raise ValueError("text source required")
-    fields = ("PULSE-SHELF-LUA/1", action_id, str(revision), text(title, 64),
+    if sdk not in (2, 3):
+        raise ValueError("unsupported runtime SDK")
+    fields = (f"PULSE-SHELF-LUA/{sdk - 1}", action_id, str(revision), text(title, 64),
               text(description, 128), text(category, 32), icon, allowed, worker_sha256)
     record = ("\n".join(fields) + "\n").encode("utf-8") + source
     if len(record) > MAX_RECORD:
@@ -54,6 +56,7 @@ def main():
     parser.add_argument("--category", default="Tray")
     parser.add_argument("--icon", default="none")
     parser.add_argument("--allow", required=True)
+    parser.add_argument("--sdk", type=int, choices=(2, 3), default=2)
     parser.add_argument("--worker-sha256", required=True,
                         help="approved digest from a verified development package inventory")
     args = parser.parse_args()
@@ -64,7 +67,7 @@ def main():
     with args.source.open("rb") as stream:
         source = stream.read(MAX_RECORD + 1)
     record = assemble(source, args.id, args.revision, args.title, args.description,
-                      args.category, args.icon, args.allow, args.worker_sha256)
+                      args.category, args.icon, args.allow, args.worker_sha256, args.sdk)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.shelf-action", args.out.name, re.I):
         raise ValueError("portable .shelf-action filename required")
     with args.out.open("xb") as stream:

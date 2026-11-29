@@ -56,3 +56,60 @@ runtime(b"return sdk.plan()", selected=3, tray=2)
 runtime(b"return sdk.plan()", mask=64)
 runtime(b"return sdk.plan()", raw=b"PULSE-SHELF-RUNTIME/1\n1\n1\n2\nreturn sdk.plan()\x00")
 print("Lua runtime conditional, permission, ordering, memory and instruction tests passed")
+
+
+# SDK 3 transport on POSIX. Windows runs the corresponding native isolated
+# launcher gate; this test deliberately does not claim OS isolation.
+if sys.platform != "win32":
+    import os
+    import struct
+    import tempfile
+
+    def rpc_run(source, replies, ok=True):
+        read_fd, write_fd = os.pipe()
+        request = b"PULSE-SHELF-RUNTIME/1\n2\n1\n2\n" + source
+        with tempfile.TemporaryFile() as input_file:
+            input_file.write(request)
+            input_file.seek(0)
+            with subprocess.Popen([worker, "--runtime-rpc", str(read_fd)], stdin=input_file,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  pass_fds=(read_fd,)) as proc:
+                os.close(read_fd)
+                try:
+                    # Bound the entire exchange even if a regressed worker never replies.
+                    import select
+                    import time
+                    end = time.monotonic() + 5
+                    for request_line, reply in replies:
+                        assert select.select([proc.stdout], [], [], max(0, end-time.monotonic()))[0]
+                        assert proc.stdout.readline() == request_line
+                        os.write(write_fd, struct.pack("<5I", *reply))
+                    os.close(write_fd)
+                    write_fd = -1
+                    out, err = proc.communicate(timeout=max(.1, end-time.monotonic()))
+                    if ok:
+                        assert proc.returncode == 0 and not err
+                        assert out == b"PULSE-SHELF-RUNTIME-RESULT/1\ncopy.name\n", out
+                    else:
+                        assert proc.returncode != 0 and not out, (out, err)
+                finally:
+                    if write_fd >= 0:
+                        os.close(write_fd)
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+
+    rpc_run(b"assert(sdk.version==3); local n=sdk.call('tray.count'); "
+            b"local a,b,c=sdk.call('sdk.probe.context_v1'); "
+            b"if n==2 and a==1 and b==4 and c==4 then return sdk.plan('copy.name') end return sdk.plan()",
+            [(b"PULSE-RPC/1 1 tray.count\n", (1,0,2,0,0)),
+             (b"PULSE-RPC/1 2 sdk.probe.context_v1\n", (2,0,1,4,4))])
+    rpc_run(b"local n=sdk.call('tray.count'); return sdk.plan('copy.name')",
+            [(b"PULSE-RPC/1 1 tray.count\n", (2,0,2,0,0))], False)
+    rpc_run(b"return load('return 1')()", [], False)
+    rpc_run(b"return pcall(function() while true do end end)", [], False)
+    rpc_run(b"return sdk.call('invalid method')", [], False)
+    rpc_run(b"local n,err=sdk.call('unknown'); assert(n==nil and err=='unavailable'); "
+            b"return sdk.plan('copy.name')",
+            [(b"PULSE-RPC/1 1 unknown\n", (1,1,0,0,0))])
+    print("SDK 3 duplex typed replies, sequence and safe base tests passed")

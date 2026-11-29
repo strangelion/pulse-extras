@@ -162,6 +162,7 @@ static int rpc_line(RpcReader *r,unsigned char *output,size_t capacity,size_t *l
         for(size_t i=0;i<5;i++)for(size_t j=0;j<4;j++)bytes[i*4+j]=(unsigned char)(response[i]>>(8*j));
         if(!WriteFile(r->reply,bytes,sizeof(bytes),&wrote,NULL)||wrote!=sizeof(bytes))return PULSE_SANDBOX_OUTPUT;
     } else {
+        if(r->final&&r->used>=sizeof(request)-1&&!memcmp(r->line,request,sizeof(request)-1))return PULSE_SANDBOX_OUTPUT;
         if(!r->final) {
             if(r->used!=sizeof(final)-1||memcmp(r->line,final,sizeof(final)-1))return PULSE_SANDBOX_OUTPUT;
             r->final=1;

@@ -58,6 +58,35 @@ pub fn readContext(host: host_mod.Host, selection: bool, out: *Path) host_mod.Er
     if (out.len == 0) return error.State;
 }
 
+const ContextSummary = struct {
+    values: ?[3]u32 = null,
+
+    fn capture(user: ?*anyopaque, snapshot: [*c]const raw.PulseContextSnapshot) callconv(.c) void {
+        const self: *ContextSummary = @ptrCast(@alignCast(user orelse return));
+        self.values = null;
+        if (snapshot == null or snapshot[0].size < @sizeOf(raw.PulseContextSnapshot) or snapshot[0].selection_count > 1000000) return;
+        self.values = .{ @intCast(snapshot[0].selection_count), @intFromBool(snapshot[0].loading != 0), @intFromBool((abi.slice(snapshot[0].directory) orelse "").len != 0) };
+    }
+};
+
+pub fn contextSummary(host: host_mod.Host) host_mod.Error![3]u32 {
+    const table = try host.sdk(.context_v1);
+    const get = table.get orelse return error.Unavailable;
+    var summary: ContextSummary = .{};
+    try host_mod.mapStatus(get(table.context, &ContextSummary.capture, &summary));
+    return summary.values orelse error.State;
+}
+
+pub fn appearanceSummary(host: host_mod.Host) host_mod.Error![3]u32 {
+    const table = try host.sdk(.workbench_v2);
+    const query = table.query_appearance orelse return error.Unavailable;
+    var appearance = std.mem.zeroes(raw.PulseHostAppearance);
+    appearance.size = @sizeOf(raw.PulseHostAppearance);
+    try host_mod.mapStatus(query(table.context, &appearance));
+    if (appearance.size < @sizeOf(raw.PulseHostAppearance)) return error.Abi;
+    return .{ appearance.flags, appearance.opacity_percent, appearance.font_scale_milli };
+}
+
 pub fn contextAvailable(host: host_mod.Host, selection: bool) bool {
     const table = host.sdk(.context_v1) catch return false;
     return if (selection) table.get_selection != null else table.get != null;
