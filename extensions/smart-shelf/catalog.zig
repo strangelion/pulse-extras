@@ -49,6 +49,7 @@ pub const Entry = struct {
     raw: [max_record]u8 = undefined,
     raw_len: usize = 0,
     lua_mask: u32 = 0,
+    lua_rpc: bool = false,
     lua_source_offset: usize = 0,
     lua_worker: Digest = @splat(0),
     lua_worker_text: [65]u8 = @splat(0),
@@ -89,7 +90,8 @@ pub const Entry = struct {
         if (bytes.len == 0 or bytes.len > max_record) return error.InvalidManifest;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         const header = try line(&lines);
-        const runtime = std.mem.eql(u8, header, "PULSE-SHELF-LUA/1");
+        const rpc = std.mem.eql(u8, header, "PULSE-SHELF-LUA/2");
+        const runtime = rpc or std.mem.eql(u8, header, "PULSE-SHELF-LUA/1");
         if (!runtime and !std.mem.eql(u8, header, "PULSE-SHELF-CUSTOM/1")) return error.InvalidManifest;
         var e: Entry = .{};
         const id = try line(&lines);
@@ -111,6 +113,7 @@ pub const Entry = struct {
             e.lua_worker = runtime_plan.parseDigest(worker) catch return error.InvalidManifest;
             const source = lines.rest();
             if (source.len == 0 or source.len > runtime_plan.max_source or !std.unicode.utf8ValidateSlice(source) or std.mem.indexOfScalar(u8, source, 0) != null) return error.InvalidManifest;
+            e.lua_rpc = rpc;
             e.operation = .lua_runtime;
             e.argument = .none;
             e.permission = .lua_plan;
@@ -309,7 +312,7 @@ test "host action permission pairs are exact" {
 }
 
 test "runtime definition binds exact worker and permissions without executing Lua" {
-    const digest = "0123456789abcdef" ** 4;
+    const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const prefix = "PULSE-SHELF-LUA/1\nuser.lua\n1\nLua\nRuntime demo\nTray\ncopy\ncopy.name,refresh.none\n" ++ digest ++ "\n";
     const e = try Entry.parse(prefix ++ "if sdk.selection_count == 1 then return sdk.plan('copy.name') end\nreturn sdk.plan()");
     try std.testing.expectEqual(Operation.lua_runtime, e.operation);

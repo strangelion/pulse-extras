@@ -2,7 +2,12 @@
  * No io/os/package/debug/coroutine, native FFI, loaders or host handles.
  * Input is text on stdin; output is one inert allowlisted action ID.
  * This is a language restriction, not an OS security sandbox. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -15,7 +20,7 @@
 #include "lualib.h"
 #define INPUT_MAX (64u*1024u)
 #define MEMORY_MAX (16u*1024u*1024u)
-typedef struct { size_t used; unsigned ticks, runtime, mask, selected, tray; } Budget;
+typedef struct { size_t used; unsigned ticks, runtime, mask, selected, tray, rpc_seq; FILE *reply; } Budget;
 static const char *const steps[]={"copy.path","copy.name","select.next","refresh.none","reveal.path","search.name"};
 #define STEP_COUNT (sizeof(steps)/sizeof(steps[0]))
 #define PLAN_MAX 4u
@@ -24,6 +29,50 @@ static int step_index(const char *s,size_t n) {
     return -1;
 }
 static Budget *budget_of(lua_State *L) {void *ctx=NULL;(void)lua_getallocf(L,&ctx);return ctx;}
+/* The transport has no Lua-controlled file descriptor, sequence or raw payload. */
+static int rpc_call(lua_State *L) {
+    Budget *b=budget_of(L);
+    if(!b->reply||lua_gettop(L)!=1||lua_type(L,1)!=LUA_TSTRING||b->rpc_seq>=16)return luaL_error(L,"RPC unavailable or quota exhausted");
+    size_t n=0;const char *method=lua_tolstring(L,1,&n);
+    if(!n||n>64)return luaL_error(L,"invalid method");
+    for(size_t j=0;j<n;j++) {
+        unsigned char ch=(unsigned char)method[j];
+        if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='_'||ch=='.'))return luaL_error(L,"invalid method");
+    }
+    unsigned seq=++b->rpc_seq;
+    if(printf("PULSE-RPC/1 %u %.*s\n",seq,(int)n,method)<0||fflush(stdout))return luaL_error(L,"RPC write failed");
+    unsigned char reply[20];uint32_t values[5]={0};
+    if(fread(reply,1,sizeof(reply),b->reply)!=sizeof(reply))return luaL_error(L,"RPC reply missing");
+    for(size_t i=0;i<5;i++)for(size_t j=0;j<4;j++)values[i]|=(uint32_t)reply[i*4+j]<<(8*j);
+    if(values[0]!=seq||values[1]>1)return luaL_error(L,"invalid RPC response");
+    if(values[1]){lua_pushnil(L);lua_pushliteral(L,"unavailable");return 2;}
+    lua_pushinteger(L,values[2]);lua_pushinteger(L,values[3]);lua_pushinteger(L,values[4]);return 3;
+}
+static void safe_base(lua_State *L) {
+    /* Replace globals with an exact whitelist, rather than rely on a denylist
+     * that might miss future base functions. No pcall/xpcall to swallow budget
+     * errors, no loader, print, GC controls, metatable or global-table access. */
+    static const char *const names[]={"assert","error","ipairs","next","pairs","rawequal","rawget","rawlen","select","tonumber","tostring","type"};
+    luaopen_base(L);
+    lua_newtable(L);
+    for(size_t j=0;j<sizeof(names)/sizeof(names[0]);j++){lua_getfield(L,-2,names[j]);lua_setfield(L,-2,names[j]);}
+    lua_rawseti(L,LUA_REGISTRYINDEX,LUA_RIDX_GLOBALS);
+    lua_pop(L,1);
+}
+static FILE *reply_stream(const char *s) {
+    if(!s||!*s)return NULL;
+    for(const char *p=s;*p;p++)if(*p<'0'||*p>'9')return NULL;
+    char *end=NULL;errno=0;unsigned long long value=strtoull(s,&end,10);
+    if(errno||!end||*end||value>UINTPTR_MAX||value<3)return NULL;
+#ifdef _WIN32
+    int fd=_open_osfhandle((intptr_t)(uintptr_t)value,_O_RDONLY|_O_BINARY);
+    if(fd<0)return NULL;
+    FILE *f=_fdopen(fd,"rb");if(!f)_close(fd);return f;
+#else
+    if(value>INT_MAX)return NULL;
+    return fdopen((int)value,"rb");
+#endif
+}
 static int plan(lua_State *L) {
     int n=lua_gettop(L);
     if(n<0||n>(int)PLAN_MAX)return luaL_error(L,"too many steps");
@@ -109,24 +158,27 @@ static int action(lua_State *L) {
     return 1;
 }
 static int init(lua_State *L) {
+    Budget *b=budget_of(L);
+    if(b->reply)safe_base(L);
     luaL_requiref(L,LUA_MATHLIBNAME,luaopen_math,1);lua_pop(L,1);
     luaL_requiref(L,LUA_STRLIBNAME,luaopen_string,1);
     lua_pushnil(L);lua_setfield(L,-2,"dump");lua_pop(L,1);
     luaL_requiref(L,LUA_TABLIBNAME,luaopen_table,1);lua_pop(L,1);
     luaL_requiref(L,LUA_UTF8LIBNAME,luaopen_utf8,1);lua_pop(L,1);
     lua_newtable(L);
-    Budget *b=budget_of(L);
-    lua_pushinteger(L,b->runtime?2:1);lua_setfield(L,-2,"version");
+    lua_pushinteger(L,b->reply?3:b->runtime?2:1);lua_setfield(L,-2,"version");
     if(b->runtime) {
         lua_pushinteger(L,b->selected);lua_setfield(L,-2,"selection_count");
         lua_pushinteger(L,b->tray);lua_setfield(L,-2,"tray_count");
         lua_pushcfunction(L,plan);lua_setfield(L,-2,"plan");
+        if(b->reply){lua_pushcfunction(L,rpc_call);lua_setfield(L,-2,"call");}
     } else {lua_pushcfunction(L,action);lua_setfield(L,-2,"action");}
     lua_setglobal(L,"sdk");
     return 0;
 }
 int main(int argc,char **argv) {
-    int runtime=argc==2&&!strcmp(argv[1],"--runtime");
+    int rpc=argc==3&&!strcmp(argv[1],"--runtime-rpc");
+    int runtime=rpc||(argc==2&&!strcmp(argv[1],"--runtime"));
     if(argc!=1&&!runtime)return 2;
 #ifdef _WIN32
     /* Protocol is bytes, not CRT text: no CRLF rewriting or Ctrl-Z EOF. */
@@ -137,6 +189,7 @@ int main(int argc,char **argv) {
     size_t n=fread(src,1,INPUT_MAX+1u,stdin);
     if(ferror(stdin)||!n||n>INPUT_MAX) { free(src);fputs("invalid source size\n",stderr);return 2; }
     Budget budget={0};budget.runtime=(unsigned)runtime;
+    if(rpc&&!(budget.reply=reply_stream(argv[2]))){free(src);return 2;}
     size_t offset=0;
     if(runtime&&!runtime_header(src,n,&offset,&budget)){free(src);fputs("invalid runtime request\n",stderr);return 2;}
     lua_State *L=lua_newstate(limited,&budget);
@@ -152,7 +205,7 @@ int main(int argc,char **argv) {
     if(runtime) {
         int ok=status==LUA_OK&&runtime_result(L,&budget);
         if(!ok)fputs("runtime plan rejected: syntax, budget, permission or result\n",stderr);
-        lua_close(L);return ok?0:1;
+        lua_close(L);if(budget.reply)fclose(budget.reply);return ok?0:1;
     }
     const char *id=NULL;
     if(status==LUA_OK&&lua_type(L,-1)==LUA_TSTRING) {

@@ -8,7 +8,7 @@
 
 int shelf_lua_run(const unsigned char digest[32],const unsigned char *input,size_t len,
                   unsigned char *output,size_t cap,size_t *out_len,
-                  PulseSandboxCancelled cancel,void *user) {
+                  PulseSandboxCancelled cancel,PulseSandboxRpc rpc,void *user) {
     HMODULE module=NULL;WCHAR path[1024]={0};
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                          (LPCWSTR)(uintptr_t)&shelf_lua_run,&module))return PULSE_SANDBOX_ISOLATION;
@@ -17,5 +17,5 @@ int shelf_lua_run(const unsigned char digest[32],const unsigned char *input,size
     WCHAR *last=wcsrchr(path,L'\\');
     if(!last||last-path>=990)return PULSE_SANDBOX_ISOLATION;
     lstrcpyW(last+1,L"pulse-shelf-lua.exe");
-    return pulse_sandbox_run(path,digest,input,len,output,cap,out_len,5000,cancel,user);
+    return pulse_sandbox_run_rpc(path,digest,input,len,output,cap,out_len,rpc?10000:5000,cancel,rpc,user);
 }

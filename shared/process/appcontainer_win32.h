@@ -13,8 +13,15 @@ enum PulseSandboxResult {
     PULSE_SANDBOX_WORKER=6, PULSE_SANDBOX_OUTPUT=7, PULSE_SANDBOX_CLEANUP=8
 };
 typedef int (*PulseSandboxCancelled)(void *);
+/* Nonblocking callback: 0 awaiting owner, 1 reply ready, -1 reject.
+ * The same immutable request is polled until ready or cancellation/deadline.
+ * Reply contains five unsigned 32-bit words, encoded little endian. */
+typedef int (*PulseSandboxRpc)(void *,const unsigned char *,size_t,uint32_t reply[5]);
 BOOL pulse_sandbox_hash_file(const WCHAR *path,unsigned char digest[32]);
 int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
     const unsigned char *input,size_t input_len,unsigned char *output,size_t capacity,
     size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancelled,void *user);
+int pulse_sandbox_run_rpc(const WCHAR *source,const unsigned char digest[32],
+    const unsigned char *input,size_t input_len,unsigned char *output,size_t capacity,
+    size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancelled,PulseSandboxRpc rpc,void *user);
 #endif

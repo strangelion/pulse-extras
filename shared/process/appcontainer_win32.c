@@ -126,19 +126,87 @@ static int read_output(HANDLE pipe,unsigned char *output,size_t capacity,size_t 
     }
     return 1;
 }
-int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
+
+/* Separate read-only reply pipe. At most 16 replies * 20 bytes per invocation;
+ * each request is bounded, and stdout final plan is separately bounded. */
+typedef struct {
+    unsigned char line[128];
+    size_t used;
+    unsigned calls;
+    int final;
+    HANDLE reply;
+    PulseSandboxRpc rpc;
+    PulseSandboxCancelled cancel;
+    void *user;
+    ULONGLONG deadline;
+} RpcReader;
+
+static int rpc_line(RpcReader *r,unsigned char *output,size_t capacity,size_t *len) {
+    const char request[]="PULSE-RPC/1 ";
+    const char final[]="PULSE-SHELF-RUNTIME-RESULT/1\n";
+    if(!r->final&&r->used>sizeof(request)-1&&
+       !memcmp(r->line,request,sizeof(request)-1)) {
+        if(++r->calls>16)return PULSE_SANDBOX_OUTPUT;
+        uint32_t response[5]={0};
+        int state;
+        for(;;) {
+            if(r->cancel&&r->cancel(r->user))return PULSE_SANDBOX_CANCELLED;
+            if(GetTickCount64()>=r->deadline)return PULSE_SANDBOX_TIMEOUT;
+            state=r->rpc(r->user,r->line,r->used,response);
+            if(state<0)return PULSE_SANDBOX_OUTPUT;
+            if(state==1)break;
+            if(state!=0)return PULSE_SANDBOX_OUTPUT;
+            Sleep(5);
+        }
+        unsigned char bytes[20];DWORD wrote=0;
+        for(size_t i=0;i<5;i++)for(size_t j=0;j<4;j++)bytes[i*4+j]=(unsigned char)(response[i]>>(8*j));
+        if(!WriteFile(r->reply,bytes,sizeof(bytes),&wrote,NULL)||wrote!=sizeof(bytes))return PULSE_SANDBOX_OUTPUT;
+    } else {
+        if(!r->final) {
+            if(r->used!=sizeof(final)-1||memcmp(r->line,final,sizeof(final)-1))return PULSE_SANDBOX_OUTPUT;
+            r->final=1;
+        }
+        if(r->used>capacity-*len)return PULSE_SANDBOX_OUTPUT;
+        memcpy(output+*len,r->line,r->used);*len+=r->used;
+    }
+    r->used=0;return PULSE_SANDBOX_OK;
+}
+static int read_rpc_output(HANDLE pipe,RpcReader *r,unsigned char *output,size_t capacity,size_t *len) {
+    DWORD available=0;
+    if(!PeekNamedPipe(pipe,NULL,0,NULL,&available,NULL))
+        return GetLastError()==ERROR_BROKEN_PIPE?PULSE_SANDBOX_OK:PULSE_SANDBOX_OUTPUT;
+    /* Bounded per poll, not a potentially infinite drain. */
+    if(available>4096)return PULSE_SANDBOX_OUTPUT;
+    unsigned char bytes[256];
+    DWORD n=0;
+    if(available) {
+        DWORD want=available>sizeof(bytes)?(DWORD)sizeof(bytes):available;
+        if(!ReadFile(pipe,bytes,want,&n,NULL)||n!=want)return PULSE_SANDBOX_OUTPUT;
+    }
+    for(DWORD j=0;j<n;j++) {
+        if(r->used>=sizeof(r->line))return PULSE_SANDBOX_OUTPUT;
+        r->line[r->used++]=bytes[j];
+        if(bytes[j]=='\n') {
+            int code=rpc_line(r,output,capacity,len);
+            if(code!=PULSE_SANDBOX_OK)return code;
+        }
+    }
+    return PULSE_SANDBOX_OK;
+}
+
+int pulse_sandbox_run_rpc(const WCHAR *source,const unsigned char digest[32],
     const unsigned char *input,size_t input_len,unsigned char *output,size_t capacity,
-    size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancel,void *user) {
+    size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancel,PulseSandboxRpc rpc,void *user) {
     if(!output_len)return PULSE_SANDBOX_ARGUMENT;
     *output_len=0;
     if(!source||!digest||!input||!input_len||input_len>MAX_INPUT||!output||
        !capacity||capacity>MAX_OUTPUT||!timeout_ms||timeout_ms>10000)return PULSE_SANDBOX_ARGUMENT;
     if(cancel&&cancel(user))return PULSE_SANDBOX_CANCELLED;
     int result=PULSE_SANDBOX_ISOLATION,profile_created=0,dir_created=0,exe_created=0,input_created=0,assigned=0,attrs_initialized=0;
-    WCHAR profile[64]={0},temp[MAX_PATH]={0},dir[MAX_PATH]={0},exe[MAX_PATH]={0},infile[MAX_PATH]={0},command[MAX_PATH+32]={0};
+    WCHAR profile[64]={0},temp[MAX_PATH]={0},dir[MAX_PATH]={0},exe[MAX_PATH]={0},infile[MAX_PATH]={0},command[MAX_PATH+80]={0};
     WCHAR environment[2]={0,0};
     PSID sid=NULL;PSECURITY_DESCRIPTOR descriptor=NULL;
-    HANDLE lock=INVALID_HANDLE_VALUE,writer=INVALID_HANDLE_VALUE,reader=INVALID_HANDLE_VALUE,pipe_read=NULL,pipe_write=NULL,job=NULL;
+    HANDLE lock=INVALID_HANDLE_VALUE,writer=INVALID_HANDLE_VALUE,reader=INVALID_HANDLE_VALUE,pipe_read=NULL,pipe_write=NULL,reply_read=NULL,reply_write=NULL,job=NULL;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs=NULL;
     PROCESS_INFORMATION pi={0};STARTUPINFOEXW si={0};
     SECURITY_ATTRIBUTES inherit={sizeof(inherit),NULL,TRUE};
@@ -174,6 +242,7 @@ int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
     reader=CreateFileW(infile,GENERIC_READ,FILE_SHARE_READ,&inherit,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
     if(reader==INVALID_HANDLE_VALUE||!CreatePipe(&pipe_read,&pipe_write,&inherit,4096)||
        !SetHandleInformation(pipe_read,HANDLE_FLAG_INHERIT,0))goto done;
+    if(rpc&&(!CreatePipe(&reply_read,&reply_write,&inherit,4096)||!SetHandleInformation(reply_write,HANDLE_FLAG_INHERIT,0)))goto done;
     job=CreateJobObjectW(NULL,NULL);
     if(!job||!pulse_job_configure(job,1,MEMORY_LIMIT,MEMORY_LIMIT))goto done;
     (void)InitializeProcThreadAttributeList(NULL,2,0,&attr_size);
@@ -182,10 +251,12 @@ int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
     if(!attrs||!InitializeProcThreadAttributeList(attrs,2,0,&attr_size))goto done;
     attrs_initialized=1;
     SECURITY_CAPABILITIES caps={sid,NULL,0,0};
-    HANDLE handles[2]={reader,pipe_write};
+    HANDLE handles[3]={reader,pipe_write,reply_read};
     if(!UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,&caps,sizeof(caps),NULL,NULL)||
-       !UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,sizeof(handles),NULL,NULL))goto done;
-    if(swprintf(command,MAX_PATH+32,L"\"%ls\" --runtime",exe)<0)goto done;
+       !UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,(rpc?3u:2u)*sizeof(HANDLE),NULL,NULL))goto done;
+    if(rpc) {
+        if(swprintf(command,MAX_PATH+80,L"\"%ls\" --runtime-rpc %llu",exe,(unsigned long long)(uintptr_t)reply_read)<0)goto done;
+    } else if(swprintf(command,MAX_PATH+80,L"\"%ls\" --runtime",exe)<0)goto done;
     si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput=reader;si.StartupInfo.hStdOutput=pipe_write;si.StartupInfo.hStdError=pipe_write;
     si.lpAttributeList=attrs;
@@ -193,20 +264,36 @@ int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
     if(!CreateProcessW(exe,command,NULL,NULL,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|
         CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT,environment,dir,&si.StartupInfo,&pi))goto done;
     CloseHandle(reader);reader=INVALID_HANDLE_VALUE;CloseHandle(pipe_write);pipe_write=NULL;
+    if(reply_read){CloseHandle(reply_read);reply_read=NULL;}
     if(!AssignProcessToJobObject(job,pi.hProcess))goto done;
     assigned=1;
     if(!expected_token(pi.hProcess,sid))goto done;
     if(cancel&&cancel(user)){result=PULSE_SANDBOX_CANCELLED;goto done;}
     if(ResumeThread(pi.hThread)!=1)goto done;
     ULONGLONG start=GetTickCount64();
+    RpcReader rpc_reader={.reply=reply_write,.rpc=rpc,.cancel=cancel,.user=user,.deadline=start+timeout_ms};
     for(;;) {
         if(cancel&&cancel(user)){result=PULSE_SANDBOX_CANCELLED;break;}
         if(GetTickCount64()-start>=timeout_ms){result=PULSE_SANDBOX_TIMEOUT;break;}
-        if(!read_output(pipe_read,output,capacity,output_len)){result=PULSE_SANDBOX_OUTPUT;break;}
+        int read_result=rpc?read_rpc_output(pipe_read,&rpc_reader,output,capacity,output_len):
+            (read_output(pipe_read,output,capacity,output_len)?PULSE_SANDBOX_OK:PULSE_SANDBOX_OUTPUT);
+        if(read_result!=PULSE_SANDBOX_OK){result=read_result;break;}
         DWORD wait=WaitForSingleObject(pi.hProcess,10);
         if(wait==WAIT_OBJECT_0) {
             DWORD exit_code=0;
-            if(!read_output(pipe_read,output,capacity,output_len))result=PULSE_SANDBOX_OUTPUT;
+            int read_result=PULSE_SANDBOX_OK;
+            if(rpc) {
+                /* Child is dead: consume only the bounded final output, never
+                 * service a new request after process exit. */
+                DWORD available=0;
+                if(PeekNamedPipe(pipe_read,NULL,0,NULL,&available,NULL)&&available>capacity-*output_len)read_result=PULSE_SANDBOX_OUTPUT;
+                else if(available) {
+                    rpc_reader.calls=16;
+                    read_result=read_rpc_output(pipe_read,&rpc_reader,output,capacity,output_len);
+                }
+                if(rpc_reader.used||!rpc_reader.final)read_result=PULSE_SANDBOX_OUTPUT;
+            } else if(!read_output(pipe_read,output,capacity,output_len))read_result=PULSE_SANDBOX_OUTPUT;
+            if(read_result!=PULSE_SANDBOX_OK)result=read_result;
             else if(!GetExitCodeProcess(pi.hProcess,&exit_code)||exit_code!=0||!*output_len)result=PULSE_SANDBOX_WORKER;
             else result=PULSE_SANDBOX_OK;
             break;
@@ -233,6 +320,8 @@ done:
     if(lock!=INVALID_HANDLE_VALUE)CloseHandle(lock);
     if(pipe_read)CloseHandle(pipe_read);
     if(pipe_write)CloseHandle(pipe_write);
+    if(reply_read)CloseHandle(reply_read);
+    if(reply_write)CloseHandle(reply_write);
     if(input_created&&!DeleteFileW(infile))result=PULSE_SANDBOX_CLEANUP;
     if(exe_created&&!DeleteFileW(exe))result=PULSE_SANDBOX_CLEANUP;
     if(dir_created&&!RemoveDirectoryW(dir))result=PULSE_SANDBOX_CLEANUP;
@@ -241,4 +330,10 @@ done:
     if(descriptor)LocalFree(descriptor);
     if(result!=PULSE_SANDBOX_OK)*output_len=0;
     return result;
+}
+
+int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
+    const unsigned char *input,size_t input_len,unsigned char *output,size_t capacity,
+    size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancel,void *user) {
+    return pulse_sandbox_run_rpc(source,digest,input,input_len,output,capacity,output_len,timeout_ms,cancel,NULL,user);
 }

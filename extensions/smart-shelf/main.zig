@@ -2516,7 +2516,7 @@ test "released Lua plans recheck digest, selection revision, permissions and can
     inst.clipboard_ctx = &mock;
     try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
     mock.open_invoke.?(mock.open_user, 1, null);
-    const definition = "PULSE-SHELF-LUA/1\nuser.lua-demo\n1\nLua copy\nCopy display name\nTray\ncopy\ncopy.name\n" ++ ("0123456789abcdef" ** 4) ++ "\nreturn sdk.plan('copy.name')";
+    const definition = "PULSE-SHELF-LUA/1\nuser.lua-demo\n1\nLua copy\nCopy display name\nTray\ncopy\ncopy.name\n" ++ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ++ "\nreturn sdk.plan('copy.name')";
     try inst.catalog.load("\x01" ++ definition ++ "\x00");
     try std.testing.expect(inst.catalog_prefs.choose("C:\\actions"));
     const entry = inst.catalog.find("user.lua-demo").?;

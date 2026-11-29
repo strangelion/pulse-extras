@@ -124,6 +124,7 @@ pub const Host = struct {
     /// Explicit diagnostics only: query tables, count method pointers and copy
     /// the summary. No methods, registrations or providers are invoked.
     pub fn sdkReport(self: Host, out: []u8) ![]const u8 {
+        @setEvalBranchQuota(100000);
         var len: usize = 0;
         inline for (comptime std.meta.tags(interfaces.Id)) |id| {
             const entry = comptime interfaces.spec(id);
@@ -132,6 +133,15 @@ pub const Host = struct {
             len += line.len;
         }
         return out[0..len];
+    }
+
+    /// Runtime string maps only to a known table, never to a raw pointer.
+    pub fn probeSdkByTag(self: Host, tag: []const u8) ?Probe {
+        @setEvalBranchQuota(100000);
+        inline for (comptime std.meta.tags(interfaces.Id)) |id| {
+            if (std.mem.eql(u8, tag, @tagName(id))) return self.probeSdk(id);
+        }
+        return null;
     }
 
     pub fn queryOptional(self: Host, comptime T: type, name: []const u8, version: u32) Error!?T {
