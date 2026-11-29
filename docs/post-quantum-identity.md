@@ -1,0 +1,7 @@
+# Shared post-quantum identity foundation
+
+`shared/security/go/identity` is a product-neutral, standard-library ML-DSA-65 package (FIPS 204), with tests configured for the existing pinned Go 1.27.4 on Windows and Linux. It exposes bounded key generation, seed import/export, domain-separated sign and verify. It adds no third-party dependency, process, or DLL. Native Zig consumers must use a reviewed native binding or supervised helper when a real use case exists, not a handwritten lattice algorithm.
+
+Share currently uses TLS 1.3 hybrid X25519MLKEM768 with classical ECDSA device certificates and CPace pairing. Existing pin records, identity.dpapi and wire protocols remain unchanged. This module is a primitive, not enabled device authentication. Do not silently replace or regenerate existing identity keys. A future version must explicitly enroll the ML-DSA identity, authenticate it through an independently trusted enrollment channel, persist a purpose-bound seed and versioned peer pin, and require the intended signature scheme for new sessions. No classic-only fallback for peers recorded as PQ-required, no authorization from key verification alone, no claim of fully post-quantum PAKE. Evaluate Go 1.27 TLS/x509 ML-DSA and hybrid identity tradeoffs against pairing, TCP/QUIC and interoperability fixtures before enabling.
+
+References: https://csrc.nist.gov/pubs/fips/204/final ; https://pkg.go.dev/crypto/mldsa ; https://go.dev/doc/go1.27 .

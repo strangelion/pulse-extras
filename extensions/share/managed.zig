@@ -41,6 +41,7 @@ pub const Request = struct {
     remote_source: Field = .{},
     remote_user: Field = .{},
     remote_password: Field = .{},
+    remote_credential_mode: enum { session, save, saved, delete } = .session,
     resume_path: Field = .{},
     clipboard: Field = .{},
     delivery: Field = .{},
@@ -68,11 +69,17 @@ pub const Request = struct {
 
     pub fn validate(self: *const Request) !void {
         const has_auth = self.remote_user.len != 0 or self.remote_password.len != 0;
-        if (has_auth and (self.remote_source.len == 0 or self.remote_user.len == 0 or self.remote_password.len == 0 or self.remote_user.len > 128 or self.remote_password.len > 128 or std.mem.indexOfScalar(u8, self.remote_user.slice(), ':') != null)) return error.InvalidInput;
+        const account_only = self.remote_credential_mode == .saved or self.remote_credential_mode == .delete;
+        if (self.remote_credential_mode != .session and !has_auth) return error.InvalidInput;
+        if (has_auth and (self.remote_source.len == 0 or self.remote_user.len == 0 or (account_only and self.remote_password.len != 0) or (!account_only and self.remote_password.len == 0) or self.remote_user.len > 128 or self.remote_password.len > 128 or std.mem.indexOfScalar(u8, self.remote_user.slice(), ':') != null)) return error.InvalidInput;
         if (self.remote_source.len != 0) {
             const url = self.remote_source.slice();
-            if (self.mode != .send or !self.batch or self.spool.len == 0 or self.source.len != 0 or self.sources.len != 0 or self.clipboard.len != 0 or self.queue_action.len != 0 or self.browse or self.root_service or self.root_connect or self.sync_clipboard) return error.InvalidInput;
+            if (self.mode != .send or !self.batch or (self.spool.len == 0 and self.remote_credential_mode != .delete) or self.source.len != 0 or self.sources.len != 0 or self.clipboard.len != 0 or self.queue_action.len != 0 or self.browse or self.root_service or self.root_connect or self.sync_clipboard) return error.InvalidInput;
             if (!std.mem.startsWith(u8, url, "https://") or url.len <= 8 or std.mem.indexOfAny(u8, url, "?#@\\") != null) return error.InvalidInput;
+        }
+        if (self.remote_credential_mode == .delete) {
+            if (self.store.len == 0 or self.spool.len != 0 or self.bind.len != 0 or self.peer.len != 0 or self.paired.len != 0 or self.quic or self.routed or self.advertise) return error.InvalidInput;
+            return;
         }
         switch (self.mode) {
             .interfaces => return,
@@ -482,7 +489,7 @@ const Output = struct {
             return;
         }
         if (std.mem.eql(u8, line, "REMOTEINPUT")) {
-            if (request.remote_source.len == 0 or request.remote_user.len == 0 or request.remote_password.len == 0 or self.remote_input_sent or self.waiting or cancelled(ctx)) return error.OutputProtocol;
+            if (request.remote_source.len == 0 or request.remote_user.len == 0 or self.remote_input_sent or self.waiting or cancelled(ctx)) return error.OutputProtocol;
             // Only after the user approved the preceding remote fetch prompt.
             const answer = decisions.answer.load(.acquire);
             if (self.generation != 1 or answer != 3) return error.OutputProtocol;
@@ -695,8 +702,9 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
                 if (request.sources.len != 0) try command.pair("--sources", request.sources.slice());
                 if (request.remote_source.len != 0) {
                     try command.pair("--remote-source", request.remote_source.slice());
-                    try command.pair("--source-cache", request.spool.slice());
+                    if (request.spool.len != 0) try command.pair("--source-cache", request.spool.slice());
                     if (request.remote_user.len != 0) try command.arg("--remote-basic-auth");
+                    if (request.remote_credential_mode != .session) try command.pair("--remote-credential-mode", @tagName(request.remote_credential_mode));
                 }
                 if (request.clipboard.len != 0) try command.pair("--clipboard", request.clipboard.slice());
                 if (request.browse) try command.arg("--share-root");
@@ -941,4 +949,33 @@ test "remote credential fields are session-only and require both halves" {
     request.clearRemoteCredentials();
     try std.testing.expectEqual(@as(usize, 0), request.remote_password.len);
     try std.testing.expectEqual(@as(u8, 0), request.remote_password.bytes[0]);
+}
+
+test "saved remote credentials are explicit and deletion needs no peer or spool" {
+    const request = try std.testing.allocator.create(Request);
+    defer std.testing.allocator.destroy(request);
+    request.* = .{};
+    defer request.clearRemoteCredentials();
+    request.mode = .send;
+    request.batch = true;
+    try request.store.set("identity");
+    try request.remote_source.set("https://example.test/a/file.bin");
+    request.remote_credential_mode = .delete;
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.remote_user.set("user");
+    try request.validate();
+    try request.remote_password.set("secret");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    request.remote_password = .{};
+    request.remote_credential_mode = .saved;
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.bind.set("127.0.0.1");
+    try request.peer.set("127.0.0.1:12345");
+    try request.paired.set("peer");
+    try request.spool.set("spool");
+    try request.validate();
+    request.remote_credential_mode = .save;
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.remote_password.set("secret");
+    try request.validate();
 }

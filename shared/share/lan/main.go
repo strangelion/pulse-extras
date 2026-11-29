@@ -162,11 +162,18 @@ func sender(ctx context.Context,c console,args []string) error {
 	peer:=f.String("peer","","numeric receiver IP:port")
 	source:=f.String("source","","explicit local source file")
 	remoteSource:=f.String("remote-source","","explicit HTTPS/WebDAV file URL; no credentials or query")
-	remoteAuth:=f.Bool("remote-basic-auth",false,"session-only HTTPS Basic credentials via managed input pipe")
+	remoteAuth:=f.Bool("remote-basic-auth",false,"HTTPS Basic credential input via managed pipe")
+	remoteCredential:=f.String("remote-credential-mode","session","session, save, saved, or delete; explicit managed action")
 	sourceCache:=f.String("source-cache","","existing protected local spool for a remote source")
 	store:=f.String("store","","existing user-private device store")
 	paired:=f.String("paired","","explicit saved peer label")
 	if err:=noExtra(f,args);err!=nil{return err}
+	if *remoteCredential!="session"&&*remoteCredential!="save"&&*remoteCredential!="saved"&&*remoteCredential!="delete"{return errors.New("invalid credential action")}
+	if *remoteCredential!="session"&&(!*remoteAuth||*remoteSource==""||!isManaged(ctx)){return errors.New("credential action requires explicit managed input")}
+	if *remoteCredential=="delete"{
+		if !*batch||*source!=""||*sources!=""||*queue!=""||*rootService||*syncClip||*clip!=""||*browse||*sourceCache!=""{return errors.New("invalid local credential action")}
+		return deleteRemoteCredentialCLI(ctx,c,*store,*remoteSource)
+	}
 	if *remoteSource!=""{
 		if !*batch||*sourceCache==""||*source!=""||*sources!=""||*queue!=""||*rootService||*syncClip||*clip!=""||*browse{
 			return errors.New("remote source requires an exclusive batch send and private cache")
@@ -193,7 +200,7 @@ func sender(ctx context.Context,c console,args []string) error {
 		if !*batch||*source!=""||*sources!=""||*browse{return errors.New("invalid clipboard sync options")}
 		return clipboardSyncCLI(ctx,c,b,addr,0,*store,*paired,*clip,*useQUIC,false)
 	}
-	if *remoteSource!=""{return sendRemoteBatchCLI(ctx,c,b,addr,*store,*paired,*remoteSource,*sourceCache,*remoteAuth,*useQUIC,*channels)}
+	if *remoteSource!=""{return sendRemoteBatchCLI(ctx,c,b,addr,*store,*paired,*remoteSource,*sourceCache,*remoteAuth,*remoteCredential,*useQUIC,*channels)}
 	if *batch{return sendBatchCLI(ctx,c,b,addr,*store,*paired,*source,*sources,*clip,*browse,*useQUIC,*channels)}
 	if *sources!=""||*clip!=""||*browse{return errors.New("content options require --batch")}
 	if err:=auditBatchSource(*source);err!=nil{return err}

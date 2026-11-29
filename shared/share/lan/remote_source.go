@@ -138,7 +138,7 @@ func materializeRemoteAuth(ctx context.Context,client *http.Client,u *url.URL,le
 	}},cleanup,nil
 }
 
-func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,store,label,raw,cache string,basic,quic bool,channels int)error{
+func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,store,label,raw,cache string,basic bool,credentialMode string,quic bool,channels int)error{
 	u,leaf,err:=remoteFileURL(raw);if err!=nil{return err}
 	if store==""||label==""{return errors.New("batch requires a saved peer")}
 	limit,_,err:=batchChannelLimit(channels);if err!=nil{return err}
@@ -147,7 +147,10 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 	if err:=check(ctx);err!=nil{return err}
 	if err:=auditPrivateDirectory(cache);err!=nil{return errors.New("remote source cache unavailable")}
 	// No URL path, token or server response in diagnostics.
-	answer,err:=c.prompt("OFFER fetch one explicitly entered HTTPS file into private temporary storage and send to the selected paired device? Enter yes:")
+	prompt:="OFFER fetch one explicitly entered HTTPS file into private temporary storage and send to the selected paired device? Enter yes:"
+	if credentialMode=="save"{prompt="OFFER fetch and verify the HTTPS file, save or replace its scoped Windows-protected credential, then send to the selected paired device? Enter yes:"}
+	if credentialMode=="saved"{prompt="OFFER use the saved credential for this HTTPS directory/account, fetch and verify the file, then send to the selected paired device? Enter yes:"}
+	answer,err:=c.prompt(prompt)
 	if err!=nil{return err}
 	if answer!="yes"{return errors.New("remote source declined")}
 	if err:=check(ctx);err!=nil{return err}
@@ -156,7 +159,12 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 		if !isManaged(ctx){return errors.New("remote authentication requires managed input")}
 		line,err:=c.prompt("REMOTEINPUT")
 		if err!=nil{return err}
-		parsed,err:=parseRemoteBasic(line)
+		var parsed remoteBasic
+		if credentialMode=="saved"{
+			account,e:=parseRemoteAccount(line);if e!=nil{return e}
+			defer clear(account)
+			parsed,err=loadRemoteCredential(store,u,account)
+		}else{parsed,err=parseRemoteBasic(line)}
 		if err!=nil{return err}
 		auth=&parsed
 		defer auth.clear()
@@ -165,9 +173,15 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 	defer closeHTTP()
 	fmt.Println("REMOTE SOURCE fetching and verifying selected file")
 	s,cleanup,err:=materializeRemoteAuth(ctx,client,u,leaf,func(size int64)(*os.File,func(),error){return createRemoteCache(cache,size)},auth)
-	if auth!=nil{auth.clear()}
 	if err!=nil{return err}
 	defer cleanup()
+	if err:=check(ctx);err!=nil{return err}
+	if credentialMode=="save"{
+		if auth==nil{return errors.New("missing remote credential")}
+		if err:=saveRemoteCredential(store,u,*auth);err!=nil{return err}
+		fmt.Println("REMOTE SOURCE credential saved")
+	}
+	if auth!=nil{auth.clear()}
 	if err:=check(ctx);err!=nil{return err}
 	link,err:=openBatchSender(ctx,b,addr,id,pin,quic);if err!=nil{return err}
 	defer link.close()

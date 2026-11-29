@@ -14,9 +14,9 @@ Use `shared/security/secret_protection.zig` (build import `secret_protection`) f
 
 VCS uses the existing exact purpose strings and existing HKCU schemas. Share pairing identity keeps its unscoped legacy DPAPI blob for compatibility; only the existing identity wrappers call LegacyUnscoped. Do not use it for new credentials. No existing pairing or approval migration is needed. The two language bindings deliberately use their existing native toolchains; no shared process, extra DLL or new third-party dependency is required.
 
-## Future credential storage (not yet implemented)
+## Product credential storage
 
-Product code owns a private, bounded store and explicit remember-password consent. Scope by product, protocol, canonical hostname, port and account (including tenant/path where required); encode unambiguously, validate the protected record matches the lookup identity, and bind it to the DPAPI purpose with a stable domain-separated identifier. Never log secrets or include them in command lines, URLs, wire manifests, exports or telemetry. Use explicit save/replace/delete operations, safe publication, strict permissions, and no implicit credential sharing between plugins. Never derive authorization from successful decryption. No automatic saving by this change.
+Product code owns a private, bounded store and explicit remember-password consent. Scope by product, protocol, canonical hostname, port and account (including tenant/path where required); encode unambiguously, validate the protected record matches the lookup identity, and bind it to the DPAPI purpose with a stable domain-separated identifier. Never log secrets or include them in command lines, URLs, wire manifests, exports or telemetry. Use explicit save/replace/delete operations, safe publication, strict permissions, and no implicit credential sharing between plugins. Never derive authorization from successful decryption. Share remote HTTPS Basic now consumes this contract through explicit save/use/delete actions. Other products do not inherit access. No automatic saving.
 
 macOS Keychain and Linux Secret Service are future platform adapters. Return unavailable until implemented. Argon2id with random per-record salt belongs to password verification or separately designed master-password encrypted exports, not reversible local DPAPI storage.
 

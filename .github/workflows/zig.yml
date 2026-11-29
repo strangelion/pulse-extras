@@ -126,6 +126,15 @@ jobs:
         run: |
           cp shared/share/pake/target/release/pulse-share-pake.exe zig-out/bin/pulse-share-pake.exe
           python shared/share/pake/collect_notices.py zig-out/bin/pulse-share-pake-notices.txt
+      - name: Test shared post-quantum identity primitives
+        if: (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'share')
+        working-directory: shared/security/go
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOFLAGS: -mod=readonly
+          CGO_ENABLED: '0'
+        run: go test -count=1 -timeout=60s ./...
       - name: Test Share LAN protocol, mutual TLS and CPace
         if: (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'share')
         working-directory: shared/share/lan
