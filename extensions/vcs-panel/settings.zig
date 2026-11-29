@@ -1996,10 +1996,7 @@ pub const Settings = struct {
 
     fn pollProject(self: *Settings) !void {
         const task = if (self.project_task) |*value| value else return;
-        if (!task.occupied()) return;
-        const state = try task.poll();
-        if (!state.terminal()) return;
-        try task.releaseTerminal();
+        const state = (try task.pollReleasedTerminal()) orelse return;
         if (self.grant_job) |job| {
             self.grant_job = null;
             self.grant_revoke_pending = false;
@@ -2477,10 +2474,7 @@ pub const Settings = struct {
 
     fn pollBrowser(self: *Settings) !void {
         const task = if (self.browser) |*value| value else return;
-        if (!task.occupied()) return;
-        const state = try task.poll();
-        if (!state.terminal()) return;
-        try task.releaseTerminal();
+        const state = (try task.pollReleasedTerminal()) orelse return;
         const job = self.external_job orelse return error.State;
         defer {
             self.external_job = null;

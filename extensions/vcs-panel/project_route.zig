@@ -9,11 +9,16 @@ const identity = @import("vcs_identity");
 const approval = @import("vcs_approval");
 const contract = @import("vcs_provider");
 const diag = @import("pulse_diagnostics");
+const path_syntax = @import("path_syntax");
 
 pub fn ordinaryHostPath(raw_path: []const u8) ?[]const u8 {
     const prefix = "\\\\?\\";
-    if (@import("builtin").os.tag != .windows or !std.mem.startsWith(u8, raw_path, prefix))
+    if (@import("builtin").os.tag != .windows)
         return if (approval.strictPath(raw_path)) raw_path else null;
+    const parsed = path_syntax.parseWindows(raw_path) orelse return null;
+    if (parsed.kind == .windows_drive)
+        return if (approval.strictPath(raw_path)) raw_path else null;
+    if (parsed.kind != .windows_extended_drive) return null;
     // The selection API preserves Win32 extended drive spelling. The
     // navigation API uses the equivalent ordinary drive path. Reject
     // names whose interpretation changes when the prefix is removed.
