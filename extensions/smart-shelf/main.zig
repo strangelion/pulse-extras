@@ -35,6 +35,7 @@ const async_host = @import("pulse_async_host");
 const file_job = @import("profile_job.zig");
 const catalog_mod = @import("catalog.zig");
 const catalog_job = @import("catalog_job.zig");
+const sdk_actions = @import("sdk_actions.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -76,6 +77,7 @@ const action_catalog_bind = "shelf.catalog_bind";
 const action_catalog_run = "shelf.catalog_run";
 const action_catalog_export = "shelf.catalog_export";
 const action_catalog_forget = "shelf.catalog_forget";
+const action_sdk_report = "shelf.sdk_report";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -116,6 +118,7 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_catalog_run),
     abi.view(action_catalog_export),
     abi.view(action_catalog_forget),
+    abi.view(action_sdk_report),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -124,7 +127,7 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [47]ui_model.Node = undefined,
+    nodes: [48]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     shortcut_buf: [160]u8 = @splat(0),
@@ -280,6 +283,7 @@ const PanelFrame = struct {
         self.nodes[44].enabled = .{ .present = 1, .value = @intFromBool(selected != null and inst.evaluateAction(selected.?.idText()).enabled and !inst.fileBusy()) };
         self.nodes[45].enabled = .{ .present = 1, .value = @intFromBool(selected != null) };
         self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
+        self.nodes[47] = ui_model.button("复制宿主 SDK 接口及版本报告", action_sdk_report);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -328,6 +332,7 @@ const PanelFrame = struct {
             action_catalog_run,
             action_catalog_export,
             action_catalog_forget,
+            action_sdk_report,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -747,6 +752,18 @@ pub const Instance = struct {
         self.refreshPanel();
     }
 
+    fn copySdkReport(self: *Instance) void {
+        self.closeWheel();
+        var buffer: [4096]u8 = undefined;
+        const report = self.host.sdkReport(&buffer) catch {
+            self.setStatus("SDK 报告超出缓冲区");
+            self.refreshPanel();
+            return;
+        };
+        self.setStatus(if (self.writeClipboard(report)) "已复制宿主 SDK 报告；接口可查询不等于调用已授权" else "无法复制 SDK 报告");
+        self.refreshPanel();
+    }
+
     fn catalogCommand(self: *Instance, id: []const u8) void {
         if (std.mem.eql(u8, id, action_catalog_dir)) {
             self.chooseCatalog();
@@ -890,7 +907,8 @@ pub const Instance = struct {
     }
 
     fn dispatchLocal(self: *Instance, id: []const u8) bool {
-        return self.invokeAction(id) == .completed;
+        const result = self.invokeAction(id);
+        return result == .completed or result == .submitted;
     }
 
     fn invokeAction(self: *Instance, id: []const u8) catalog_mod.Result {
@@ -903,12 +921,61 @@ pub const Instance = struct {
             .copy => self.executeCopy(entry.argument == .name),
             .select => self.selectNext(),
             .refresh => self.refreshTray(),
+            .context_copy, .collect, .reveal, .search => return self.invokeHostAction(entry.operation, entry.argument),
         } else switch (action_sdk.Action.parse(id) orelse return .refused) {
             .copy_path => self.executeCopy(false),
             .select_next => self.selectNext(),
             .refresh => self.refreshTray(),
         };
         return if (ok) .completed else .failed;
+    }
+
+    fn invokeHostAction(self: *Instance, operation: catalog_mod.Operation, argument: catalog_mod.Argument) catalog_mod.Result {
+        self.closeWheel();
+        const result: catalog_mod.Result = blk: {
+            switch (operation) {
+                .context_copy, .collect => {
+                    var path: sdk_actions.Path = .{};
+                    sdk_actions.readContext(self.host, argument == .selection_path, &path) catch break :blk .refused;
+                    if (operation == .context_copy) break :blk if (self.writeClipboard(path.value())) .completed else .failed;
+                    if (!action_sdk.validateDrop(&.{abi.view(path.value())})) break :blk .refused;
+                    const tray = self.host.sdk(.tray_v1) catch break :blk .refused;
+                    tray_mod.collectCopy(tray, &.{abi.view(path.value())}) catch break :blk .failed;
+                    break :blk .submitted;
+                },
+                .reveal, .search => {
+                    const ids = self.selection.selectedIds();
+                    if (ids.len != 1) break :blk .refused;
+                    const item = self.tray_view.findById(ids[0]) orelse break :blk .refused;
+                    // Host navigation can reenter the owner; copy before invoking.
+                    var path: [4096]u8 = undefined;
+                    const source = if (operation == .reveal) self.tray_view.pathOf(item.*) else self.tray_view.nameOf(item.*);
+                    if (source.len == 0 or source.len > path.len) break :blk .refused;
+                    @memcpy(path[0..source.len], source);
+                    if (operation == .reveal) {
+                        sdk_actions.reveal(self.host, path[0..source.len]) catch break :blk .failed;
+                    } else {
+                        sdk_actions.search(self.host, path[0..source.len]) catch break :blk .failed;
+                    }
+                    break :blk .submitted;
+                },
+                else => break :blk .refused,
+            }
+        };
+        if (!self.active or self.destroyed) return result;
+        self.setStatus(switch (result) {
+            .completed => "已完成宿主上下文复制",
+            .submitted => "宿主接受请求；不代表后续操作已完成",
+            .refused => "宿主接口、当前上下文或权限不满足要求",
+            .failed => "宿主操作失败",
+        });
+        self.island.signal(switch (result) {
+            .completed => 2,
+            .submitted => 5,
+            .refused, .failed => 3,
+        });
+        self.refreshPanel();
+        return result;
     }
 
     fn importActionPlan(self: *Instance) void {
@@ -1112,6 +1179,16 @@ pub const Instance = struct {
         const base_id = if (catalog_mod.validId(action_id)) blk: {
             const e = self.catalog.find(action_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
             if (self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(e.digest)) return shelf.action.Capability.deny(.policy_denied);
+            switch (e.operation) {
+                .context_copy => return if (sdk_actions.contextAvailable(self.host, e.argument == .selection_path)) shelf.action.Capability.allow() else shelf.action.Capability.deny(.provider_unavailable),
+                .collect => {
+                    const table = self.host.sdk(.tray_v1) catch return shelf.action.Capability.deny(.provider_unavailable);
+                    return if (table.collect != null and sdk_actions.contextAvailable(self.host, true)) shelf.action.Capability.allow() else shelf.action.Capability.deny(.provider_unavailable);
+                },
+                .reveal => if (!sdk_actions.revealAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable),
+                .search => if (!sdk_actions.searchAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable),
+                else => {},
+            }
             break :blk e.baseId();
         } else action_id;
         const desc = self.registry.find(base_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
@@ -1596,7 +1673,7 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     }
     const id = self.wheel_config.idAt(slot);
     if (!self.evaluateAction(id).enabled) return -1;
-    const needs_selection = if (self.catalog.find(id)) |entry| entry.operation == .copy else std.mem.eql(u8, id, action_copy_path);
+    const needs_selection = if (self.catalog.find(id)) |entry| (entry.operation == .copy or entry.operation == .reveal or entry.operation == .search) else std.mem.eql(u8, id, action_copy_path);
     if (needs_selection) {
         _ = self.wheel_ticket.revalidateForSurface(self.owner_epoch, self.reducer.surface_generation, &self.tray_view) catch return -1;
         if (!std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
@@ -1610,7 +1687,9 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
     const panel = self.panel orelse return;
     if (panel.id != panel_id) return;
     const id = abi.slice(command) orelse return;
-    if (std.mem.startsWith(u8, id, "shelf.catalog_")) {
+    if (std.mem.eql(u8, id, action_sdk_report)) {
+        self.copySdkReport();
+    } else if (std.mem.startsWith(u8, id, "shelf.catalog_")) {
         self.catalogCommand(id);
     } else if (std.mem.eql(u8, id, action_copy_path)) {
         self.executeCopyPath();
@@ -2214,6 +2293,7 @@ test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(file_job);
     std.testing.refAllDecls(catalog_mod);
     std.testing.refAllDecls(catalog_job);
+    std.testing.refAllDecls(sdk_actions);
 }
 
 test "custom action requires exact grant, uses real clipboard provider and preserves independent slot bytes" {

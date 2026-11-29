@@ -75,3 +75,17 @@ allowlist via isolated Lua; the current Lua authoring helper remains inert.
 Code gates: schema/size/duplicate/permission tests, grant digest invalidation,
 stable bindings, local consent roundtrip, mock provider call and native
 directory fixture. Real Pulse and external client acceptance is S4.
+
+## Additive SDK 1 host actions
+
+See `PULSE-SDK-BOUNDARIES.md` for all upstream interfaces, versions and methods. The explicit SDK report in Smart Shelf copies actual runtime table availability and pointer counts, without calling methods. New exact pairs:
+
+| Operation | Argument | Permission |
+| --- | --- | --- |
+| context_copy | directory | context_clipboard |
+| context_copy | selection_path | context_clipboard |
+| collect | selection_path | context_tray_collect |
+| reveal | path | host_reveal |
+| search | name | host_search |
+
+Context copy uses the live loaded host directory or exactly one host selected path; copy collection is limited to one ordinary local selected path. Reveal/search use the currently selected tray item and validate the latched wheel selection when invoked from the wheel. `submitted` means host accepted a request, not final completion. SDK table availability is not authorization. Existing definitions remain compatible. Native query coverage is complete for the pinned published ABI; no arbitrary callback, raw pointer or unsupported script capability is exposed.

@@ -5,10 +5,10 @@ pub const max_record = 1024;
 pub const scan_capacity = 1 + max_actions * (max_record + 1);
 pub const max_directory = 2048;
 pub const Digest = [32]u8;
-pub const Operation = enum { copy, select, refresh };
-pub const Argument = enum { path, name, next, none };
-pub const Permission = enum { clipboard_write, tray_selection, tray_read };
-pub const Result = enum { completed, refused, failed };
+pub const Operation = enum { copy, select, refresh, context_copy, collect, reveal, search };
+pub const Argument = enum { path, name, next, none, directory, selection_path };
+pub const Permission = enum { clipboard_write, tray_selection, tray_read, context_clipboard, context_tray_collect, host_reveal, host_search };
+pub const Result = enum { completed, refused, failed, submitted };
 pub const sdk_version: u32 = 1;
 
 pub fn validId(id: []const u8) bool {
@@ -68,6 +68,8 @@ pub const Entry = struct {
             .copy => "shelf.copy_path",
             .select => "shelf.select_next",
             .refresh => "shelf.refresh",
+            .reveal, .search => "shelf.copy_path",
+            .context_copy, .collect => "",
         };
     }
     pub fn matches(self: *const Entry, query: []const u8) bool {
@@ -95,6 +97,10 @@ pub const Entry = struct {
             .copy => if ((e.argument != .path and e.argument != .name) or e.permission != .clipboard_write) return error.InvalidManifest,
             .select => if (e.argument != .next or e.permission != .tray_selection) return error.InvalidManifest,
             .refresh => if (e.argument != .none or e.permission != .tray_read) return error.InvalidManifest,
+            .context_copy => if ((e.argument != .directory and e.argument != .selection_path) or e.permission != .context_clipboard) return error.InvalidManifest,
+            .collect => if (e.argument != .selection_path or e.permission != .context_tray_collect) return error.InvalidManifest,
+            .reveal => if (e.argument != .path or e.permission != .host_reveal) return error.InvalidManifest,
+            .search => if (e.argument != .name or e.permission != .host_search) return error.InvalidManifest,
         }
         if (lines.next()) |tail| {
             if (tail.len != 0 or lines.next() != null) return error.InvalidManifest;
@@ -265,4 +271,11 @@ test "local consent persistence and disabled state" {
     try std.testing.expect(restored.index(digest) != null and !restored.enabled(digest));
     try std.testing.expect(restored.choose("D:\\other"));
     try std.testing.expect(restored.index(digest) == null);
+}
+
+test "host action permission pairs are exact" {
+    const e = try Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.host-dir\n1\nDirectory\nCopy current directory\nHost\ncopy\ncontext_copy\ndirectory\ncontext_clipboard\n");
+    try std.testing.expectEqual(Operation.context_copy, e.operation);
+    try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.host-dir\n1\nDirectory\nCopy current directory\nHost\ncopy\ncontext_copy\ndirectory\nclipboard_write\n"));
+    try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.collect\n1\nCollect\nCollect selected item\nHost\ncopy\ncollect\npath\ncontext_tray_collect\n"));
 }

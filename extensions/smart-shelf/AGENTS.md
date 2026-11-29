@@ -84,3 +84,5 @@ Profile V3 adds key, modifiers and effect to the V2 fields: motion,theme,opacity
 ## Declaration SDK 1 (S2)
 
 Read packaged `ACTION-SDK.md` and `copy-name.shelf-action`. Author inert UTF-8 action definitions in the chosen local directory; new/edited files are scanned without rebuilding DLL. Approval is per exact SHA-256; external definitions and portable profiles never grant permissions. Use only documented typed operations. Separate Lua authoring helper remains unchanged until S3.
+
+For upstream interface authoring read `PULSE-SDK-BOUNDARIES.md`; `pulse_host.Host.sdk` is the shared typed native adapter, and `probeSdk`/`sdkReport` only query tables. Never expose raw ABI or generic FFI to actions. Use documented additive SDK 1 operation/argument/permission pairs, retain owner lifetime and do not equate accepted requests to terminal completion.

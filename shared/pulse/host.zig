@@ -8,6 +8,7 @@
 const std = @import("std");
 const raw = @import("pulse_raw");
 const abi = @import("pulse_abi");
+pub const interfaces = @import("interfaces.zig");
 
 pub const Error = error{
     Argument,
@@ -85,6 +86,52 @@ pub const Host = struct {
         if (out.size < @sizeOf(T)) return error.Abi;
         if (out.version < version) return error.Abi;
         return out;
+    }
+
+    /// Typed access to every public interface version. Native owner code only.
+    /// Permission, callback lifetime and thread contracts still apply.
+    pub fn sdk(self: Host, comptime id: interfaces.Id) Error!interfaces.Table(id) {
+        const entry = comptime interfaces.spec(id);
+        return self.query(entry.table, entry.name, entry.version);
+    }
+
+    pub const Probe = struct {
+        state: enum { available, unavailable, incompatible, denied, error_other },
+        version: u32 = 0,
+        present: usize = 0,
+        total: usize = 0,
+    };
+
+    /// A returned table does not imply permission to invoke any method.
+    pub fn probeSdk(self: Host, comptime id: interfaces.Id) Probe {
+        const entry = comptime interfaces.spec(id);
+        const table = self.sdk(id) catch |err| return .{
+            .state = switch (err) {
+                error.Unavailable => .unavailable,
+                error.Abi => .incompatible,
+                error.Permission => .denied,
+                else => .error_other,
+            },
+            .total = entry.methods.len,
+        };
+        var count: usize = 0;
+        inline for (entry.methods) |method| {
+            if (@field(table, method) != null) count += 1;
+        }
+        return .{ .state = .available, .version = table.version, .present = count, .total = entry.methods.len };
+    }
+
+    /// Explicit diagnostics only: query tables, count method pointers and copy
+    /// the summary. No methods, registrations or providers are invoked.
+    pub fn sdkReport(self: Host, out: []u8) ![]const u8 {
+        var len: usize = 0;
+        inline for (std.meta.tags(interfaces.Id)) |id| {
+            const entry = comptime interfaces.spec(id);
+            const probe = self.probeSdk(id);
+            const line = try std.fmt.bufPrint(out[len..], "{s} v{d}: {s}; returned={d}; methods={d}/{d}; policy={s}\n", .{ entry.name, entry.version, @tagName(probe.state), probe.version, probe.present, probe.total, @tagName(entry.policy) });
+            len += line.len;
+        }
+        return out[0..len];
     }
 
     pub fn queryOptional(self: Host, comptime T: type, name: []const u8, version: u32) Error!?T {
@@ -169,4 +216,34 @@ fn fakeQuery(_: ?*anyopaque, name: abi.StringView, version: u32, out_table: ?*an
     const out: *FakeTable = @ptrCast(@alignCast(out_table orelse return abi.error_argument));
     out.* = .{ .size = @sizeOf(FakeTable), .version = 1, .context = null, .marker = 7 };
     return abi.ok;
+}
+
+
+fn sdkProbeQuery(_: ?*anyopaque, name: abi.StringView, version: u32, output: ?*anyopaque, size: u32) callconv(.c) abi.Status {
+    const value = abi.slice(name) orelse return abi.error_argument;
+    if (!std.mem.eql(u8, value, raw.PULSE_CONTEXT_INTERFACE_NAME) or version != 1) return abi.error_unavailable;
+    if (size != @sizeOf(raw.PulseContextV1)) return abi.error_argument;
+    const table: *raw.PulseContextV1 = @ptrCast(@alignCast(output orelse return abi.error_argument));
+    table.* = .{ .size = @sizeOf(raw.PulseContextV1), .version = 1, .get = &sdkProbeGet };
+    return abi.ok;
+}
+
+fn sdkProbeGet(_: ?*anyopaque, _: raw.PulseContextChangeFn, _: ?*anyopaque) callconv(.c) abi.Status {
+    return abi.error_state;
+}
+
+test "all typed SDK versions compile; report queries without calling methods" {
+    const host = try Host.init(&.{ .size = @sizeOf(abi.HostV1), .version = 1, .context = null, .query_interface = &sdkProbeQuery });
+    const context = host.probeSdk(.context_v1);
+    try std.testing.expectEqual(@as(usize, 1), context.present);
+    try std.testing.expectEqual(@as(usize, 4), context.total);
+    try std.testing.expectEqual(@as(u32, 1), context.version);
+    const table = try host.sdk(.context_v1);
+    try std.testing.expect(table.get != null and table.get_selection == null);
+    try std.testing.expectError(error.Unavailable, host.sdk(.workbench_v3));
+    var buffer: [4096]u8 = undefined;
+    const report = try host.sdkReport(&buffer);
+    try std.testing.expect(std.mem.indexOf(u8, report, "pulse.context v1: available; returned=1; methods=1/4") != null);
+    try std.testing.expect(std.mem.indexOf(u8, report, "pulse.fileops v4: unavailable") != null);
+    try std.testing.expectEqual(std.meta.tags(interfaces.Id).len, std.mem.count(u8, report, "\n"));
 }
