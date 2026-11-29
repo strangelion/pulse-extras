@@ -517,7 +517,7 @@ fn cachePreview(io: std.Io, private: [:0]const u16, source: []const u8, out: []u
     if (!std.mem.eql(u8, png[0..8], &.{ 137, 80, 78, 71, 13, 10, 26, 10 })) return error.InvalidPreview;
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(png[0..size], &digest, .{});
-    const name = std.fmt.bytesToHex(digest, .lower) ++ ".png";
+    const name: [68]u8 = (std.fmt.bytesToHex(digest, .lower) ++ ".png").*;
     var root_bytes: [4096]u8 = undefined;
     const root_len = try std.unicode.utf16LeToUtf8(&root_bytes, private);
     const root_path = root_bytes[0..root_len];
