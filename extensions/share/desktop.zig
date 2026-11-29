@@ -37,7 +37,7 @@ const field_names = view.fields;
 const initial_request: managed.Request = .{};
 const Section = enum { send, receive, network, storage, address, join };
 
-const Service = enum { clipboard_send, clipboard_receive, directory_host };
+const Service = enum { clipboard_send, clipboard_receive, clipboard_duplex_send, clipboard_duplex_receive, directory_host };
 const services = [_]struct {
     service: Service,
     command: []const u8,
@@ -47,6 +47,8 @@ const services = [_]struct {
 }{
     .{ .service = .clipboard_send, .command = "share-sync-send", .title = "自动发送剪贴板", .caption = "sync-send-caption", .enabled = "sync-send-enabled" },
     .{ .service = .clipboard_receive, .command = "share-sync-receive", .title = "自动接收剪贴板", .caption = "sync-receive-caption", .enabled = "sync-receive-enabled" },
+    .{ .service = .clipboard_duplex_send, .command = "share-sync-duplex-send", .title = "双向剪贴板连接", .caption = "duplex-send-caption", .enabled = "duplex-send-enabled" },
+    .{ .service = .clipboard_duplex_receive, .command = "share-sync-duplex-receive", .title = "双向剪贴板监听", .caption = "duplex-receive-caption", .enabled = "duplex-receive-enabled" },
     .{ .service = .directory_host, .command = "share-directory-service", .title = "只读目录服务", .caption = "directory-caption", .enabled = "directory-enabled" },
 };
 
@@ -718,7 +720,8 @@ const Instance = struct {
                 if (std.mem.eql(u8, next.queue_action, "list")) try self.readField("browse-offset", &next.browse_offset);
                 if (std.mem.eql(u8, next.queue_action, "discard") and next.queue_id.len == 0) return error.Argument;
             }
-            next.sync_clipboard = std.mem.eql(u8, batch_action, "share-sync-send") or std.mem.eql(u8, batch_action, "share-sync-receive");
+            next.sync_duplex = std.mem.eql(u8, batch_action, "share-sync-duplex-send") or std.mem.eql(u8, batch_action, "share-sync-duplex-receive");
+            next.sync_clipboard = next.sync_duplex or std.mem.eql(u8, batch_action, "share-sync-send") or std.mem.eql(u8, batch_action, "share-sync-receive");
             next.root_service = std.mem.eql(u8, batch_action, "share-directory-service");
             next.root_connect = std.mem.eql(u8, batch_action, "share-directory-connect");
             if (!local_remote_action and !local_queue_action and !std.mem.eql(u8, batch_action, "share-send-selection") and !std.mem.eql(u8, batch_action, "share-receive-selection")) {
@@ -730,7 +733,7 @@ const Instance = struct {
                 if (value.len != 0 and !next.quic and !next.routed and !std.mem.eql(u8, value, "tcp")) return error.Argument;
                 try self.readField("channels", &next.channels);
             }
-            if (std.mem.eql(u8, batch_action, "share-clipboard-send") or std.mem.eql(u8, batch_action, "share-sync-send")) {
+            if (std.mem.eql(u8, batch_action, "share-clipboard-send") or std.mem.eql(u8, batch_action, "share-sync-send") or std.mem.eql(u8, batch_action, "share-sync-duplex-send")) {
                 try self.readClipboardKind("send-clipboard-kind", &next.clipboard);
                 if (next.clipboard.len == 0) return error.Argument;
             } else if (std.mem.eql(u8, batch_action, "share-remote-send") or std.mem.eql(u8, batch_action, "share-remote-save") or std.mem.eql(u8, batch_action, "share-remote-saved") or local_remote_action or tree_remote) {
@@ -749,7 +752,7 @@ const Instance = struct {
                 if (list_remote) try self.readField("remote-list-offset", &next.browse_offset);
                 if (next.remote_source.len == 0 or (!local_remote_action and next.spool.len == 0)) return error.Argument;
             } else if (mode == .send and !queue_manage_only) next.sources = self.selected_batch;
-            if (std.mem.eql(u8, batch_action, "share-clipboard-receive") or std.mem.eql(u8, batch_action, "share-sync-receive")) {
+            if (std.mem.eql(u8, batch_action, "share-clipboard-receive") or std.mem.eql(u8, batch_action, "share-sync-receive") or std.mem.eql(u8, batch_action, "share-sync-duplex-receive")) {
                 next.clipboard_receive = true;
                 try self.readClipboardKind("receive-clipboard-kind", &next.clipboard);
                 if (next.sync_clipboard) {
@@ -1040,9 +1043,10 @@ const Instance = struct {
         const send_cards = try temporary.alloc(ui.Node, 2);
         send_cards[0] = view.group("source-card", "待发送内容", source_card);
         send_cards[1] = view.group("target-card", "接收设备", target_card);
-        const send_clipboard_actions = try temporary.alloc(ui.Node, 2);
+        const send_clipboard_actions = try temporary.alloc(ui.Node, 3);
         send_clipboard_actions[0] = view.button("发送剪贴板", "share-clipboard-send", "standard", "state.idle");
         send_clipboard_actions[1] = view.action("开启自动发送剪贴板", "share-sync-send", "state.sync-send-caption", "state.sync-send-enabled");
+        send_clipboard_actions[2] = view.action("连接双向剪贴板同步", "share-sync-duplex-send", "state.duplex-send-caption", "state.duplex-send-enabled");
         const send_clipboard = try temporary.alloc(ui.Node, 3);
         send_clipboard[0] = view.text("send-clipboard-label", "内容类型", "caption");
         send_clipboard[1] = view.select("send-clipboard-select", "send-clipboard-kind", "内容类型", &clipboard_names);
@@ -1103,9 +1107,10 @@ const Instance = struct {
         const alternate_receive = try temporary.alloc(ui.Node, 2);
         alternate_receive[0] = view.button("接收单文件（不广播）", "share-receive", "standard", "state.idle");
         alternate_receive[1] = view.button("接收文件夹 / 多文件", "share-receive-selection", "standard", "state.idle");
-        const receive_clipboard_actions = try temporary.alloc(ui.Node, 2);
+        const receive_clipboard_actions = try temporary.alloc(ui.Node, 3);
         receive_clipboard_actions[0] = view.button("接收剪贴板", "share-clipboard-receive", "standard", "state.idle");
         receive_clipboard_actions[1] = view.action("开启自动接收剪贴板", "share-sync-receive", "state.sync-receive-caption", "state.sync-receive-enabled");
+        receive_clipboard_actions[2] = view.action("监听双向剪贴板同步", "share-sync-duplex-receive", "state.duplex-receive-caption", "state.duplex-receive-enabled");
         const receive_clipboard = try temporary.alloc(ui.Node, 5);
         receive_clipboard[0] = view.text("receive-clipboard-label", "内容类型", "caption");
         receive_clipboard[1] = view.select("receive-clipboard-select", "receive-clipboard-kind", "内容类型", &clipboard_names);
@@ -1407,6 +1412,10 @@ fn command(self: *Instance, name: []const u8) void {
         self.start(if (sending) .send else .receive, false, false, false, 0, false, name) catch |err| self.reportError(err);
         return;
     }
+    if (std.mem.eql(u8, name, "share-sync-duplex-send") or std.mem.eql(u8, name, "share-sync-duplex-receive")) {
+        self.start(if (std.mem.eql(u8, name, "share-sync-duplex-send")) .send else .receive, false, false, false, 0, false, name) catch |err| self.reportError(err);
+        return;
+    }
     const mode: managed.Mode = if (std.mem.eql(u8, name, "share-discover"))
         .discover
     else if (std.mem.eql(u8, name, "share-send") or std.mem.eql(u8, name, "share-send-routed") or std.mem.eql(u8, name, "share-send-quic") or std.mem.eql(u8, name, "share-send-quic-routed"))
@@ -1457,7 +1466,7 @@ fn formatByteSize(buffer: []u8, bytes: u64) []const u8 {
 
 fn canClassifyService(service: ?Service, snapshot: *const task_mod.Snapshot) bool {
     return switch (service orelse return false) {
-        .clipboard_send, .clipboard_receive => snapshot.clipboard_sync_active,
+        .clipboard_send, .clipboard_receive, .clipboard_duplex_send, .clipboard_duplex_receive => snapshot.clipboard_sync_active,
         .directory_host => snapshot.endpoint_len > 0,
     };
 }

@@ -107,23 +107,25 @@ func syncReceive(ctx context.Context,s sharecore.LaneStream,typ string,check bat
 		if err=writeAll(s,[]byte{1});err!=nil{return err}
 	}
 }
-func clipboardSyncCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,port uint16,store,label,typ string,quic,receiving bool)error{
+func clipboardSyncCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,port uint16,store,label,typ string,quic,receiving,duplex bool)error{
 	if store==""||label==""{return errors.New("clipboard sync requires a saved peer")}
 	kind,_,err:=syncKind(typ);if err!=nil{return err}
 	id,pin,err:=sessionIdentity(c,store,label);if err!=nil{return err}
 	check:=func(ctx context.Context)error{return batchGrant(ctx,store,label,id,pin)}
 	if err=check(ctx);err!=nil{return err}
 	direction:="send new local clipboard changes";if receiving{direction="automatically replace clipboard until a local edit"}
+	if duplex{direction="exchange new clipboard changes in both directions; simultaneous edits stop synchronization without silently overwriting local changes"}
 	answer,err:=c.prompt(fmt.Sprintf("OFFER enable %s, type=%d, peer=%x until cancelled? Enter yes:",direction,kind,pin))
 	if err!=nil{return err};if answer!="yes"{return errors.New("clipboard sync declined")}
+	ctx,stopGrant:=watchServiceGrant(ctx,check);defer stopGrant()
 	local:=clipboardSyncIO{localClipboardSequence,readLocalClipboard,writeClipboardNext}
 	seq,err:=local.sequence();if err!=nil{return err}
 	var link *batchLink
 	if receiving{link,err=openBatchReceiver(ctx,b,port,id,pin,quic,func(s string){fmt.Println("LISTEN",s)})}else{link,err=openBatchSender(ctx,b,addr,id,pin,quic)}
-	if err!=nil{return err}
+	if err!=nil{if ctx.Err()!=nil{return context.Cause(ctx)};return err}
 	defer link.close()
 	stop:=context.AfterFunc(ctx,link.close);defer stop()
 	fmt.Println("CLIPBOARD SYNC active; cancel to stop")
-	if receiving{return syncReceive(ctx,link.control,typ,check,local,seq)}
-	return syncSend(ctx,link.control,typ,check,local,syncInterval)
+	if duplex{err=syncDuplex(ctx,link.control,typ,check,local,receiving,syncInterval)}else if receiving{err=syncReceive(ctx,link.control,typ,check,local,seq)}else{err=syncSend(ctx,link.control,typ,check,local,syncInterval)}
+	if ctx.Err()!=nil{return context.Cause(ctx)};return err
 }

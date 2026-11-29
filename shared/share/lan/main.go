@@ -148,6 +148,7 @@ func sender(ctx context.Context,c console,args []string) error {
 	queueID:=f.String("queue-id","","optional exact local job ID")
 	queueOffset:=f.Int("queue-offset",0,"queue listing offset")
 	rootService:=f.Bool("root-service",false,"explicit long-lived read-only directory service")
+	duplexClip:=f.Bool("sync-duplex",false,"explicit bidirectional clipboard synchronization")
 	syncClip:=f.Bool("sync-clipboard",false,"send new clipboard changes until cancelled")
 	port:=f.Uint("port",0,"fixed directory service port")
 	allowedSource:=f.String("allowed-source","","exact routed directory client address")
@@ -172,6 +173,7 @@ func sender(ctx context.Context,c console,args []string) error {
 	store:=f.String("store","","existing user-private device store")
 	paired:=f.String("paired","","explicit saved peer label")
 	if err:=noExtra(f,args);err!=nil{return err}
+	if *duplexClip&&!*syncClip{return errors.New("duplex requires clipboard synchronization")}
 	if *remoteCredential!="session"&&*remoteCredential!="save"&&*remoteCredential!="saved"&&*remoteCredential!="delete"{return errors.New("invalid credential action")}
 	if *remoteCredential!="session"&&(!*remoteAuth||*remoteSource==""||!isManaged(ctx)){return errors.New("credential action requires explicit managed input")}
 	if *remoteHostKey!=""&&*remoteSource==""{return errors.New("host key requires remote source")}
@@ -210,7 +212,7 @@ func sender(ctx context.Context,c console,args []string) error {
 	if err!=nil{return err}
 	if *syncClip{
 		if !*batch||*source!=""||*sources!=""||*browse{return errors.New("invalid clipboard sync options")}
-		return clipboardSyncCLI(ctx,c,b,addr,0,*store,*paired,*clip,*useQUIC,false)
+		return clipboardSyncCLI(ctx,c,b,addr,0,*store,*paired,*clip,*useQUIC,false,*duplexClip)
 	}
 	if *remoteSource!=""{return sendRemoteBatchCLI(ctx,c,b,addr,*store,*paired,*remoteSource,*sourceCache,*remoteAuth,*remoteCredential,*remoteHostKey,*remoteTree,*useQUIC,*channels)}
 	if *batch{return sendBatchCLI(ctx,c,b,addr,*store,*paired,*source,*sources,*clip,*browse,*useQUIC,*channels)}
@@ -292,6 +294,7 @@ func receiver(ctx context.Context,c console,args []string) error {
 	f:=flags("receive")
 	rootConnect:=f.Bool("root-connect",false,"connect to explicitly offered read-only directory service")
 	peer:=f.String("peer","","numeric directory service endpoint")
+	duplexClip:=f.Bool("sync-duplex",false,"explicit bidirectional clipboard synchronization")
 	syncClip:=f.Bool("sync-clipboard",false,"receive clipboard changes until cancelled")
 	batch:=f.Bool("batch",false,"explicit batch receive")
 	channels:=f.Int("channels",0,"0 adaptive, 1..32 fixed")
@@ -318,6 +321,7 @@ func receiver(ctx context.Context,c console,args []string) error {
 	store:=f.String("store","","existing user-private device store")
 	paired:=f.String("paired","","explicit saved peer label")
 	if err:=noExtra(f,args);err!=nil{return err}
+	if *duplexClip&&!*syncClip{return errors.New("duplex requires clipboard synchronization")}
 	if runtime.GOOS!="windows"{return errors.New("native receiving commit requires Windows")}
 	if *port>65535{return errors.New("invalid port")}
 	if *batch&&*advert{return errors.New("batch requires explicit numeric endpoint")}
@@ -334,7 +338,7 @@ func receiver(ctx context.Context,c console,args []string) error {
 	}
 	if *syncClip{
 		if !*batch||!*allowClipboard||*browse||*rootConnect||*resume!=""||*advert||*delivery!="clipboard"{return errors.New("invalid clipboard sync receive options")}
-		return clipboardSyncCLI(ctx,c,b,netip.AddrPort{},uint16(*port),*store,*paired,*clipboardType,*useQUIC,true)
+		return clipboardSyncCLI(ctx,c,b,netip.AddrPort{},uint16(*port),*store,*paired,*clipboardType,*useQUIC,true,*duplexClip)
 	}
 	dest,err:=existingPath(*directory,true)
 	if err!=nil{return err}

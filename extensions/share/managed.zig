@@ -32,6 +32,7 @@ pub const Request = struct {
     queue_action: []const u8 = "",
     queue_id: Field = .{},
     sync_clipboard: bool = false,
+    sync_duplex: bool = false,
     root_service: bool = false,
     root_connect: bool = false,
     clipboard_receive: bool = false,
@@ -70,6 +71,7 @@ pub const Request = struct {
     }
 
     pub fn validate(self: *const Request) !void {
+        if (self.sync_duplex and (!self.sync_clipboard or !self.batch or (self.mode != .send and self.mode != .receive))) return error.InvalidInput;
         const has_auth = self.remote_user.len != 0 or self.remote_password.len != 0;
         const account_only = self.remote_credential_mode == .saved or self.remote_credential_mode == .delete;
         if (self.remote_credential_mode != .session and !has_auth) return error.InvalidInput;
@@ -689,6 +691,7 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
         if (request.browse_offset.len != 0) try command.pair("--queue-offset", request.browse_offset.slice());
     }
     if (request.sync_clipboard) try command.arg("--sync-clipboard");
+    if (request.sync_duplex) try command.arg("--sync-duplex");
     if (request.batch) {
         try command.arg("--batch");
         if (request.channels.len != 0) try command.pair("--channels", request.channels.slice());
