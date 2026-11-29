@@ -51,8 +51,8 @@ jobs:
         run: go test -c -o "$RUNNER_TEMP/share-network.test" .
       - name: Install isolated-network tooling on disposable runner
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends iproute2 iptables iputils-ping wireguard-tools nginx libnginx-mod-stream time
+          sudo apt-get -o Acquire::Retries=4 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
+          sudo apt-get -o Acquire::Retries=4 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends iproute2 iptables iputils-ping wireguard-tools nginx libnginx-mod-stream time
           sudo systemctl stop nginx || true
           dpkg-query -W iproute2 iptables iputils-ping wireguard-tools nginx libnginx-mod-stream time
       - name: Real routed transport, overlays and performance
@@ -106,8 +106,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          go test -race -count=1 -timeout=120s -v \
-            -run 'Test(BatchSessionTCPAndQUIC|DirectoryReversedConnectionRoles|ClipboardSync|QueueRecordAndCrashState|ParallelLanesAndGlobalBudget|BudgetCeilingAndCancellation|ScheduledResumeAndAdmission|ScheduleCancellationAndRetryLimit)' \
+          go test -race -count=1 -timeout=180s -v \
+            -run 'Test(BatchSessionTCPAndQUIC|DirectoryReversedConnectionRoles|ClipboardSync|DuplexClipboard|DirectoryServiceRootAdmission|ServiceGrant|ServiceOwner|WebAuthorization|WebOneTimeCode|WebQueueGrantBinding|LocalServiceShutdown|WebDAVTree|SFTPVerifiedSnapshot|ExplicitFTPSVerifiedSnapshot|IdentityAlgorithmPolicy|QueueRecordAndCrashState|ParallelLanesAndGlobalBudget|BudgetCeilingAndCancellation|ScheduledResumeAndAdmission|ScheduleCancellationAndRetryLimit)' \
             ./... | tee "$RUNNER_TEMP/share-audit/race.log"
       - name: Upload concurrency audit evidence
         if: always()

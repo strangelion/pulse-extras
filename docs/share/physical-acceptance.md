@@ -46,6 +46,13 @@ tree using the same script (no overwriting, deletion or clipboard access):
 | H14 | Repeated transfers (20), idle and active CPU/RSS | Record actual peak/idle values and sustained growth trend |
 | H15 | IPv6 or an existing private overlay, when available | Enter addresses and source restriction at pairing time, verify both fingerprints, then transfer using the routed actions |
 | H16 | Tray Shelf | DEFERRED: public SDK adapter unavailable |
+| H17 | PQ identity migration | New stores pair with ML-DSA-65; existing legacy stores remain intact; mixed identity modes refuse downgrade; re-pair explicitly |
+| H18 | HTTPS/WebDAV/SFTP/FTPS external test servers | Approved credentials save/use/revoke; WebDAV list and bounded tree transfer; SFTP rejects wrong host pin; FTPS refuses invalid certificates and unprotected data; verified destination digests |
+| H19 | Duplex clipboard and multiple directory roots | Text and image separately; no initial clipboard disclosure, echo or silent conflict overwrite; up to eight disjoint roots; peer/root revocation terminates idle services |
+| H20 | Persistent grants and native owner IPC | Locally create scoped grants, verify expiry and revocation, start/status/stop via masked native control; owner restart starts nothing automatically; other owner cannot bypass exclusive mutex |
+| H21 | Local Web workspace | Eight-digit code with leading zeros, expiration, attempt budget and single use; separate browser session; desktop/mobile layout and keyboard access; verified download/upload, no overwrite; unauthorized paths and other APIs refused |
+| H22 | Concurrent services and granted outbox | Directory + clipboard + web + explicitly granted queue job; total reservations <=32; independent stop and drain, revoked grant stops associated queue, uncertain job not replayed; record CPU/RSS/handles/threads |
+| H23 | Browser and owner failure recovery | Close/restart browser, cancel active transfers and stop owner; no leaked listeners or automatically resumed services; inspect temporary uploads and verify no partial publication |
 
 For each test record PASS/FAIL/NOT_RUN/ENVIRONMENT_ERROR, time, expected
 vs actual result and relevant sanitized logs. Do not log clipboard text,
@@ -75,3 +82,7 @@ full regression, and SDK pull requests always run full regression. A failed requ
 regression blocks packaging. All packages still undergo official format verification
 and digest checks; skipping regression is not proof of passing regression.
 The existing upstream-candidate-packages artifact name is retained for compatibility.
+
+## Final-stage evidence boundary
+
+The #464 regression at `d016e79ab1673920fd68eb1b54d701c8b935ec51` passed on both platforms including the Windows desktop fixture and stack inventory. This is a software baseline, not physical acceptance. Run the updated isolated network and race audit for the actual release candidate revision; #5 ran on the earlier `9729923` baseline. Use the expanded H01–H23 checklist for a single consolidated physical session. Remote proxy/TLS deployment is not implemented; do not expose the loopback owner interface. Record third-party overlay or external server cases as NOT_RUN or ENVIRONMENT_ERROR when unavailable. No security review finding is closed solely because CI passed.
