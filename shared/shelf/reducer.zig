@@ -341,10 +341,10 @@ pub const Reducer = struct {
                 return;
             }
         } else {
-            summary = self.latched_ticket.revalidate(self.owner_epoch, view) catch |err| {
+            summary = self.latched_ticket.revalidateForSurface(self.owner_epoch, self.surface_generation, view) catch |err| {
                 effect.kind = .refused_intent;
                 effect.refusal_reason = switch (err) {
-                    error.StaleEpoch, error.StaleRevision => .stale_context,
+                    error.StaleEpoch, error.StaleRevision, error.StaleSurface => .stale_context,
                     error.OverflowSelection => .overflow_selection,
                     error.EmptySelection => .no_selection,
                     error.MissingOrInFlightItem => .missing_or_in_flight,
@@ -485,8 +485,6 @@ pub const Reducer = struct {
                 self.committed_in_gesture = false;
                 self.trigger_button = ev.button;
                 self.latched_ticket = selection.*;
-                self.latched_ticket.owner_epoch = self.owner_epoch;
-                self.latched_ticket.surface_generation = self.surface_generation;
                 self.refreshWheelCapabilities(view, registry, provider_ready);
 
                 switch (presentation) {
@@ -600,8 +598,6 @@ pub const Reducer = struct {
             },
             .explicit_action => |ev| {
                 self.latched_ticket = selection.*;
-                self.latched_ticket.owner_epoch = self.owner_epoch;
-                self.latched_ticket.surface_generation = self.surface_generation;
                 self.commitActionId(ev.action_id, view, registry, provider_ready, ev.now_ms, &effect);
             },
             .cancel_gesture => |reason| {
@@ -981,4 +977,13 @@ test "shutdown stops admission and only transitions to drained after terminal pu
     // Mark terminal published -> lifecycle transitions cleanly to drained.
     _ = f.reducer.applyControl(.mark_terminal_published, &f.view, &f.ticket, &f.registry, true);
     try std.testing.expect(f.reducer.isDrained());
+}
+
+test "explicit action cannot restamp a stale surface selection" {
+    var f = try TestFixture.init(std.testing.allocator);
+    defer f.deinit();
+    _ = f.reducer.applyControl(.toggle_compact, &f.view, &f.ticket, &f.registry, true);
+    const refused = f.reducer.applyControl(.{ .explicit_action = .{ .action_id = "shelf.copy_path", .now_ms = 10 } }, &f.view, &f.ticket, &f.registry, true);
+    try std.testing.expectEqual(EffectKind.refused_intent, refused.kind);
+    try std.testing.expectEqual(action.DisabledReason.stale_context, refused.refusal_reason);
 }

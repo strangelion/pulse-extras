@@ -117,17 +117,15 @@ const PanelFrame = struct {
         const select_cap = inst.evaluateAction(action_select_next);
         const refresh_cap = inst.evaluateAction(action_refresh);
 
-        self.nodes = .{
-            ui_model.text("Smart Shelf / 灵动架（实验基础版）"),
-            ui_model.text(tray_summary),
-            ui_model.text(selection_text),
-            ui_model.text(status_text),
-            ui_model.node(ui_model.NodeKind.divider),
-            ui_model.button("Copy selected path / 复制选中路径", action_copy_path),
-            ui_model.button("Cycle selection / 切换选中项", action_select_next),
-            ui_model.button("Refresh tray / 刷新托盘", action_refresh),
-            ui_model.button("Close / 关闭", action_close),
-        };
+        self.nodes[0] = ui_model.text("Smart Shelf / 灵动架（实验基础版）");
+        self.nodes[1] = ui_model.text(tray_summary);
+        self.nodes[2] = ui_model.text(selection_text);
+        self.nodes[3] = ui_model.text(status_text);
+        self.nodes[4] = ui_model.node(ui_model.NodeKind.divider);
+        self.nodes[5] = ui_model.button("Copy selected path / 复制选中路径", action_copy_path);
+        self.nodes[6] = ui_model.button("Cycle selection / 切换选中项", action_select_next);
+        self.nodes[7] = ui_model.button("Refresh tray / 刷新托盘", action_refresh);
+        self.nodes[8] = ui_model.button("Close / 关闭", action_close);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -178,7 +176,7 @@ pub const Instance = struct {
     owner_epoch: u64 = 0,
     active: bool = false,
     destroyed: bool = false,
-    explicit_cursor: ?usize = null,
+    explicit_item_id: ?u64 = null,
 
     tray_view: shelf.model.TrayView,
     selection: shelf.model.SelectionTicket = .{},
@@ -195,11 +193,12 @@ pub const Instance = struct {
     clipboard_ctx: ?*anyopaque = null,
 
     fn initInPlace(self: *Instance, alloc: std.mem.Allocator, host: host_mod.Host) !void {
-        self.* = .{
-            .alloc = alloc,
-            .host = host,
-            .tray_view = shelf.model.TrayView.initEmpty(alloc, 0),
-        };
+        // Copy a static template instead of materializing the full Instance
+        // (including the UI frame and reducer queue) on the host thread.
+        @memcpy(std.mem.asBytes(self), std.mem.asBytes(&initial_instance));
+        self.alloc = alloc;
+        self.host = host;
+        self.tray_view = shelf.model.TrayView.initEmpty(alloc, 0);
         self.timer = .{
             .callback = &onOwnerTick,
             .user = self,
@@ -266,25 +265,20 @@ pub const Instance = struct {
     fn syncSelectionFromTray(self: *Instance) void {
         if (self.tray_view.items.len == 0) {
             self.selection = .{};
-            self.explicit_cursor = null;
             return;
         }
-        if (self.explicit_cursor) |cursor| {
-            if (cursor < self.tray_view.items.len) {
-                const id = self.tray_view.items[cursor].item_id;
-                if (shelf.model.SelectionTicket.latchExplicit(self.owner_epoch, self.reducer.surface_generation, &self.tray_view, &.{id})) |ticket| {
-                    self.selection = ticket;
-                    return;
-                } else |_| {}
-            }
-            self.explicit_cursor = null;
+        if (self.explicit_item_id) |id| {
+            // Never select a different file merely because the old index was
+            // reused. A vanished selection stays empty until explicit cycling.
+            self.selection = shelf.model.SelectionTicket.latchExplicit(self.owner_epoch, self.reducer.surface_generation, &self.tray_view, &.{id}) catch .{};
+            return;
         }
         // If only 1 item is in the tray, latch it as an explicit single selection
         // so single-item actions (`shelf.copy_path`) work immediately.
         if (self.tray_view.items.len == 1 and !self.tray_view.isOverflowed()) {
             const id = self.tray_view.items[0].item_id;
             self.selection = shelf.model.SelectionTicket.latchExplicit(self.owner_epoch, self.reducer.surface_generation, &self.tray_view, &.{id}) catch .{};
-            self.explicit_cursor = 0;
+            self.explicit_item_id = id;
             return;
         }
         if (!self.tray_view.isOverflowed()) {
@@ -303,7 +297,7 @@ pub const Instance = struct {
             self.tray_view.deinit();
             self.tray_view = shelf.model.TrayView.initEmpty(self.alloc, self.owner_epoch);
             self.selection = .{};
-            self.explicit_cursor = null;
+            self.explicit_item_id = null;
             self.setStatus(if (err == error.OutOfMemory)
                 "Out of memory copying tray snapshot / 内存不足，无法复制托盘快照"
             else
@@ -311,6 +305,11 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         };
+        if (self.tray_snapshot_ready and next_view.revision < self.tray_view.revision) {
+            var stale = next_view;
+            stale.deinit();
+            return;
+        }
         self.tray_view.deinit();
         self.tray_view = next_view;
         self.tray_error = false;
@@ -372,17 +371,21 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         }
-        if (self.explicit_cursor) |cur| {
-            if (cur + 1 < self.tray_view.items.len) {
-                self.explicit_cursor = cur + 1;
-            } else if (!self.tray_view.isOverflowed() and self.tray_view.items.len > 1) {
-                self.explicit_cursor = null; // cycle back to whole-tray selection
-            } else {
-                self.explicit_cursor = 0;
+        var next: usize = 0;
+        if (self.explicit_item_id) |id| {
+            for (self.tray_view.items, 0..) |item, i| {
+                if (item.item_id == id) {
+                    next = i + 1;
+                    break;
+                }
             }
-        } else {
-            self.explicit_cursor = 0;
         }
+        self.explicit_item_id = if (next < self.tray_view.items.len)
+            self.tray_view.items[next].item_id
+        else if (!self.tray_view.isOverflowed() and self.tray_view.items.len > 1)
+            null
+        else
+            self.tray_view.items[0].item_id;
         self.syncSelectionFromTray();
         self.setStatus("Selection updated / 已切换选中项");
         self.refreshPanel();
@@ -402,6 +405,10 @@ pub const Instance = struct {
         const status = snap_fn(tray.context, &onTraySnapshot, self);
         if (status != abi.ok) {
             self.tray_error = true;
+            self.tray_snapshot_ready = false;
+            self.tray_view.deinit();
+            self.tray_view = shelf.model.TrayView.initEmpty(self.alloc, self.owner_epoch);
+            self.selection = .{};
             self.setStatus("Tray snapshot request failed / 读取暂存托盘快照失败");
             self.refreshPanel();
         } else if (!self.tray_error) {
@@ -450,6 +457,8 @@ pub const Instance = struct {
             m.request(panel.id, .sidebar) catch |err| diag.status("smart-shelf-mount-refused", @intFromError(err));
         }
         _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
+        self.syncSelectionFromTray();
+        self.refreshPanel();
     }
 
     fn closePanel(self: *Instance) host_mod.Error!void {
@@ -492,6 +501,12 @@ pub const Instance = struct {
             }
         }
     }
+};
+
+const initial_instance: Instance = .{
+    .alloc = undefined,
+    .host = undefined,
+    .tray_view = undefined,
 };
 
 fn evalCopyPath(ctx: *const shelf.action.EvalContext) shelf.action.Capability {
@@ -553,9 +568,11 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
     };
 }
 
-fn onPanelCommand(user: ?*anyopaque, _: u64, command: abi.StringView) callconv(.c) void {
+fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
-    if (!self.active or self.destroyed) return;
+    if (!self.active or self.destroyed or self.reducer.surface == .hidden) return;
+    const panel = self.panel orelse return;
+    if (panel.id != panel_id) return;
     const id = abi.slice(command) orelse return;
     if (std.mem.eql(u8, id, action_copy_path)) {
         self.executeCopyPath();
@@ -572,6 +589,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
+    if (self.panel != null or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -616,13 +634,14 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
 fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return));
     if (self.destroyed) return;
+    self.active = false;
     _ = self.reducer.applyControl(.begin_stop, &self.tray_view, &self.selection, &self.registry, false);
     self.timer.close() catch |err| diag.status("smart-shelf-timer-close", @intFromError(err));
     self.cleanupHostResources();
     self.tray_view.deinit();
     self.tray_view = shelf.model.TrayView.initEmpty(self.alloc, self.owner_epoch);
     self.selection = .{};
-    self.explicit_cursor = null;
+    self.explicit_item_id = null;
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
@@ -733,7 +752,15 @@ fn writeWin32Clipboard(utf8_path: []const u8) bool {
     dst[written] = 0;
     _ = Win32.GlobalUnlock(hmem);
 
-    if (openClipboard(null) == 0) return false;
+    // EmptyClipboard after OpenClipboard(NULL) leaves no clipboard owner.
+    // Use a short-lived, message-only system-class window, never the foreground
+    // window of another application and never a visible popup.
+    const createWindow: *const fn (u32, [*:0]const u16, ?[*:0]const u16, u32, i32, i32, i32, i32, *anyopaque, ?*anyopaque, ?*anyopaque, ?*anyopaque) callconv(.winapi) ?*anyopaque = @ptrCast(Win32.GetProcAddress(user32, "CreateWindowExW") orelse return false);
+    const destroyWindow: *const fn (*anyopaque) callconv(.winapi) c_int = @ptrCast(Win32.GetProcAddress(user32, "DestroyWindow") orelse return false);
+    const message_only: *anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
+    const window = createWindow(0, std.unicode.wtf8ToWtf16LeStringLiteral("STATIC"), null, 0, 0, 0, 0, 0, message_only, null, null, null) orelse return false;
+    defer _ = destroyWindow(window);
+    if (openClipboard(window) == 0) return false;
     defer _ = closeClipboard();
     if (emptyClipboard() == 0) return false;
     if (setClipboardData(cf_unicodetext, hmem) == null) return false;
@@ -958,7 +985,7 @@ test "Smart Shelf stays default-off on activate, degrades gracefully without tra
     try std.testing.expectEqual(@as(u32, 2), mock.unregistered_commands);
 }
 
-test "Smart Shelf copies explicit selected path, cycles selection, and rejects empty/malformed tray" {
+fn selectionLifecycle() !void {
     const entries = [_]raw.PulseTrayEntry{
         .{ .item_id = 10, .batch_id = 1, .size_bytes = 50, .path = abi.view("C:\\work\\alpha.txt"), .name = abi.view("alpha.txt") },
         .{ .item_id = 11, .batch_id = 1, .size_bytes = 0, .flags = raw.PULSE_TRAY_ITEM_MISSING, .path = abi.view("C:\\work\\gone.txt"), .name = abi.view("gone.txt") },
@@ -998,9 +1025,46 @@ test "Smart Shelf copies explicit selected path, cycles selection, and rejects e
     try std.testing.expectEqual(@as(u32, 2), mock.copy_calls);
     try std.testing.expectEqualStrings("C:\\work\\beta.txt", mock.copied_buf[0..mock.copied_len]);
 
-    // Close button closes panel cleanly.
+    // Reordering the tray must retain the selected ID, not the old index.
+    const reordered = [_]raw.PulseTrayEntry{ entries[2], entries[0] };
+    mock.tray_entries = &reordered;
+    mock.tray_revision += 1;
+    inst.executeRefresh();
+    mock.clickPanelCommand(action_copy_path);
+    try std.testing.expectEqual(@as(u32, 3), mock.copy_calls);
+    try std.testing.expectEqualStrings("C:\\work\\beta.txt", mock.copied_buf[0..mock.copied_len]);
+
+    // Removing the selected ID must not silently select the remaining item.
+    mock.tray_entries = reordered[1..];
+    mock.tray_revision += 1;
+    inst.executeRefresh();
+    mock.clickPanelCommand(action_copy_path);
+    try std.testing.expectEqual(@as(u32, 3), mock.copy_calls);
+
+    const previous_panel = inst.panel.?.id;
     mock.clickPanelCommand(action_close);
     try std.testing.expect(!mock.panel_open);
+    mock.open_invoke.?(mock.open_user, 1, null);
+    mock.clickPanelCommand(action_select_next);
+    onPanelCommand(inst, previous_panel, abi.view(action_copy_path));
+    try std.testing.expectEqual(@as(u32, 3), mock.copy_calls);
+    mock.clickPanelCommand(action_copy_path);
+    try std.testing.expectEqual(@as(u32, 4), mock.copy_calls);
+    mock.clickPanelCommand(action_close);
+    try std.testing.expect(!mock.panel_open);
+}
+
+fn smallStackSelection(failure: *?anyerror) void {
+    selectionLifecycle() catch |err| {
+        failure.* = err;
+    };
+}
+
+test "Smart Shelf selection and panel lifecycle on a 512 KiB owner thread" {
+    var failure: ?anyerror = null;
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, smallStackSelection, .{&failure});
+    thread.join();
+    if (failure) |err| return err;
 }
 
 test "Smart Shelf rejects malformed tray snapshot and retains Instance if unregister fails" {

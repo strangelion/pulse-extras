@@ -110,6 +110,10 @@ pub const TrayView = struct {
         var kept_items: usize = 0;
         var kept_strings: usize = 0;
         var overflow: OverflowReason = .none;
+        // The SDK bounds raw entries at 4096. Track identity for all usable
+        // rows, including rows beyond the retained snapshot capacity.
+        var seen = std.AutoHashMap(u64, void).init(allocator);
+        defer seen.deinit();
 
         for (raw_entries) |*entry| {
             const path = (try tray_mod.usablePath(entry)) orelse {
@@ -117,6 +121,8 @@ pub const TrayView = struct {
                 continue;
             };
             if (entry.item_id == 0) return error.InvalidSnapshot;
+            const identity = try seen.getOrPut(entry.item_id);
+            if (identity.found_existing) return error.InvalidSnapshot;
             const raw_name = abi.slice(entry.name) orelse fallbackName(path);
             if (!validText(path) or !validText(raw_name)) return error.InvalidSnapshot;
             usable_total += 1;
@@ -221,6 +227,7 @@ pub const SelectionSummary = struct {
 pub const ValidationError = error{
     StaleEpoch,
     StaleRevision,
+    StaleSurface,
     OverflowSelection,
     EmptySelection,
     MissingOrInFlightItem,
@@ -316,6 +323,11 @@ pub const SelectionTicket = struct {
             .folders = folders,
             .overflowed = view.isOverflowed(),
         };
+    }
+
+    pub fn revalidateForSurface(self: *const SelectionTicket, current_epoch: u64, current_surface: u64, view: *const TrayView) ValidationError!SelectionSummary {
+        if (self.surface_generation != current_surface) return error.StaleSurface;
+        return self.revalidate(current_epoch, view);
     }
 
     pub fn summarize(self: *const SelectionTicket, view: *const TrayView) SelectionSummary {
@@ -482,6 +494,7 @@ test "SelectionTicket rejects stale revision, stale epoch, and vanished item" {
     try std.testing.expectEqual(@as(usize, 1), ok_summary.files);
     try std.testing.expectEqual(@as(usize, 1), ok_summary.folders);
     try std.testing.expectError(error.StaleEpoch, ticket.revalidate(3, &v1));
+    try std.testing.expectError(error.StaleSurface, ticket.revalidateForSurface(2, 8, &v1));
 
     const snap2: raw.PulseTraySnapshot = .{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 1, .revision = 11, .entries = &items };
     var v2 = try TrayView.fromRaw(std.testing.allocator, 2, &snap2);
@@ -493,4 +506,13 @@ test "SelectionTicket rejects stale revision, stale epoch, and vanished item" {
     var v3 = try TrayView.fromRaw(std.testing.allocator, 2, &snap3);
     defer v3.deinit();
     try std.testing.expectError(error.MissingOrInFlightItem, ticket.revalidate(2, &v3));
+}
+
+test "TrayView rejects duplicate actionable identities" {
+    const rows = [_]raw.PulseTrayEntry{
+        .{ .item_id = 42, .path = abi.view("C:\\first.txt"), .name = abi.view("first.txt") },
+        .{ .item_id = 42, .path = abi.view("C:\\second.txt"), .name = abi.view("second.txt") },
+    };
+    const snap: raw.PulseTraySnapshot = .{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = rows.len, .revision = 1, .entries = &rows };
+    try std.testing.expectError(error.InvalidSnapshot, TrayView.fromRaw(std.testing.allocator, 1, &snap));
 }

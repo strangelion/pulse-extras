@@ -311,6 +311,21 @@ jobs:
       - name: Build production extensions
         if: needs.scope.outputs.level != 'companion' && needs.scope.outputs.level != 'share'
         run: zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --summary all
+      - name: Build isolated experimental Smart Shelf DLL
+        if: needs.scope.outputs.level == 'full'
+        run: zig build smart-shelf-dev -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
+      - name: Inventory experimental Smart Shelf native stack frames
+        if: runner.os == 'Windows' && needs.scope.outputs.level == 'full'
+        shell: bash
+        run: python scripts/stack_audit.py zig-out/smart-shelf/bin --output zig-out/smart-shelf-stack-audit.json --baseline scripts/stack-baseline.json --require pulse_smart_shelf.dll
+      - name: Preserve experimental Smart Shelf stack inventory
+        if: always() && runner.os == 'Windows' && needs.scope.outputs.level == 'full'
+        uses: actions/upload-artifact@v6
+        with:
+          name: smart-shelf-stack-inventory
+          path: zig-out/smart-shelf-stack-audit.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Inspect existing native stack frames
         if: runner.os == 'Windows' && needs.scope.outputs.level != 'companion'
         shell: bash
