@@ -304,7 +304,7 @@ pub fn acquire(_: std.mem.Allocator) host.Error!?approval.NativeInput {
 // No CLI, PATH search, config parsing, repository writes or network access.
 // The existing resolver/query slots own all worker lifetimes.
 pub fn configurePreview(binding: *host_query.Binding) host.Error!void {
-    try binding.configureMetadataPreview(.{ .ctx = binding, .resolve = &resolvePreview });
+    try binding.configureMetadataPreview(.{ .ctx = binding, .resolve = &resolvePreview, .accepts_directory = &approval.strictPath });
     if (comptime builtin.os.tag != .windows) return;
     const local = allocator.create(LocalSession) catch return error.Initialization;
     local.* = .{ .environment = std.process.Environ.Map.init(allocator) };

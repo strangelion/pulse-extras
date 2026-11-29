@@ -290,6 +290,8 @@ const Modules = struct {
             .target = target,
             .optimize = optimize,
             .imports = &.{
+                .{ .name = "pulse_ui_mount", .module = ui_mount },
+                .{ .name = "pulse_task_progress", .module = task_progress },
                 .{ .name = "pulse_diagnostics", .module = diagnostics },
                 .{ .name = "pulse_abi", .module = abi },
                 .{ .name = "pulse_host", .module = host },
@@ -633,6 +635,10 @@ pub fn build(b: *std.Build) void {
         }),
     });
     vcs_panel_dll.root_module.addImport("vcs_native_source", native_source);
+    if (target.result.os.tag == .windows) {
+        vcs_panel_dll.root_module.linkSystemLibrary("user32", .{});
+        vcs_panel_dll.root_module.linkSystemLibrary("comctl32", .{});
+    }
     b.installArtifact(vcs_panel_dll);
 
     // Experimental settings contribution; not a release-ready pet runtime.
@@ -927,7 +933,13 @@ pub fn build(b: *std.Build) void {
             unit_tests.root_module.addImport("share_config", share_config);
             unit_tests.root_module.addOptions("share_desktop_digest", test_desktop_digest);
         }
-        if (std.mem.eql(u8, source, "extensions/vcs-panel/main.zig")) unit_tests.root_module.addImport("vcs_native_source", locked_source);
+        if (std.mem.eql(u8, source, "extensions/vcs-panel/main.zig")) {
+            unit_tests.root_module.addImport("vcs_native_source", locked_source);
+            if (b.graph.host.result.os.tag == .windows) {
+                unit_tests.root_module.linkSystemLibrary("user32", .{});
+                unit_tests.root_module.linkSystemLibrary("comctl32", .{});
+            }
+        }
         const run = b.addRunArtifact(unit_tests);
         test_step.dependOn(&run.step);
         if (std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig"))
@@ -935,7 +947,7 @@ pub fn build(b: *std.Build) void {
         const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig");
         if (runtime or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))
             companion_tests.dependOn(&run.step);
-        if (runtime or std.mem.startsWith(u8, source, "shared/vcs/") or std.mem.startsWith(u8, source, "extensions/vcs-panel/"))
+        if (runtime or std.mem.eql(u8, source, "shared/pulse/ui_mount.zig") or std.mem.startsWith(u8, source, "shared/vcs/") or std.mem.startsWith(u8, source, "extensions/vcs-panel/"))
             vcs_tests.dependOn(&run.step);
     }
 }

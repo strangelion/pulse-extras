@@ -58,6 +58,10 @@ typedef struct {
     unsigned settings_updates, settings_syncs;
     PulseResourcesCompletionFn settings_reply;
     void *settings_user;
+    PulseUiClickFn settings_issues;
+    void *settings_issues_user;
+    unsigned settings_issues_feedback;
+    int settings_fixture_selected;
 } LockedHost;
 
 static PulseStringView sv(const char *value) {
@@ -69,6 +73,8 @@ static int equals(PulseStringView value, const char *text) {
     return value.data && value.length == strlen(text) &&
         memcmp(value.data, text, value.length) == 0;
 }
+
+static const char settings_fixture_project[] = "project.0123456789abcdef0123456789abcdef";
 
 static const char *const commands[] = { "vcs.refresh", "vcs.cancel", "vcs.check" };
 
@@ -315,6 +321,10 @@ static PulseStatus PULSE_CALL settings_subscribe(void *context, uint64_t page,
     LockedHost *host = context;
     if (!host->settings_page || host->settings_page != page ||
         !command.length || !callback || !user || !id) return PULSE_ERROR_ARGUMENT;
+    if (equals(command, "vcs.forge.issues")) {
+        host->settings_issues = callback;
+        host->settings_issues_user = user;
+    }
     *id = ++host->next_subscription;
     return PULSE_OK;
 }
@@ -324,16 +334,27 @@ static PulseStatus PULSE_CALL settings_set_states(void *context, uint64_t page,
     LockedHost *host = context;
     if (!host->settings_page || host->settings_page != page || !states || !count) return PULSE_ERROR_ARGUMENT;
     ++host->settings_syncs;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (equals(states[i].key, "settings.status") &&
+            equals(states[i].value, "Select a project row before opening a repository page."))
+            host->settings_issues_feedback |= 1;
+        if (equals(states[i].key, "settings.status") &&
+            equals(states[i].value, "This project has no saved remote. Detect local Git remotes or edit the project to add an address."))
+            host->settings_issues_feedback |= 2;
+    }
     return PULSE_OK;
 }
 
 static PulseStatus PULSE_CALL settings_get_state(void *context, uint64_t page,
     PulseStringView key, char *buffer, uint32_t capacity, uint32_t *needed) {
     LockedHost *host = context;
-    (void)buffer;
-    (void)capacity;
     if (!host->settings_page || host->settings_page != page || !key.length || !needed) return PULSE_ERROR_ARGUMENT;
     *needed = 0;
+    if (host->settings_fixture_selected && equals(key, "settings.project.selected")) {
+        if (!buffer || capacity < sizeof(settings_fixture_project)) return PULSE_ERROR_ARGUMENT;
+        memcpy(buffer, settings_fixture_project, sizeof(settings_fixture_project));
+        *needed = (uint32_t)strlen(settings_fixture_project);
+    }
     return PULSE_OK;
 }
 
@@ -454,9 +475,14 @@ static int exercise_locked(PulsePluginEntryV1Fn entry) {
     fprintf(stderr, "VCS ABI owner: settings completion\n");
     unsigned settings_updates = state.settings_updates;
     unsigned panel_updates = state.updates;
+    const PulseSetting settings_values[] = {
+        {sv("ui.locale"), sv("en")},
+        {sv(settings_fixture_project), sv("v3\nC:\\fixture\n\nProject\n\n0\ngit\n0\nmanual")},
+    };
     PulseResourcesReply reply = {
         .size = sizeof(reply), .operation = PULSE_RESOURCES_SETTINGS_GET,
-        .request_id = state.settings_request + 1, .status = PULSE_OK, .settings = { .version = 1 },
+        .request_id = state.settings_request + 1, .status = PULSE_OK,
+        .settings = { .version = 1, .values = settings_values, .count = 2 },
     };
     state.settings_reply(state.settings_user, &reply);
     CHECK(state.settings_updates == settings_updates && state.updates == panel_updates);
@@ -466,6 +492,12 @@ static int exercise_locked(PulsePluginEntryV1Fn entry) {
     state.settings_reply = NULL;
     state.settings_user = NULL;
     CHECK(state.settings_updates > settings_updates && state.settings_syncs && state.updates > panel_updates);
+    CHECK(state.settings_issues && state.settings_issues_user);
+    state.settings_issues(state.settings_issues_user, state.settings_page, sv("vcs.forge.issues"));
+    state.settings_fixture_selected = 1;
+    state.settings_issues(state.settings_issues_user, state.settings_page, sv("vcs.forge.issues"));
+    state.settings_fixture_selected = 0;
+    CHECK(state.settings_issues_feedback == 3 && !state.unexpected_tasks);
     unsigned menu_created = state.created;
     state.menu(state.menu_user, state.menu_id, &selection);
     CHECK(state.created == menu_created && state.panel_open);
@@ -476,17 +508,21 @@ static int exercise_locked(PulsePluginEntryV1Fn entry) {
     out.deactivate(out.instance);
     CHECK(!state.panel_open && !state.navigation && !state.settings_page && !state.settings_request);
     fprintf(stderr, "VCS ABI owner: activation rollback\n");
-    /* A rejected main UI must not remove a separately valid settings page. */
-    state.fail_panel_create = 1;
+    /* A failed context read drains the background binding, with settings retained. */
+    state.fail_get = 1;
     CHECK(out.activate(out.instance) == PULSE_OK);
     CHECK(state.settings_page && state.settings_request && !state.panel_open && !state.navigation);
     uint64_t preserved_page = state.settings_page;
-    state.fail_panel_create = 0;
-    /* A failed initial context read must also drain the panel, not settings. */
-    state.fail_get = 1;
-    state.menu(state.menu_user, state.menu_id, &selection);
-    CHECK(!state.panel_open && !state.navigation && state.settings_page == preserved_page);
     state.fail_get = 0;
+
+    /* Startup subscribes to context but only an explicit command creates a panel. */
+    state.fail_panel_create = 1;
+    unsigned created_before_activate = state.created;
+    CHECK(out.activate(out.instance) == PULSE_OK);
+    CHECK(state.navigation && !state.panel_open && state.created == created_before_activate);
+    state.menu(state.menu_user, state.menu_id, &selection);
+    CHECK(!state.panel_open && state.navigation && state.settings_page == preserved_page);
+    state.fail_panel_create = 0;
     state.menu(state.menu_user, state.menu_id, &selection);
     CHECK(state.settings_page == preserved_page);
     CHECK(state.panel_open && state.navigation && state.clicks[2]);

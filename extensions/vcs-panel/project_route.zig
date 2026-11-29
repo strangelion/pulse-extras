@@ -7,6 +7,24 @@ const raw = @import("pulse_raw");
 const host_mod = @import("pulse_host");
 const identity = @import("vcs_identity");
 const approval = @import("vcs_approval");
+const contract = @import("vcs_provider");
+const diag = @import("pulse_diagnostics");
+
+pub fn ordinaryHostPath(raw_path: []const u8) ?[]const u8 {
+    const prefix = "\\\\?\\";
+    if (@import("builtin").os.tag != .windows or !std.mem.startsWith(u8, raw_path, prefix))
+        return if (approval.strictPath(raw_path)) raw_path else null;
+    // The selection API preserves Win32 extended drive spelling. The
+    // navigation API uses the equivalent ordinary drive path. Reject
+    // names whose interpretation changes when the prefix is removed.
+    const path = raw_path[prefix.len..];
+    if (!approval.strictPath(path)) return null;
+    var parts = std.mem.splitScalar(u8, path[3..], '\\');
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.indexOfAny(u8, part, "\"*?<>|") != null or contract.windowsDeviceName(part)) return null;
+    }
+    return path;
+}
 
 pub const Route = struct {
     table: ?raw.PulseDirectoriesV1 = null,
@@ -104,7 +122,10 @@ pub const Route = struct {
         self.pending = 0;
         self.operation = 0;
         if (operation == raw.PULSE_DIRECTORY_OPEN and reply.*.status == abi.ok) self.directory = reply.*.directory_id;
+        diag.status("vcs-directory-reply-operation", operation);
+        diag.status("vcs-directory-reply-status", reply.*.status);
         if (reply.*.operation != operation or reply.*.status != abi.ok) {
+            diag.status("vcs-directory-system-error", reply.*.system_error);
             self.finished(false);
             return;
         }
@@ -113,13 +134,14 @@ pub const Route = struct {
             return;
         }
         if (operation == raw.PULSE_DIRECTORY_OPEN) {
-            const path = abi.slice(reply.*.path) orelse {
+            const raw_path = abi.slice(reply.*.path) orelse "";
+            const path = ordinaryHostPath(raw_path) orelse {
+                diag.event("vcs-directory-reply-path-rejected");
                 self.finished(false);
                 return;
             };
-            // The public adapter may normalize case/separators. Refuse an
-            // ambiguous spelling rather than navigate a different root.
             if (!self.parent.eql(path) or reply.*.total == 0) {
+                diag.event("vcs-directory-reply-parent-mismatch-or-empty");
                 self.finished(false);
                 return;
             }

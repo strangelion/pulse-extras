@@ -76,6 +76,16 @@ pub fn report(context: [*c]const raw.PulseTaskContext, message: []const u8, step
     return send(context[0].context, prefix);
 }
 
+pub fn reportFailure(context: [*c]const raw.PulseTaskContext, message: []const u8) abi.Status {
+    if (context == null) return abi.error_argument;
+    const send = context[0].report orelse return abi.error_unavailable;
+    var progress = std.mem.zeroes(raw.PulseTaskProgress);
+    progress.size = progress_v1_size;
+    progress.percent = indeterminate;
+    progress.@"error" = abi.view(message);
+    return send(context[0].context, &progress);
+}
+
 test "step descriptor preserves prefix and advertises additive size" {
     var base = std.mem.zeroes(raw.PulseTaskDescriptor);
     base.title = abi.view("task");

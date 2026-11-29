@@ -52,6 +52,16 @@ pub const command_history_prev = "vcs.detail.history-prev";
 pub const command_history_next = "vcs.detail.history-next";
 pub const advanced_commands = detail_actions ++ pick_actions ++ revision_pick_actions ++ [_][]const u8{ command_detail_prev, command_detail_next, command_file_clear, command_history_prev, command_history_next };
 pub const full_command_count = 18 + advanced_commands.len;
+pub const forge_actions = [_][]const u8{
+    "vcs.sidebar.repository", "vcs.sidebar.issues", "vcs.sidebar.reviews", "vcs.sidebar.ci", "vcs.sidebar.releases",
+};
+pub const state_forge_status = "vcs.sidebar.status";
+
+pub const ForgeView = struct {
+    remote: contract.Text = .{},
+    enabled: [forge_actions.len]bool = @splat(false),
+    status: contract.Text = .{},
+};
 
 pub fn isDetailCommand(name: []const u8) bool {
     if (std.mem.eql(u8, name, command_file_clear)) return false;
@@ -99,6 +109,8 @@ pub const View = struct {
     file_filter: contract.Text = .{},
     file_controls: bool = false,
     detail_supported: bool = false,
+    forge_commands: bool = false,
+    forge: ?ForgeView = null,
     detail_pending: bool = false,
     detail_scope: ?*const contract.DetailRequest = null,
     detail_data: ?*const contract.DetailText = null,
@@ -331,8 +343,8 @@ pub const Content = struct {
     scratch_items: [28]ui.Node = undefined,
     scratch_btns: [detail_kinds.len]ui.Node = undefined,
     root: ui.Node = undefined,
-    commands: [full_command_count]abi.StringView = undefined,
-    states: [5]ui.State = undefined,
+    commands: [full_command_count + forge_actions.len]abi.StringView = undefined,
+    states: [7]ui.State = undefined,
 
     fn allocNodes(self: *Content, slice: []const ui.Node) []const ui.Node {
         if (slice.len == 0 or self.len + slice.len > capacity) return &.{};
@@ -434,6 +446,8 @@ pub const Content = struct {
             else => phaseLabel(lang, view.phase),
         } else phaseLabel(lang, view.phase);
         summary[s_len] = self.makeText("vcs.phase", "", status, null);
+        summary[s_len].binding = .{ .present = 1, .value = abi.view("state.vcs.phase") };
+        self.states[0] = .{ .key = abi.view("vcs.phase"), .value = abi.view(status) };
         s_len += 1;
         if (view.approval_required) {
             summary[s_len] = self.makeText("vcs.approval", "", if (view.revocation_configured)
@@ -549,6 +563,8 @@ pub const Content = struct {
         tree.* = std.mem.zeroes(ui.Tree);
         tree.size = @sizeOf(ui.Tree);
         tree.root = &self.root;
+        tree.states = &self.states;
+        tree.state_count = 1;
     }
 
     noinline fn addFilesSection(self: *Content, lang: Language, view: *const View, files: *const contract.FileList) void {
@@ -872,11 +888,32 @@ pub const Content = struct {
 
     /// Declare a stable vocabulary so subscriptions survive model updates.
     /// The owner still validates commands against current controller state.
+    noinline fn addForgeSection(self: *Content, lang: Language, value: *const ForgeView) void {
+        const items = &self.scratch_items;
+        if (value.remote.len == 0) {
+            items[0] = self.makeText("vcs.sidebar.remote", "", loc(lang, "Save a remote address in the Project Library to open repository pages.", "在项目库保存远程地址后，即可打开仓库相关页面。"), "caption");
+            self.pushSection(self.makeGroup("vcs.sidebar.forge", loc(lang, "Remote repository", "远程仓库"), items[0..1]));
+            return;
+        }
+        items[0] = self.makeText("vcs.sidebar.remote", "", value.remote.slice(), "caption");
+        items[1] = self.makeText("vcs.sidebar.result", "", value.status.slice(), "caption");
+        items[1].binding = .{ .present = 1, .value = abi.view("state." ++ state_forge_status) };
+        const btns = &self.scratch_btns;
+        const labels = [_][]const u8{ loc(lang, "Repository", "仓库主页"), "Issues", "PR / MR", "Actions / CI", "Releases" };
+        for (forge_actions, labels, value.enabled, 0..) |action, label, enabled, index| {
+            btns[index] = makeButton(action, label, action, "standard");
+            btns[index].enabled = .{ .present = 1, .value = @intFromBool(enabled) };
+        }
+        items[2] = self.makeGrid("vcs.sidebar.links", 2, 6, btns[0..forge_actions.len]);
+        self.pushSection(self.makeGroup("vcs.sidebar.forge", loc(lang, "Remote repository", "远程仓库"), items[0..3]));
+    }
+
     pub noinline fn buildInteractive(self: *Content, lang: Language, view: *const View, tree: *ui.Tree) void {
         self.build(lang, view, tree);
         const base_commands = [_]abi.StringView{ abi.view(command_refresh), abi.view(command_cancel), abi.view(command_check), abi.view(command_revoke), abi.view(command_trust_git), abi.view(command_trust_jj), abi.view(command_trust_svn), abi.view(command_trust_hg), abi.view(command_trust_confirm), abi.view(command_trust_cancel), abi.view(command_trust_reset), abi.view(command_trust_remember), abi.view(command_trust_reuse), abi.view(command_trust_forget), abi.view(command_trust_forget_all), abi.view(command_file_filter), abi.view(command_file_prev), abi.view(command_file_next) };
         @memcpy(self.commands[0..base_commands.len], &base_commands);
         for (advanced_commands, base_commands.len..) |command, i| self.commands[i] = abi.view(command);
+        if (view.forge) |*remote| self.addForgeSection(lang, remote);
         if (view.local_setup) self.addLocalSetupSection(lang, view);
 
         // Footer horizontal action bar.
@@ -908,13 +945,21 @@ pub const Content = struct {
         tree.commands = &self.commands;
         tree.command_count = if (view.local_setup and view.saved_trust_configured) (if (view.file_controls) @as(u32, full_command_count) else 15) else if (view.local_setup) 11 else if (view.revocation_configured) 4 else 3;
         if (view.local_setup) {
-            self.states[0] = .{ .key = abi.view(state_executable), .value = abi.view("") };
-            self.states[1] = .{ .key = abi.view(state_file_filter), .value = abi.view(view.file_filter.slice()) };
-            self.states[2] = .{ .key = abi.view(state_detail_path), .value = abi.view(view.detail_path.slice()) };
-            self.states[3] = .{ .key = abi.view(state_detail_revision), .value = abi.view(view.detail_revision.slice()) };
-            self.states[4] = .{ .key = abi.view(state_history_offset), .value = abi.view(view.history_offset.slice()) };
-            tree.states = &self.states;
-            tree.state_count = if (view.file_controls) 5 else 1;
+            self.states[1] = .{ .key = abi.view(state_executable), .value = abi.view("") };
+            self.states[2] = .{ .key = abi.view(state_file_filter), .value = abi.view(view.file_filter.slice()) };
+            self.states[3] = .{ .key = abi.view(state_detail_path), .value = abi.view(view.detail_path.slice()) };
+            self.states[4] = .{ .key = abi.view(state_detail_revision), .value = abi.view(view.detail_revision.slice()) };
+            self.states[5] = .{ .key = abi.view(state_history_offset), .value = abi.view(view.history_offset.slice()) };
+            tree.state_count = if (view.file_controls) 6 else 2;
+        }
+        if (view.forge_commands) {
+            for (forge_actions, tree.command_count..) |action, index| self.commands[index] = abi.view(action);
+            tree.command_count += forge_actions.len;
+            self.states[tree.state_count] = .{
+                .key = abi.view(state_forge_status),
+                .value = abi.view(if (view.forge) |*remote| remote.status.slice() else ""),
+            };
+            tree.state_count += 1;
         }
     }
 
@@ -1094,7 +1139,7 @@ test "local trust setup shows explicit review and never claims status without co
     var view: View = .{ .phase = .ready, .workspace = workspace, .metadata_only = true, .local_setup = true, .snapshot = .{ .workspace = workspace, .availability = .not_queried, .preview_kinds = 3, .preview_tools = .{ try identity.Path.init("C:\\tools\\git.exe"), null, null, null } } };
     content.buildInteractive(.en, &view, &tree);
     try std.testing.expectEqual(@as(u32, 11), tree.command_count);
-    try std.testing.expectEqual(@as(u32, 1), tree.state_count);
+    try std.testing.expectEqual(@as(u32, 2), tree.state_count);
     try std.testing.expect(content.textFor("vcs.status-unavailable") != null);
     try std.testing.expect(content.textFor("vcs.review-warning") == null);
     try std.testing.expectEqualStrings("Git: C:\\tools\\git.exe", content.textFor("vcs.candidate.git") orelse return error.TestUnexpectedResult);

@@ -46,6 +46,7 @@ pub const Mount = struct {
     pub fn get(self: Mount, panel: u64) host_mod.Error!Info {
         const get_fn = self.table.get orelse return error.Unavailable;
         var info: Info = std.mem.zeroes(Info);
+        info.size = @sizeOf(Info);
         try host_mod.mapStatus(get_fn(self.table.context, panel, &info));
         if (info.size < @sizeOf(Info)) return error.Abi;
         return info;
@@ -77,4 +78,16 @@ test "query without a host query function is unavailable" {
     const host = abi.HostV1{ .size = @sizeOf(abi.HostV1), .version = 1, .context = null, .query_interface = null };
     var table: TableV1 = undefined;
     try std.testing.expectEqual(abi.error_unavailable, query(&host, &table));
+}
+
+test "mount get advertises the exact input size required by Pulse" {
+    const Host = struct {
+        fn get(_: ?*anyopaque, id: u64, info: [*c]Info) callconv(.c) abi.Status {
+            if (id != 7 or info == null or info.*.size != @sizeOf(Info)) return abi.error_argument;
+            info.*.placement = @backingInt(Placement.sidebar);
+            return abi.ok;
+        }
+    };
+    const mount: Mount = .{ .table = .{ .get = &Host.get } };
+    try std.testing.expectEqual(@backingInt(Placement.sidebar), (try mount.get(7)).placement);
 }

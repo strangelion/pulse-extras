@@ -12,12 +12,14 @@ const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("pulse_abi");
 const async_host = @import("pulse_async_host");
+const task_progress = @import("pulse_task_progress");
 const host_mod = @import("pulse_host");
 const diag = @import("pulse_diagnostics");
 const identity = @import("vcs_identity");
 const contract = @import("vcs_provider");
 const panel = @import("vcs_panel");
 const ui = @import("pulse_ui_model");
+const mount = @import("pulse_ui_mount");
 const context_mod = @import("pulse_context");
 const capabilities = @import("vcs_capabilities");
 const detect = @import("vcs_detect");
@@ -201,6 +203,13 @@ pub const Resolved = struct {
 pub const Resolver = struct {
     ctx: *anyopaque,
     resolve: *const fn (*anyopaque, *const identity.Path) contract.Error!?Resolved,
+    // Optional lexical filter for passive discovery. The resolver must still
+    // verify the live path and all of its trust requirements on the worker.
+    accepts_directory: ?*const fn ([]const u8) bool = null,
+
+    fn accepts(self: Resolver, path: []const u8) bool {
+        return if (self.accepts_directory) |check| check(path) else true;
+    }
 };
 
 /// Marker discovery is deliberately separate from selection and authorization.
@@ -273,6 +282,7 @@ pub const Resolution = struct {
     pub fn start(self: *Resolution, resolver: Resolver, ticket: *const Ticket) host_mod.Error!void {
         if (self.stopped or self.task.occupied()) return error.State;
         const directory = ticket.directory() orelse return error.Argument;
+        if (!resolver.accepts(directory)) return error.Argument;
         self.directory = identity.Path.init(directory) catch return error.Argument;
         self.ticket = ticket.*;
         self.resolver = resolver;
@@ -303,7 +313,15 @@ pub const Resolution = struct {
         if (self.result) |_| {
             return @backingInt(async_host.TaskState.completed);
         } else |err| {
-            return @backingInt(if (err == error.Cancelled) async_host.TaskState.cancelled else async_host.TaskState.failed);
+            if (err == error.Cancelled) return @backingInt(async_host.TaskState.cancelled);
+            diag.event(@errorName(err));
+            const message = if (err == error.Permission)
+                "VCS could not inspect this folder under its local path and authorization policy."
+            else
+                @errorName(err);
+            const result = task_progress.reportFailure(ctx, message);
+            if (result != abi.ok) diag.status("vcs-discovery-report", result);
+            return @backingInt(async_host.TaskState.failed);
         }
     }
 
@@ -631,6 +649,11 @@ pub const Binding = struct {
     accepting: bool = false,
     poisoned: bool = false,
     last_error: ?host_mod.Error = null,
+    auto_executable: ?identity.Path = null,
+    auto_executable_edited: bool = false,
+    background: bool = false,
+    forge_view: ?*const fn (?*anyopaque, *const identity.Path) ?panel.ForgeView = null,
+    forge_click: ?*const fn (?*anyopaque, usize) void = null,
     on_rendered: ?*const fn (?*anyopaque) void = null,
     on_rendered_user: ?*anyopaque = null,
 
@@ -717,14 +740,21 @@ pub const Binding = struct {
         try self.openWithTable(table);
     }
 
+    pub fn beginHeadless(self: *Binding) host_mod.Error!void {
+        if (self.accepting or self.model != null or self.poisoned or self.controller.stopped) return error.State;
+        self.background = true;
+        self.accepting = true;
+    }
+
     pub fn openWithTable(self: *Binding, table: ui.TableV1) host_mod.Error!void {
         if (self.model != null or self.poisoned or self.controller.stopped) return error.State;
         if (table.size < @sizeOf(ui.TableV1) or table.version < ui.version_1) return error.Abi;
         const create = table.create orelse return error.Unavailable;
         if (table.update == null or table.close == null or table.subscribe_command == null or table.unsubscribe == null) return error.Unavailable;
+        const headless = self.accepting;
         self.last_error = null;
         self.local_ui = self.local_access != null and table.get_state != null;
-        const frame = try self.renderFrame(false);
+        const frame = try self.renderFrame(headless);
         defer std.heap.page_allocator.destroy(frame);
         var id: u64 = 0;
         if (self.diagnostic_host) |host| diag.clearHostUi(host);
@@ -740,9 +770,8 @@ pub const Binding = struct {
             return error.State;
         }
         self.model = .{ .table = table, .id = id };
-        const base_commands = [_][]const u8{ panel.command_refresh, panel.command_cancel, panel.command_check, panel.command_revoke, panel.command_trust_git, panel.command_trust_jj, panel.command_trust_svn, panel.command_trust_hg, panel.command_trust_confirm, panel.command_trust_cancel, panel.command_trust_reset, panel.command_trust_remember, panel.command_trust_reuse, panel.command_trust_forget, panel.command_trust_forget_all, panel.command_file_filter, panel.command_file_prev, panel.command_file_next };
-        const commands = base_commands ++ panel.advanced_commands;
-        for (commands[0..if (self.local_ui and self.savedTrustAvailable()) @as(usize, panel.full_command_count) else if (self.local_ui) @as(usize, 11) else if (self.revocation != null) @as(usize, 4) else 3]) |name| {
+        for (frame.tree.commands[0..frame.tree.command_count]) |command| {
+            const name = abi.slice(command) orelse unreachable;
             _ = self.model.?.subscribeCommand(name, &onCommand, self) catch |err| {
                 self.last_error = err;
                 // Close invalidates all subscriptions, including any partial
@@ -751,6 +780,7 @@ pub const Binding = struct {
                     self.last_error = cleanup_err;
                     return cleanup_err;
                 };
+                self.accepting = headless;
                 return err;
             };
         }
@@ -902,7 +932,8 @@ pub const Binding = struct {
         const snapshot = if (self.controller.current.snapshot) |*value| value else return error.State;
         if (!snapshot.previewHas(kind)) return error.Permission;
         const index = contract.Snapshot.previewIndex(kind) orelse return error.Argument;
-        const executable = if (needed == 0)
+        const auto_value = if (self.auto_executable) |*value| value.eql(bytes[0..needed]) else false;
+        const executable = if (needed == 0 or auto_value)
             self.configured_tools[index] orelse snapshot.savedHint(kind).executable orelse snapshot.previewTool(kind) orelse return error.Argument
         else
             identity.Path.init(bytes[0..needed]) catch return error.Argument;
@@ -1259,6 +1290,14 @@ pub const Binding = struct {
         if (model.id != id) return;
         const name = abi.slice(command) orelse return;
         self.last_error = null;
+        if (self.forge_click) |click| {
+            for (panel.forge_actions, 0..) |action, index| {
+                if (std.mem.eql(u8, action, name)) {
+                    click(self.on_rendered_user, index);
+                    return;
+                }
+            }
+        }
         if (panel.isDetailCommand(name)) {
             self.detailCommand(name) catch |err| {
                 self.last_error = err;
@@ -1504,6 +1543,12 @@ pub const Binding = struct {
                 }
             }
         }
+        if (!active_resolver.accepts(dir)) {
+            _ = self.navigation.take();
+            resetView(&self.controller.current, .empty);
+            diag.event("vcs-discovery-unsupported-location");
+            return;
+        }
         resetView(&self.controller.current, .queued);
         self.resolution.start(active_resolver, &ticket) catch |err| {
             resetView(&self.controller.current, .failed);
@@ -1514,7 +1559,7 @@ pub const Binding = struct {
         resetView(&self.controller.current, .refreshing);
     }
 
-    fn pathWithinRoot(path: []const u8, root: []const u8) bool {
+    pub fn pathWithinRoot(path: []const u8, root: []const u8) bool {
         if (root.len == 0 or path.len < root.len) return false;
         const same = if (@import("builtin").os.tag == .windows)
             std.ascii.eqlIgnoreCase(path[0..root.len], root)
@@ -1528,6 +1573,19 @@ pub const Binding = struct {
 
     /// An explicit owner event can advance a task and repaint. No wait or
     /// recursive dispatch. After closing, the owner may still pump to drain.
+    pub fn hasPendingTask(self: *const Binding) bool {
+        return self.accepting and (self.resolution.task.occupied() or self.controller.query.task.occupied());
+    }
+
+    pub fn checkPendingTask(self: *Binding) host_mod.Error!void {
+        if (!self.hasPendingTask() or self.pumping or self.navigation.notifying or self.resolution.admitting or self.controller.query.admitting) return;
+        if (self.resolution.task.occupied() and (try self.resolution.task.poll()).terminal()) {
+            try self.pump();
+        } else if (self.controller.query.task.occupied() and (try self.controller.query.task.poll()).terminal()) {
+            try self.pump();
+        }
+    }
+
     pub fn pump(self: *Binding) host_mod.Error!void {
         if (self.destroyed or self.pumping) return error.State;
         self.pumping = true;
@@ -1608,6 +1666,12 @@ pub const Binding = struct {
         current.history_offset = self.history_offset;
         current.saved_trust_selected = self.saved_trust_selected;
         current.tool_version = self.verified_version;
+        current.forge_commands = self.forge_view != null;
+        if (self.forge_view) |describe| {
+            if (current.phase == .ready and !current.stale) {
+                if (current.workspace) |*workspace| current.forge = describe(self.on_rendered_user, &workspace.root);
+            }
+        }
         if (current.snapshot) |*snapshot| {
             if (self.metadata_only) {
                 for (self.configured_tools, 0..) |configured, index| {
@@ -1622,10 +1686,51 @@ pub const Binding = struct {
         current.persistent_revocation = self.persistent_revocation;
         current.revocation_failed = self.revocation_failed;
         if (include_discovery and !self.approval_locked and self.resolver != null and self.navigation.accepting) {
-            if (self.navigation.latest) |*latest| current.discovery_available = latest.directory() != null;
+            if (self.navigation.latest) |*latest| {
+                if (latest.directory()) |directory| current.discovery_available = self.resolver.?.accepts(directory);
+            }
         }
         frame.content.buildInteractive(self.language, current, &frame.tree);
         return frame;
+    }
+
+    fn detectedExecutable(self: *const Binding, view: *const panel.View) ?*const identity.Path {
+        if (!view.metadata_only or view.phase != .ready or view.stale or view.local_review != null) return null;
+        const snapshot = if (view.snapshot) |*value| value else return null;
+        var detected_index: ?usize = null;
+        for ([_]identity.Kind{ .git, .jj, .svn, .hg }, 0..) |kind, index| {
+            if (!snapshot.previewHas(kind)) continue;
+            if (detected_index != null or self.configured_tools[index] != null or snapshot.savedHint(kind).executable != null) return null;
+            detected_index = index;
+        }
+        const index = detected_index orelse return null;
+        return if (snapshot.preview_tools[index]) |*path| path else null;
+    }
+
+    fn fillDetectedExecutable(self: *Binding, model: *ui.Panel, view: *const panel.View) host_mod.Error!void {
+        if (!view.local_setup or self.auto_executable_edited or model.table.set_states == null) return;
+        // Keep the draft stable while it is represented by an explicit review.
+        if (view.local_review != null) return;
+        const candidate = self.detectedExecutable(view);
+        if (candidate == null and self.auto_executable == null) return;
+        const get = model.table.get_state orelse return;
+        var bytes: [identity.max_path_bytes + 1]u8 = undefined;
+        var needed: u32 = 0;
+        try host_mod.mapStatus(get(model.table.context, model.id, abi.view(panel.state_executable), &bytes, bytes.len, &needed));
+        if (needed >= bytes.len) return error.Argument;
+        const draft = bytes[0..needed];
+        const previous = if (self.auto_executable) |*path| path.slice() else "";
+        if (!std.mem.eql(u8, draft, previous)) {
+            self.auto_executable_edited = true;
+            self.auto_executable = null;
+            return;
+        }
+        const proposed = if (candidate) |path| path.slice() else "";
+        if (std.mem.eql(u8, proposed, previous)) return;
+        const state = ui.State{ .key = abi.view(panel.state_executable), .value = abi.view(proposed) };
+        try model.setStates(&.{state});
+        self.auto_executable = if (candidate) |path| path.* else null;
+        if (candidate != null) diag.event("vcs-panel-tool-candidate-filled");
     }
 
     pub fn render(self: *Binding) host_mod.Error!void {
@@ -1636,7 +1741,14 @@ pub const Binding = struct {
         self.invalidateNavigation() catch |err| {
             navigation_error = err;
         };
-        const model = if (self.model) |*value| value else return error.State;
+        const model = if (self.model) |*value| value else {
+            if (self.on_rendered) |cb| cb(self.on_rendered_user);
+            if (navigation_error) |err| {
+                self.last_error = err;
+                return err;
+            }
+            return;
+        };
         const frame = try self.renderFrame(true);
         defer std.heap.page_allocator.destroy(frame);
         if (self.diagnostic_host) |host| diag.clearHostUi(host);
@@ -1645,9 +1757,23 @@ pub const Binding = struct {
             self.last_error = err;
             // STATE may mean the user closed the panel. Do not assume that
             // ownership has been released until the close path confirms it.
-            if (err == error.State) self.accepting = false;
+            if (err == error.State) {
+                if (self.background) {
+                    if (self.panelWasClosed(model.id)) {
+                        try self.detachPanel();
+                        if (self.on_rendered) |cb| cb(self.on_rendered_user);
+                        return;
+                    }
+                } else self.accepting = false;
+            }
             return err;
         };
+        if (model.table.set_states != null) {
+            const states = frame.tree.states[0..frame.tree.state_count];
+            const updates = [_]ui.State{ states[0], states[states.len - 1] };
+            model.setStates(updates[0..if (frame.current.forge_commands) @as(usize, 2) else 1]) catch |err| diag.status("vcs-panel-text-state", @intFromError(err));
+        }
+        self.fillDetectedExecutable(model, &frame.current) catch |err| diag.status("vcs-panel-tool-candidate", @intFromError(err));
         if (self.on_rendered) |cb| cb(self.on_rendered_user);
         if (navigation_error) |err| {
             self.last_error = err;
@@ -1664,6 +1790,22 @@ pub const Binding = struct {
         if (self.controller.query.task.occupied()) return;
         self.controller.command(panel.command_refresh) catch return;
         self.render() catch {};
+    }
+
+    fn panelWasClosed(self: *const Binding, id: u64) bool {
+        const host = self.diagnostic_host orelse return false;
+        const placement = mount.Mount.init(host) catch return false;
+        _ = placement.get(id) catch |err| return err == error.State;
+        return false;
+    }
+
+    pub fn detachPanel(self: *Binding) host_mod.Error!void {
+        if (!self.background or !self.accepting or self.poisoned) return error.State;
+        try self.closeModel();
+        self.local_ui = false;
+        self.auto_executable = null;
+        self.auto_executable_edited = false;
+        self.accepting = true;
     }
 
     fn closeModel(self: *Binding) host_mod.Error!void {
@@ -2288,6 +2430,42 @@ const MockResolver = struct {
     }
 };
 
+test "passive discovery consumes a Pulse virtual location without submitting a task" {
+    const Admission = struct {
+        fn accepts(path: []const u8) bool {
+            return !std.mem.startsWith(u8, path, "pulse:");
+        }
+    };
+    var task_host: Mock = .{};
+    var resolver_fixture: MockResolver = .{ .host_task = &task_host };
+    var resolver = resolver_fixture.resolver();
+    resolver.accepts_directory = &Admission.accepts;
+    var host_ui: MockUi = .{};
+    var host_context: MockNavigation = .{};
+    var binding = try Binding.init(task_host.table(), .en);
+    try binding.configureMetadataPreview(resolver);
+    try binding.openWithTable(host_ui.table());
+    try binding.openNavigationWithTable(host_context.table());
+
+    host_context.navigate("pulse:settings:packs");
+    try binding.pump();
+    try std.testing.expect(!binding.hasPendingTask());
+    try std.testing.expect(!binding.navigation.pending);
+    try std.testing.expectEqual(panel.Phase.empty, binding.controller.current.phase);
+
+    host_context.navigate("C:\\fixture");
+    try binding.pump();
+    try std.testing.expect(binding.hasPendingTask());
+    task_host.runWork();
+    try binding.checkPendingTask();
+    if (binding.hasPendingTask()) {
+        task_host.runWork();
+        try binding.checkPendingTask();
+    }
+    try binding.requestStop();
+    try binding.checkDrained();
+}
+
 test "resolver release failure retains ownership and never starts a summary early" {
     var mock: Mock = .{};
     var resolver: MockResolver = .{ .host_task = &mock };
@@ -2548,7 +2726,9 @@ test "early dispatch does not publish or recursively poll before host terminal s
     try std.testing.expectEqual(panel.Phase.refreshing, binding.controller.view().phase);
     try std.testing.expectEqual(@as(usize, 1), dispatch.posts);
     try std.testing.expect(binding.controller.view().snapshot == null);
-    try binding.pump();
+    try std.testing.expect(binding.hasPendingTask());
+    try binding.checkPendingTask();
+    try std.testing.expect(!binding.hasPendingTask());
     try std.testing.expectEqual(panel.Phase.ready, binding.controller.view().phase);
     try binding.requestStop();
     try binding.checkDrained();

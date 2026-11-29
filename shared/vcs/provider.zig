@@ -300,17 +300,22 @@ pub fn safeRelativePath(value: []const u8) bool {
         for ([_][]const u8{ ".git", ".jj", ".svn", ".hg" }) |bad| {
             if (std.ascii.eqlIgnoreCase(part, bad)) return false;
         }
-        const stem = std.mem.trimEnd(u8, part[0 .. std.mem.indexOfScalar(u8, part, '.') orelse part.len], " ");
-        for ([_][]const u8{ "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" }) |bad| {
-            if (std.ascii.eqlIgnoreCase(stem, bad)) return false;
-        }
-        if (stem.len > 3 and (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT"))) {
-            for ([_][]const u8{ "¹", "²", "³" }) |digit| {
-                if (std.mem.eql(u8, stem[3..], digit)) return false;
-            }
-        }
+        if (windowsDeviceName(part)) return false;
     }
     return true;
+}
+
+pub fn windowsDeviceName(part: []const u8) bool {
+    const stem = std.mem.trimEnd(u8, part[0 .. std.mem.indexOfScalar(u8, part, '.') orelse part.len], " ");
+    for ([_][]const u8{ "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" }) |bad| {
+        if (std.ascii.eqlIgnoreCase(stem, bad)) return true;
+    }
+    if (stem.len > 3 and (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT"))) {
+        for ([_][]const u8{ "¹", "²", "³" }) |digit| {
+            if (std.mem.eql(u8, stem[3..], digit)) return true;
+        }
+    }
+    return false;
 }
 
 /// Shared display/selection policy. SVN reports absolute local paths and

@@ -529,3 +529,71 @@ Installed UI execution is pending the consolidated host acceptance round.
 ### 2026-11-28 installed candidate feedback
 
 [Run 46159476532](https://github.com/strangelion/pulse-extras/actions/runs/46159476532), source `857f9315af6552e3976c66d3445d39fee4dc5064`: owner reports VCS settings cannot open (HOST FAIL). The candidate correction uses the pinned Pulse parser's button `kind` field rather than text `role`, makes repeated row IDs unique and adds settings-tree contract checks. Retest opening settings, switching Projects / Tools & Clients / General, and reopening after close. Host logs/installed hash not supplied; root-cause confirmation and other individual cases remain NOT RUN until observed. No stable release while this blocker remains.
+
+### Pulse 1.0.62 VCS startup, project links and sidebar
+
+Use an isolated store and test-data directory with the installed Pulse binary.
+Set an absolute private ABI_PROBE_LOG path before launch. Verify the active
+manifest digest and the DLL hash against the installed package. The original
+reproducer used a format-2 unsigned local package, manifest revision
+50f284bbac6f and DLL SHA-256 adffa31052dfc04425ee005318ef3c0de6e813d90d1602bba01c852bb8b45801.
+The archive name ended in 1.0.0, while the archive itself did not embed a
+source commit. CI #438 passed at 4890279. It establishes the regression
+baseline independently of the installed archive's source provenance.
+
+| Scenario | Expected |
+| --- | --- |
+| Start with the Extension Store tab active | Settings registers and the background binding subscribes. The virtual location is consumed before creating a discovery task. No task-error dialog or floating VCS window. |
+| Start in an ordinary or unbookmarked folder | Read-only discovery and the VCS status item remain available. The panel opens only on an explicit status-item or context-menu action. |
+| Enter a saved repository | The resolved repository root matches the Project Library record. The right sidebar shows the saved remote and supported forge pages. An occupied or unavailable sidebar leaves the explicit launchers available. |
+| Leave a saved repository | An automatically mounted sidebar closes when leaving its scope. A panel explicitly opened by the user follows the normal panel lifecycle. |
+| Context menu with no selection | The current-directory command creates or focuses the panel and requests the right sidebar. |
+| Context menu on a selected child directory | Pulse's extended drive spelling is validated and converted to its equivalent ordinary drive path. The fresh selection revision and exact parent/child match must still pass. The directory adapter must open, list and dispatch the matching ordinary folder entry. |
+| Website button with no selected project or no saved address | No host task is created. The settings header and the forge button group show which input is missing. |
+| Website button from settings or from the sidebar | Only the requested canonical forge URL is handed to the browser. The owner observes and releases a terminal host task and re-enables the buttons. Browser acceptance establishes handoff only. |
+| Detected executable with a blank input | Fill the draft with the existing non-executing discovery's result. Preserve saved values and user edits. Require the existing explicit save and authorization steps. |
+
+The initial stack-overflow finding for the old signed preview is separate
+from this failure. In the current unsigned reproducer the host recorded
+load and activation with result code 0. The startup task was named
+VCS repository discovery. The virtual context fell through to
+resolvePreview and its strictPath check returned Permission. The selected
+folder failure was reproduced inside invokeMenu with one row and the
+extended drive spelling before any navigation call. The settings forge
+command returned State with no row selected and Argument for a project with
+an empty remote. Pulse retains native text HWNDs and retained state on
+UpdateTree, so updating static text alone left the previous status visible.
+TaskAdapter publishes terminal status on the host owner Poll after the
+worker returns. An early dispatch arriving before that transition needs a
+later owner-side read. The VCS timer exists only while it owns task work
+and is destroyed on deactivate or destroy.
+
+The automated cases include virtual path admission, exact selected-folder
+identity and unsafe alias handling, populated settings through the pinned
+real parser, all four forge commands, early completion publication,
+exact-workspace sidebar commands, draft path fill and 512 KiB lifecycle
+cleanup. The embedded SDK API reports Preview 3 and ABI 1. Prefix
+verification covers the 24 headers shipped by this host. The six
+fallback headers are checked against the pinned baseline only.
+
+#### Focused installed-host results
+
+Pulse 1.0.62 build `20261128T024817Z-622E8FF2` loaded the rebuilt
+x64 DLL (SHA-256 `565970c990abb885f6719dbb919066ebe538180fc470b9ef224ad2db6f598513`)
+from a fresh installed revision `2991c3fe6eba`. Runtime records
+`app-26720.jsonl`, `app-45116.jsonl` and `app-27284.jsonl`
+all report load and activate result 0. The Extension Store start recorded
+`vcs-discovery-unsupported-location` without a task error dialog. The
+unbookmarked Git folder started without a VCS window. Its selected-child
+command recorded status 0 for opening, listing and closing the directory
+snapshot, then `vcs-menu-folder-navigation=1` and switched to that child.
+
+The bookmarked repository recorded `vcs-sidebar-placement=1` followed by
+`vcs-sidebar-auto-mounted`. The visible sidebar showed the saved remote.
+All five visible forge controls reached distinct worker invocations.
+Each worker recorded COM result 0 and ShellExecuteW result 42. The UI
+thread observed host task state 2 for each and updated the handoff status.
+This verifies browser handoff. The Zig regression run passed 250 tests
+with five skipped. The pinned-parser C ABI loader passed all 16 cycles on
+a 512 KiB owner thread. This run did not repeat unrelated extensions or
+the full set of destructive authorization and file-index UI cases.

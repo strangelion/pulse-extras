@@ -156,11 +156,8 @@ pub const Integrations = struct {
         }
         self.statusbar = table;
         self.status_handle = handle;
+        // This item is also the launcher before a repository is detected.
         self.status_visible = true;
-        if (table.set_visible) |set_vis| {
-            _ = set_vis(table.context, handle, 0);
-            self.status_visible = false;
-        }
     }
 
     fn openFileEvents(self: *Integrations, host: host_mod.Host) void {
@@ -287,7 +284,7 @@ pub const Integrations = struct {
         var tip_buf: [256]u8 = undefined;
 
         var tone: u32 = raw.PULSE_STATUS_TONE_MUTED;
-        var visible = false;
+        var visible = binding.accepting;
         var text: []const u8 = "VCS";
         var tooltip: []const u8 = if (binding.language == .zh) "Pulse VCS（点击打开面板）" else "Pulse VCS (click to open panel)";
 

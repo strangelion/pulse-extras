@@ -14,6 +14,8 @@ const source = @import("vcs_native_source");
 const commands = @import("pulse_commands");
 const context = @import("pulse_context");
 const mount = @import("pulse_ui_mount");
+const owner_timer = @import("owner_timer.zig");
+const project_route = @import("project_route.zig");
 const settings_mod = @import("settings.zig");
 const vcs_panel = @import("vcs_panel");
 const identity = @import("vcs_identity");
@@ -33,6 +35,31 @@ const Instance = struct {
     menu_id: commands.CommandId = 0,
     menu_accepting: bool = false,
     menu_invoking: bool = false,
+    poll_enabled: bool = true,
+    timer: owner_timer.Timer,
+    auto_root: ?identity.Path = null,
+    panel_automatic: bool = false,
+    mounting_panel: bool = false,
+
+    fn syncTaskTimer(user: *anyopaque) void {
+        const self: *Instance = @ptrCast(@alignCast(user));
+        const settings_pending = if (self.settings) |settings| settings.hasPendingTask() else false;
+        const panel_pending = if (self.binding) |binding| binding.hasPendingTask() else false;
+        self.timer.set(self.poll_enabled and (settings_pending or panel_pending)) catch |err| {
+            diag.event(@errorName(err));
+        };
+    }
+
+    fn pollTasks(user: *anyopaque) void {
+        const self: *Instance = @ptrCast(@alignCast(user));
+        if (!self.poll_enabled) return;
+        if (self.settings) |settings| settings.checkPendingTasks();
+        if (self.binding) |binding| binding.checkPendingTask() catch |err| {
+            if (binding.last_error == null or binding.last_error.? != err) diag.status("vcs-panel-task-poll", statusOf(err));
+            binding.last_error = err;
+        };
+        syncTaskTimer(self);
+    }
 
     // Entry-time registration is required by commands.h: discovering a menu
     // must not open the panel or acquire the protected Git grant.
@@ -65,10 +92,13 @@ const Instance = struct {
                     // selected filenames as an authorization or tool argument.
                     try binding.navigation.refreshCurrent();
                     binding.pump() catch |err| {
-                        if (err != error.State or binding.accepting) return err;
-                        // A closed host panel is not proof of drain. Reopen
-                        // only after the existing stop path confirms cleanup.
-                        try self.stop();
+                        if (err != error.State) return err;
+                        if (binding.accepting and binding.model != null) {
+                            try binding.detachPanel();
+                        } else if (!binding.accepting) {
+                            // A failed detach still owns its bindings.
+                            try self.stop();
+                        } else return err;
                     };
                 } else try self.stop();
             } else return error.State;
@@ -77,6 +107,17 @@ const Instance = struct {
         }
         try self.start();
         const binding = self.binding orelse return error.State;
+        if (binding.model == null) {
+            binding.open(self.host) catch |err| {
+                diag.status("vcs-panel-open", statusOf(err));
+                if (self.settings) |settings| settings.setMainPanelFailed(true);
+                return err;
+            };
+            diag.event("vcs-panel-created-and-subscribed");
+            try binding.render();
+        }
+        if (self.settings) |settings| settings.setMainPanelFailed(false);
+        self.panel_automatic = false;
         const model = binding.model orelse return error.State;
         // Best effort only: the host can refuse an occupied sidebar. The
         // existing panel remains the fallback and retains its ownership.
@@ -93,12 +134,14 @@ const Instance = struct {
             };
             settings.initInPlace(self.host, self, &currentProject, &settingsUpdated);
             settings.folder_opened = &selectedFolderOpened;
+            settings.task_activity = &syncTaskTimer;
+            settings.sidebar_status_changed = &sidebarStatusChanged;
             if (comptime @hasDecl(source, "inspectProjectGrant") and @hasDecl(source, "forgetProjectGrant")) {
                 settings.grant_access = .{ .inspect = &inspectProjectGrant, .forget = &forgetProjectGrant, .invalidate = &invalidateProjectGrant };
             }
             self.settings = settings;
         }
-        if (self.settings) |settings| settings.open() catch |err| diag.status("vcs-settings-open", @intFromError(err));
+        if (self.settings) |settings| settings.open() catch |err| diag.status("vcs-settings-open", statusOf(err));
     }
 
     fn inspectProjectGrant(_: *anyopaque, root: *const identity.Path, kind: identity.Kind) contract.SavedHint {
@@ -134,10 +177,107 @@ const Instance = struct {
         if (self.binding) |binding| binding.requestFileEventRefresh();
     }
 
+    fn sidebarStatusChanged(user: *anyopaque) void {
+        const self: *Instance = @ptrCast(@alignCast(user));
+        if (self.binding) |binding| {
+            if (binding.model != null)
+                binding.render() catch |err| diag.status("vcs-sidebar-website-render", statusOf(err));
+        }
+    }
+
+    fn describeForge(user: ?*anyopaque, root: *const identity.Path) ?vcs_panel.ForgeView {
+        const self: *Instance = @ptrCast(@alignCast(user orelse return null));
+        const settings = self.settings orelse return null;
+        return settings.forgeView(root);
+    }
+
+    fn openForge(user: ?*anyopaque, index: usize) void {
+        const self: *Instance = @ptrCast(@alignCast(user orelse return));
+        const settings = self.settings orelse return;
+        const current = currentProject(self) orelse return;
+        settings.openWorkspaceWebsite(&current.root, index);
+    }
+
+    fn syncAutomaticPanel(self: *Instance, binding: *host_query.Binding) void {
+        if (!self.active or self.mounting_panel or !binding.accepting) return;
+        const settings = self.settings orelse return;
+        const view = &binding.controller.current;
+        const root = if (view.phase == .ready and !view.stale and view.workspace != null)
+            &view.workspace.?.root
+        else
+            null;
+        const configured = if (root) |path| settings.projectForWorkspace(path) != null else false;
+        const same_root = if (self.auto_root) |*last|
+            if (root) |path| last.eql(path.slice()) else false
+        else
+            false;
+        // While a refresh for the same directory is pending, leave its
+        // existing sidebar in place until the new workspace is published.
+        if (root == null and (view.phase == .queued or view.phase == .refreshing)) {
+            if (self.auto_root) |*last| {
+                if (binding.navigation.latest) |*latest| {
+                    if (latest.directory()) |directory| {
+                        if (host_query.Binding.pathWithinRoot(directory, last.slice())) return;
+                    }
+                }
+            }
+        }
+        if ((!same_root or !configured) and self.panel_automatic) {
+            binding.detachPanel() catch |err| {
+                diag.status("vcs-sidebar-detach", statusOf(err));
+                return;
+            };
+            self.panel_automatic = false;
+        }
+        if (!configured) {
+            self.auto_root = null;
+            return;
+        }
+        if (binding.model != null or same_root) return;
+        // One attempt per workspace. An occupied sidebar, a narrow host, or
+        // closing the panel leaves the status-bar and context-menu launchers.
+        self.auto_root = root.?.*;
+        const placement = mount.Mount.init(self.host) catch return;
+        self.mounting_panel = true;
+        defer self.mounting_panel = false;
+        binding.open(self.host) catch |err| {
+            diag.status("vcs-sidebar-create", statusOf(err));
+            return;
+        };
+        const model = binding.model orelse return;
+        const mounted = blk: {
+            placement.request(model.id, .sidebar) catch |err| {
+                diag.status("vcs-sidebar-mount-set", statusOf(err));
+                break :blk false;
+            };
+            const info = placement.get(model.id) catch |err| {
+                diag.status("vcs-sidebar-mount-get", statusOf(err));
+                break :blk false;
+            };
+            diag.status("vcs-sidebar-placement", info.placement);
+            break :blk info.placement == @backingInt(mount.Placement.sidebar);
+        };
+        if (!mounted) {
+            binding.detachPanel() catch |err| diag.status("vcs-sidebar-detach", statusOf(err));
+            diag.event("vcs-sidebar-slot-unavailable");
+            return;
+        }
+        self.panel_automatic = true;
+        diag.event("vcs-sidebar-auto-mounted");
+        binding.render() catch |err| diag.status("vcs-sidebar-render", statusOf(err));
+    }
+
     fn onBindingRendered(user: ?*anyopaque) void {
         const self: *Instance = @ptrCast(@alignCast(user orelse return));
         const binding = self.binding orelse return;
         if (self.integrations) |integ| integ.syncFromBinding(binding);
+        if (self.settings) |settings| {
+            if (binding.metadata_only and binding.controller.current.phase == .ready and !binding.controller.current.stale) {
+                if (binding.controller.current.snapshot) |*snapshot| settings.offerDetectedTools(&snapshot.preview_tools);
+            }
+        }
+        syncTaskTimer(self);
+        self.syncAutomaticPanel(binding);
     }
 
     fn sameTools(a: settings_mod.Tools, b: settings_mod.Tools) bool {
@@ -181,6 +321,7 @@ const Instance = struct {
     }
 
     fn start(self: *Instance) host_mod.Error!void {
+        self.poll_enabled = true;
         self.openSettings();
         if (self.active) {
             if (self.binding) |binding| {
@@ -213,9 +354,9 @@ const Instance = struct {
         }
         if (self.integrations) |integ| {
             integ.open(self.host, binding.language);
-            binding.on_rendered = &onBindingRendered;
-            binding.on_rendered_user = self;
         }
+        binding.on_rendered = &onBindingRendered;
+        binding.on_rendered_user = self;
         if (!self.session_revoked) {
             const input_value = source.acquire(allocator) catch |err| blk: {
                 if (comptime @hasDecl(source, "configurePreview")) {
@@ -241,18 +382,29 @@ const Instance = struct {
                 } else |_| try binding.lockExecution();
             } else try binding.lockExecution();
         }
-        try binding.open(self.host);
-        try binding.openNavigation(self.host);
+        if (binding.resolver != null) {
+            binding.forge_view = &describeForge;
+            binding.forge_click = &openForge;
+        }
+        try binding.beginHeadless();
+        binding.openNavigation(self.host) catch |err| {
+            diag.status("vcs-panel-navigation", statusOf(err));
+            return err;
+        };
+        diag.event("vcs-background-navigation-ready");
         // Start only from the owner after the borrowed initial context call
         // returned. Later navigation uses bounded dispatch/manual Check.
         if (self.session != null or binding.metadata_only) try binding.pump();
         if (self.integrations) |integ| integ.syncFromBinding(binding);
         self.active = true;
+        self.syncAutomaticPanel(binding);
         if (self.settings) |settings| settings.setMainPanelFailed(false);
     }
 
     fn stop(self: *Instance) host_mod.Error!void {
         self.active = false;
+        self.panel_automatic = false;
+        self.auto_root = null;
         if (self.binding) |binding| {
             binding.on_rendered = null;
             binding.on_rendered_user = null;
@@ -299,10 +451,9 @@ const FolderSelection = struct {
         if (!context.validSelection(snapshot) or snapshot.entry_count != 1 or snapshot.entries == null) return null;
         const row = &snapshot.entries[0];
         if (row.size < @sizeOf(context.SelectionEntry) or (row.flags & context.EntryFlag.directory != 0) != directory) return null;
-        const parent = abi.slice(snapshot.directory) orelse return null;
-        const path = abi.slice(row.path) orelse return null;
+        const parent = project_route.ordinaryHostPath(abi.slice(snapshot.directory) orelse return null) orelse return null;
+        const path = project_route.ordinaryHostPath(abi.slice(row.path) orelse return null) orelse return null;
         const name = abi.slice(row.name) orelse return null;
-        if (!approval.strictPath(parent) or !approval.strictPath(path)) return null;
         if (!std.mem.eql(u8, std.fs.path.dirname(path) orelse return null, parent) or !std.mem.eql(u8, std.fs.path.basename(path), name)) return null;
         return .{ .revision = snapshot.selection_revision, .parent = identity.Path.init(parent) catch return null, .path = identity.Path.init(path) catch return null, .directory = directory };
     }
@@ -325,34 +476,54 @@ fn invokeMenu(user: ?*anyopaque, id: commands.CommandId, snapshot: [*c]const com
     if (directory.len == 0 or directory.len > 32768 or !std.unicode.utf8ValidateSlice(directory) or std.mem.indexOfScalar(u8, directory, 0) != null) return;
     self.menu_invoking = true;
     defer self.menu_invoking = false;
+    diag.status("vcs-menu-selection-count", snapshot.*.entry_count);
     if (snapshot.*.entry_count == 1) {
         const row = &snapshot.*.entries[0];
         if (row.size < @sizeOf(context.SelectionEntry)) return;
-        if (row.flags & context.EntryFlag.directory != 0) {
-            var selected = FolderSelection.read(&snapshot.*) orelse return;
-            const table = context.Table.init(self.host.raw()) catch return;
-            table.getSelection(&FolderSelection.fresh, &selected) catch return;
-            if (!selected.confirmed) return;
+        const folder = row.flags & context.EntryFlag.directory != 0;
+        var selected = FolderSelection.readKind(&snapshot.*, folder) orelse {
+            diag.event("vcs-menu-selection-path-rejected");
+            if (@import("builtin").os.tag == .windows) {
+                const path = abi.slice(row.path) orelse "";
+                const prefix = "\\\\?\\";
+                const extended = std.mem.startsWith(u8, directory, prefix) or std.mem.startsWith(u8, path, prefix);
+                diag.status("vcs-menu-selection-extended-drive-syntax", @intFromBool(extended));
+            }
+            return;
+        };
+        const table = context.Table.init(self.host.raw()) catch |err| {
+            diag.status("vcs-menu-context", statusOf(err));
+            return;
+        };
+        table.getSelection(&FolderSelection.fresh, &selected) catch |err| {
+            diag.status("vcs-menu-selection-reread", statusOf(err));
+            return;
+        };
+        if (!selected.confirmed) {
+            diag.event("vcs-menu-selection-changed");
+            return;
+        }
+        if (folder) {
             self.openSettings();
             if (self.settings) |settings| {
-                settings.openFolder(selected.path.slice()) catch |err| diag.status("vcs-selected-folder-route", @intFromError(err));
+                settings.openFolder(selected.path.slice()) catch |err| {
+                    diag.event(@errorName(err));
+                    return;
+                };
+                diag.event("vcs-menu-folder-dispatched");
             }
             return;
         }
-        var selected = FolderSelection.readKind(&snapshot.*, false) orelse return;
-        const table = context.Table.init(self.host.raw()) catch return;
-        table.getSelection(&FolderSelection.fresh, &selected) catch return;
-        if (!selected.confirmed) return;
         self.openFromMenu() catch |err| {
-            diag.status("vcs-menu-open-failed", @intFromError(err));
+            diag.status("vcs-menu-open-failed", statusOf(err));
             return;
         };
-        if (self.binding) |binding| binding.prepareSelectedFile(&selected.path) catch |err| diag.status("vcs-selected-file-prefill", @intFromError(err));
+        if (self.binding) |binding| binding.prepareSelectedFile(&selected.path) catch |err| diag.status("vcs-selected-file-prefill", statusOf(err));
         return;
     }
     // Empty or multi-selection retains the current-directory action.
     self.openFromMenu() catch |err| {
-        diag.status("vcs-menu-open-failed", @intFromError(err));
+        diag.status("vcs-menu-open-failed", statusOf(err));
         return;
     };
     diag.event("vcs-menu-open");
@@ -382,6 +553,41 @@ test "selected folder requires exact direct child and unchanged fresh selection"
     try std.testing.expect(!selected_file.confirmed);
     snapshot.entry_count = 2;
     try std.testing.expect(FolderSelection.read(&snapshot) == null);
+}
+
+test "selected folder normalizes the host's extended drive spelling and rejects unsafe aliases" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var row: context.SelectionEntry = .{
+        .size = @sizeOf(context.SelectionEntry),
+        .flags = context.EntryFlag.directory,
+        .path = abi.view("\\\\?\\C:\\work\\repo"),
+        .name = abi.view("repo"),
+    };
+    var snapshot: commands.SelectionSnapshot = .{
+        .size = @sizeOf(commands.SelectionSnapshot),
+        .selection_revision = 17,
+        .directory = abi.view("\\\\?\\C:\\work"),
+        .entries = &row,
+        .entry_count = 1,
+    };
+    var selected = FolderSelection.read(&snapshot).?;
+    try std.testing.expect(selected.path.eql("C:\\work\\repo"));
+    snapshot.directory = abi.view("C:\\work");
+    row.path = abi.view("C:\\work\\repo");
+    FolderSelection.fresh(&selected, &snapshot);
+    try std.testing.expect(selected.confirmed);
+    snapshot.selection_revision += 1;
+    FolderSelection.fresh(&selected, &snapshot);
+    try std.testing.expect(!selected.confirmed);
+    for ([_][]const u8{
+        "\\\\?\\UNC\\server\\work\\repo",
+        "\\\\.\\C:\\work\\repo",
+        "\\\\?\\C:\\work\\repo:alternate",
+        "\\\\?\\C:\\work\\..\\repo",
+        "\\\\?\\C:\\work\\COM¹.txt",
+        "\\\\?\\C:\\work\\\\repo",
+        "\\\\?\\C:\\work\\repo.",
+    }) |bad| try std.testing.expect(project_route.ordinaryHostPath(bad) == null);
 }
 
 fn statusOf(err: host_mod.Error) abi.Status {
@@ -422,6 +628,8 @@ fn activate(raw: ?*anyopaque) callconv(.c) abi.Status {
 
 fn deactivate(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
+    self.poll_enabled = false;
+    self.timer.close();
     if (self.settings) |settings| settings.close() catch |err| diag.status("vcs-settings-deactivate", @intFromError(err));
     self.stop() catch |err| {
         diag.status("vcs-deactivate-failed", @intFromError(err));
@@ -433,6 +641,8 @@ fn deactivate(raw: ?*anyopaque) callconv(.c) void {
 fn destroy(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
     self.menu_accepting = false;
+    self.poll_enabled = false;
+    self.timer.close();
     if (self.settings) |settings| settings.retireAtHostDestroy();
     if (self.menu_id != 0) {
         if (self.menu_table) |table| {
@@ -488,7 +698,7 @@ export fn PulsePluginEntryV1(host_ptr: ?*const abi.HostV1, out_ptr: ?*abi.Plugin
     if (host.version != abi.abi_version or out.version != abi.abi_version) return abi.error_abi;
     const validated = host_mod.Host.init(host) catch |err| return statusOf(err);
     const self = allocator.create(Instance) catch return abi.error_initialization;
-    self.* = .{ .host = validated };
+    self.* = .{ .host = validated, .timer = .{ .callback = &Instance.pollTasks, .user = self } };
     self.registerMenu();
     self.openSettings();
     out.* = .{

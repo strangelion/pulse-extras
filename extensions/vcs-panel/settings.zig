@@ -9,6 +9,7 @@ const host_mod = @import("pulse_host");
 const ui = @import("pulse_ui_model");
 const pickers = @import("pulse_pickers");
 const async_host = @import("pulse_async_host");
+const task_progress = @import("pulse_task_progress");
 const identity = @import("vcs_identity");
 const contract = @import("vcs_provider");
 const approval = @import("vcs_approval");
@@ -94,6 +95,12 @@ const Status = enum {
     browser_pending,
     browser_opened,
     browser_failed,
+    website_select_project,
+    website_missing_remote,
+    website_unsupported,
+    website_submit_failed,
+    website_poll_failed,
+    website_handoff_failed,
     command_failed,
     render_failed,
     edit_loaded,
@@ -154,6 +161,12 @@ const Status = enum {
             .index_not_applied => tr(lang, "Git index update could not complete. Review the current status before retrying.", "Git 索引操作未完成。请先核对当前状态再重试。"),
             .index_cancelled => tr(lang, "Cancelled before publishing the index", "已取消，正式索引未更新"),
             .browser_opened => tr(lang, "Handed off to the browser; page load not verified", "已交给默认浏览器；不代表网页加载成功"),
+            .website_select_project => tr(lang, "Select a project row before opening a repository page.", "请先在项目库中选中一行。"),
+            .website_missing_remote => tr(lang, "This project has no saved remote. Detect local Git remotes or edit the project to add an address.", "此项目尚未保存远程地址。请检查本地 Git 远程，或编辑项目并填写地址。"),
+            .website_unsupported => tr(lang, "This repository address does not support the requested page.", "此仓库地址不支持所请求的页面。"),
+            .website_submit_failed => tr(lang, "Pulse could not start the browser task.", "Pulse 无法创建浏览器任务。"),
+            .website_poll_failed => tr(lang, "Pulse could not read or release the browser task. Check its result again.", "Pulse 无法读取或释放浏览器任务。请再次检查结果。"),
+            .website_handoff_failed => tr(lang, "Could not hand off to the default browser", "无法交给默认浏览器"),
             .browser_failed => tr(lang, "Browser task did not complete", "浏览器任务未完成"),
             .command_failed => tr(lang, "Operation failed; check path, selection and pending tasks", "操作未完成：请检查路径、选择及当前任务状态"),
             .render_failed => tr(lang, "Settings model update failed; reload or reopen", "设置界面更新失败；请重新读取或重新打开"),
@@ -459,7 +472,7 @@ const ClientReview = struct { scope: Scope, client: forge.Client, executable: id
 const IndexReview = struct { scope: Scope, plan: git_index.Plan };
 const IndexResult = enum { applied, cleanup_failed, not_applied, cancelled };
 const ExternalJob = union(enum) {
-    website: struct { scope: Scope, page: forge.Page },
+    website: struct { scope: Scope, page: forge.Page, sidebar: bool = false },
     discover: Scope,
     metadata: Scope,
     client: ClientReview,
@@ -495,7 +508,7 @@ const Content = struct {
     scratch_items: [16]ui.Node = undefined,
     scratch_btns: [6]ui.Node = undefined,
     root: ui.Node = undefined,
-    states: [13]ui.State = undefined,
+    states: [14]ui.State = undefined,
     vocabulary: [commands.len]abi.StringView = undefined,
     rows: [page_size]raw.PulseUiModelRow = undefined,
     cells: [page_size][8]abi.StringView = undefined,
@@ -550,6 +563,12 @@ const Content = struct {
         if (horizontal) node.orientation = .{ .present = 1, .value = abi.view("horizontal") };
         node.gap = .{ .present = 1, .value = gap };
         ui.withChildren(&node, self.allocNodes(children));
+        return node;
+    }
+
+    fn statusNode(id: []const u8, value: []const u8) ui.Node {
+        var node = textNode(id, value, "caption");
+        node.binding = .{ .present = 1, .value = abi.view("state.settings.status") };
         return node;
     }
 
@@ -666,6 +685,11 @@ const Content = struct {
             web_btns[4] = buttonNode(33, tr(lang, "Releases", "Releases"), external_idle, "standard");
             list_items[list_len] = self.gridNode("settings.forge.links", 5, 6, web_btns[0..5]);
             list_len += 1;
+
+            if (owner.website_feedback) {
+                list_items[list_len] = statusNode("settings.forge.status", owner.statusText());
+                list_len += 1;
+            }
 
             // Inspect / Sync / External clients (grid).
             const tool_btns = &self.scratch_btns;
@@ -953,7 +977,7 @@ const Content = struct {
     noinline fn buildTools(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
         const tool_rows = &self.scratch_items;
         var tr_len: usize = 0;
-        tool_rows[tr_len] = textNode("settings.tools", tr(lang, "Saving a path is only a suggestion and never authorizes execution.", "保存路径仅作候选提示，不等于授予执行权限。"), "caption");
+        tool_rows[tr_len] = textNode("settings.tools", tr(lang, "Review auto-detected paths before saving. Saving a path does not authorize it.", "自动检测到的路径会填入空白字段。请核对后保存，保存路径不会授予执行权限。"), "caption");
         tr_len += 1;
         const tool_row_ids = [_][]const u8{ "settings.tool.row.git", "settings.tool.row.jj", "settings.tool.row.svn", "settings.tool.row.hg" };
         const tool_action_ids = [_][]const u8{ "settings.tool.actions.git", "settings.tool.actions.jj", "settings.tool.actions.svn", "settings.tool.actions.hg" };
@@ -1041,6 +1065,8 @@ const Content = struct {
         const page_items = &self.scratch_page;
         var page_len: usize = 0;
 
+        self.states[13] = .{ .key = abi.view("settings.status"), .value = abi.view(owner.statusText()) };
+
         // Top 3-tab navigation bar.
         const nav_buttons = &self.scratch_btns;
         nav_buttons[0] = buttonNode(58, tr(lang, "Projects", "项目库"), true, if (owner.section == .projects) "primary" else "transparent");
@@ -1051,7 +1077,7 @@ const Content = struct {
 
         // Always-visible top status & active-task bar so feedback is never off-screen.
         const header_items = &self.scratch_items;
-        header_items[0] = textNode("settings.status", owner.status.label(lang), "caption");
+        header_items[0] = statusNode("settings.status.label", owner.statusText());
         const top_actions = &self.scratch_btns;
         var top_len: usize = 0;
         const can_reload = owner.pending == 0 and owner.picker_request == 0 and !owner.poisoned and !owner.route.busy() and !owner.checkingProject() and !owner.externalBusy();
@@ -1137,6 +1163,16 @@ pub const Settings = struct {
     status: Status = .initial,
     render_ok: bool = false,
     main_panel_failed: bool = false,
+    task_activity: ?*const fn (*anyopaque) void = null,
+    detected_tools: Tools = @splat(null),
+    offered_tools: u8 = 0,
+    website_feedback: bool = false,
+    website_result: ?WebsiteFailure = null,
+    website_failure: ?WebsiteFailure = null,
+    website_status: ?anyerror = null,
+    sidebar_website: ?Scope = null,
+    sidebar_status_changed: ?*const fn (*anyopaque) void = null,
+    status_buffer: [384]u8 = @splat(0),
     sync_mask: u8 = 0,
     picker: ?pickers.Table = null,
     picker_request: u64 = 0,
@@ -1239,11 +1275,35 @@ pub const Settings = struct {
         if (self.checkingProject()) {
             self.pollProject() catch |err| diag.status("vcs-project-identity-wake", @intFromError(err));
         }
-        if (self.externalBusy()) {
-            const was_busy = self.externalBusy();
-            self.pollBrowser() catch |err| diag.status("vcs-settings-browser-wake", @intFromError(err));
-            if (was_busy and !self.externalBusy()) self.render();
+        self.checkExternalTask();
+    }
+
+    pub fn hasPendingTask(self: *const Settings) bool {
+        return self.active and (self.checkingProject() or self.externalBusy());
+    }
+
+    pub fn checkPendingTasks(self: *Settings) void {
+        if (self.hasPendingTask()) onWake(self);
+    }
+
+    fn checkExternalTask(self: *Settings) void {
+        if (!self.externalBusy()) return;
+        const previous = self.status;
+        self.pollBrowser() catch |err| {
+            if (self.website_feedback or self.sidebar_website != null) {
+                self.status = .website_poll_failed;
+                self.website_status = err;
+            }
+            if (self.status != previous or !self.website_feedback) diag.event(@errorName(err));
+        };
+        if (!self.externalBusy() or self.status != previous) {
+            self.render();
+            self.notifySidebarStatus();
         }
+    }
+
+    fn notifySidebarStatus(self: *Settings) void {
+        if (self.sidebar_status_changed) |notify| notify(self.user);
     }
 
     pub fn open(self: *Settings) host_mod.Error!void {
@@ -1305,12 +1365,14 @@ pub const Settings = struct {
         self.panel = .{ .table = model, .id = page };
         for (commands) |command| _ = try self.panel.?.subscribeCommand(command, onCommand, self);
         self.active = true;
+        diag.event("vcs-settings-created-and-subscribed");
         self.reload();
         self.syncSidePreview();
     }
 
     const SidePreviewFrame = struct {
         nodes: [10]ui.Node = undefined,
+        ids: [10][64]u8 = undefined,
         root: ui.Node = undefined,
         card: ui.Node = undefined,
         tree: ui.Tree = undefined,
@@ -1319,7 +1381,10 @@ pub const Settings = struct {
 
         fn addText(self: *SidePreviewFrame, id: []const u8, body: []const u8, role: ?[]const u8) void {
             if (self.line_count >= self.nodes.len or body.len == 0) return;
-            self.nodes[self.line_count] = Content.textNode(id, body, role);
+            // Side previews expose no set_states table. A different label
+            // needs a new native control when Pulse retains an existing HWND.
+            const label_id = std.fmt.bufPrint(&self.ids[self.line_count], "{s}.{x}", .{ id, std.hash.Wyhash.hash(0, body) }) catch return;
+            self.nodes[self.line_count] = Content.textNode(label_id, body, role);
             self.line_count += 1;
         }
 
@@ -1446,7 +1511,7 @@ pub const Settings = struct {
     pub fn setMainPanelFailed(self: *Settings, failed: bool) void {
         if (self.main_panel_failed == failed) return;
         self.main_panel_failed = failed;
-        self.syncSidePreview();
+        self.render();
     }
 
     noinline fn syncSidePreview(self: *Settings) void {
@@ -1456,11 +1521,11 @@ pub const Settings = struct {
         if (pages_v2.set_status) |set_status| {
             const busy = self.pending != 0 or self.picker_request != 0 or self.checkingProject() or self.externalBusy() or self.route.busy();
             const is_err = self.poisoned or switch (self.status) {
-                .sync_failed, .render_failed, .command_failed, .grants_failed, .remotes_failed, .client_failed, .browser_failed, .route_failed, .identity_failed => true,
+                .sync_failed, .render_failed, .command_failed, .grants_failed, .remotes_failed, .client_failed, .browser_failed, .route_failed, .identity_failed, .website_submit_failed, .website_poll_failed, .website_handoff_failed => true,
                 else => false,
             };
             const is_warn = switch (self.status) {
-                .conflict, .invalid, .rejected => true,
+                .conflict, .invalid, .rejected, .website_select_project, .website_missing_remote, .website_unsupported => true,
                 else => false,
             };
             const kind: u32 = if (self.main_panel_failed)
@@ -1497,8 +1562,42 @@ pub const Settings = struct {
         }
     }
 
+    fn statusText(self: *const Settings) []const u8 {
+        if (self.status_buffer[0] != 0) return std.mem.sliceTo(&self.status_buffer, 0);
+        return self.status.label(self.stored.locale.language());
+    }
+
+    fn formatStatus(self: *Settings) void {
+        self.status_buffer[0] = 0;
+        if (self.main_panel_failed and !self.website_feedback and self.sidebar_website == null) {
+            const text = tr(self.stored.locale.language(), "VCS panel unavailable; retry from the context menu.", "VCS 主面板不可用，请从右键菜单重试。");
+            @memcpy(self.status_buffer[0..text.len], text);
+            self.status_buffer[text.len] = 0;
+            return;
+        }
+        const base = self.status.label(self.stored.locale.language());
+        const output = switch (self.status) {
+            .website_handoff_failed => if (self.website_failure) |failure|
+                std.fmt.bufPrint(self.status_buffer[0 .. self.status_buffer.len - 1], "{s} ({s}, 0x{X:0>8})", .{ base, @tagName(failure.stage), failure.code })
+            else
+                return,
+            .website_submit_failed, .website_poll_failed => if (self.website_status) |err|
+                std.fmt.bufPrint(self.status_buffer[0 .. self.status_buffer.len - 1], "{s} ({s})", .{ base, @errorName(err) })
+            else
+                return,
+            else => return,
+        };
+        const formatted = output catch {
+            self.status_buffer[0] = 0;
+            return;
+        };
+        self.status_buffer[formatted.len] = 0;
+    }
+
     fn render(self: *Settings) void {
         if (!self.active) return;
+        defer if (self.task_activity) |activity| activity(self.user);
+        self.formatStatus();
         const model = if (self.panel) |*value| value else return;
         self.render_ok = false;
         const content = std.heap.page_allocator.create(Content) catch {
@@ -1516,16 +1615,56 @@ pub const Settings = struct {
             diag.status("vcs-settings-render", @intFromError(err));
             return;
         };
+        // Pulse retains the native text control and the previous state value
+        // on model updates. Publish the new value explicitly after Update.
+        if (model.table.set_states != null) {
+            model.setStates(content.states[13..14]) catch |err| {
+                self.status = .sync_failed;
+                diag.status("vcs-settings-status-state", @intFromError(err));
+            };
+        }
         self.render_ok = true;
         self.syncSidePreview();
     }
 
     // Only replace the saved field, or all fields on explicit reload.
     // Saving one tool or changing locale must not discard other draft edits.
+    pub fn offerDetectedTools(self: *Settings, paths: *const Tools) void {
+        for (paths, 0..) |*path, i| {
+            if (path.*) |*candidate| self.detected_tools[i] = candidate.*;
+        }
+        self.fillDetectedTools();
+    }
+
+    fn fillDetectedTools(self: *Settings) void {
+        if (!self.active or !self.loaded or !self.render_ok or self.pending != 0 or self.section != .tools) return;
+        const model = if (self.panel) |*value| value else return;
+        var draft: [max_value + 1]u8 = undefined;
+        for (&self.detected_tools, 0..) |*path, i| {
+            const bit = toolMask(i);
+            if (self.offered_tools & bit != 0 or self.stored.tools[i] != null) continue;
+            const candidate = if (path.*) |*value| value.slice() else continue;
+            _ = toolPath(i, candidate) catch continue;
+            const value = self.read(fields[i], &draft) catch |err| {
+                diag.status("vcs-tool-candidate-read", @intFromError(err));
+                continue;
+            };
+            if (value.len == 0) {
+                const state = ui.State{ .key = abi.view(fields[i]), .value = abi.view(candidate) };
+                model.setStates(&.{state}) catch |err| {
+                    diag.status("vcs-tool-candidate-fill", @intFromError(err));
+                    continue;
+                };
+                diag.status("vcs-tool-candidate-filled", i);
+            }
+            self.offered_tools |= bit;
+        }
+    }
+
     fn syncTools(self: *Settings, mask: u8) void {
         if (!self.render_ok) return;
         const model = if (self.panel) |*value| value else return;
-        var states: [7]ui.State = undefined;
+        var states: [6]ui.State = undefined;
         var count: usize = 0;
         for (fields, 0..) |field, i| {
             if (mask & toolMask(i) == 0) continue;
@@ -1535,11 +1674,6 @@ pub const Settings = struct {
         for (client_fields, 0..) |field, i| {
             if (mask & (@as(u8, 16) << @as(u3, @intCast(i))) == 0) continue;
             states[count] = .{ .key = abi.view(field), .value = abi.view(if (self.stored.client_paths[i]) |*path| path.slice() else "") };
-            count += 1;
-        }
-        // Selection state belongs to the visible project table only.
-        if (mask & 8 != 0 and self.visible().count != 0) {
-            states[count] = .{ .key = abi.view(selection_key), .value = abi.view("") };
             count += 1;
         }
         if (count == 0) return;
@@ -1574,16 +1708,26 @@ pub const Settings = struct {
             return;
         }
         if (Stored.decode(reply.*.settings, &self.scratch)) |_| {
+            const had_projects = self.stored.count != 0;
             @memcpy(std.mem.asBytes(&self.stored), std.mem.asBytes(&self.scratch));
             self.clampPage();
             self.loaded = true;
             // An edit draft is bound to the version from which it was loaded.
             // Do not silently rebase it over a concurrent change.
-            if (mask & 8 != 0) self.edit_key = null;
+            if (mask & 8 != 0) {
+                self.edit_key = null;
+                if (had_projects or self.stored.count != 0) self.resetSelectionState() catch |err| {
+                    self.status = .sync_failed;
+                    diag.status("vcs-settings-selection-reset", @intFromError(err));
+                    self.render();
+                    return;
+                };
+            }
             self.status = if (operation == raw.PULSE_RESOURCES_SETTINGS_GET) .loaded else if (recency) .route_dispatched else .saved;
             self.updated(self.user, self.stored.tools, self.stored.locale.language());
             self.render();
             self.syncTools(mask);
+            self.fillDetectedTools();
             if (!self.loaded) self.render();
         } else |_| {
             self.status = .invalid;
@@ -1899,7 +2043,7 @@ pub const Settings = struct {
             const project = &self.stored.projects[index];
             if (std.mem.eql(u8, value, &project.key)) return project;
         }
-        return error.State;
+        return error.NoProjectSelected;
     }
 
     fn clearSelection(self: *Settings) !void {
@@ -1909,8 +2053,12 @@ pub const Settings = struct {
         self.remote_review = null;
         self.client_review = null;
         self.index_review = null;
-        self.render();
-        if (!self.render_ok or self.visible().count == 0) return;
+        // The host validates retained selection against the replacement rows.
+        // Clear it against the old table before paging/filtering/removal.
+        try self.resetSelectionState();
+    }
+
+    fn resetSelectionState(self: *Settings) host_mod.Error!void {
         const model = if (self.panel) |*value| value else return error.State;
         const states = [_]ui.State{.{ .key = abi.view(selection_key), .value = abi.view("") }};
         model.setStates(&states) catch |err| {
@@ -2003,6 +2151,7 @@ pub const Settings = struct {
         self.route_folder = false;
         if (!self.active) return;
         self.status = if (accepted) .route_dispatched else .route_failed;
+        if (folder) diag.status("vcs-menu-folder-navigation", @intFromBool(accepted));
         // Store recency only for the same current record/version, after the
         // host accepted navigation. A concurrent change cannot be overwritten.
         if (accepted and self.loaded and self.pending == 0 and self.route_version == self.stored.version and self.stored.version < (1 << 53) - 1) {
@@ -2081,7 +2230,19 @@ pub const Settings = struct {
         if (cancelled(context.*.context) != 0) return @backingInt(async_host.TaskState.cancelled);
         const job = self.external_job orelse return @backingInt(async_host.TaskState.failed);
         switch (job) {
-            .website => |value| openWebsite(value.scope.remote.slice(), value.page) catch return @backingInt(async_host.TaskState.failed),
+            .website => |value| {
+                diag.event("vcs-website-worker");
+                if (openWebsite(value.scope.remote.slice(), value.page)) |failure| {
+                    self.website_result = failure;
+                    diag.status(@tagName(failure.stage), failure.code);
+                    var text: [128]u8 = undefined;
+                    const message = std.fmt.bufPrint(&text, "Browser handoff failed ({s}, 0x{X:0>8})", .{ @tagName(failure.stage), failure.code }) catch "Browser handoff failed";
+                    const status = task_progress.reportFailure(context, message);
+                    if (status != abi.ok) diag.status("vcs-website-report", status);
+                    return @backingInt(async_host.TaskState.failed);
+                }
+                diag.event("vcs-website-shell-accepted");
+            },
             .discover => |scope| self.remote_result = forge.inspectRemotes(scope.root.slice()) catch return @backingInt(async_host.TaskState.failed),
             .metadata => |scope| self.metadata_result = forge.fetchMetadata(scope.remote.slice(), cancelled, context.*.context),
             .client => |review| forge.launchClient(review.client, review.executable.slice(), review.scope.root.slice(), review.scope.kind) catch return @backingInt(async_host.TaskState.failed),
@@ -2118,6 +2279,9 @@ pub const Settings = struct {
         const task = if (self.browser) |*value| value else return error.Unavailable;
         if (task.occupied()) return error.State;
         self.external_job = job;
+        if (job != .website or !job.website.sidebar) self.sidebar_website = null;
+        self.website_feedback = job == .website and !job.website.sidebar;
+        self.website_result = null;
         self.external_discard = false;
         self.remote_result = null;
         self.metadata_result = null;
@@ -2134,13 +2298,75 @@ pub const Settings = struct {
             self.external_job = null;
         };
         try task.start(&descriptor);
+        if (job == .website) diag.event("vcs-website-task-created");
         self.status = .browser_pending;
     }
 
-    fn openSelected(self: *Settings, page: forge.Page) !void {
-        const project = try self.selected();
-        _ = forge.pageUrl(project.remote.slice(), page) orelse return error.Argument;
-        try self.startExternal(.{ .website = .{ .scope = Scope.from(project, self.stored.version), .page = page } });
+    pub fn projectForWorkspace(self: *const Settings, root: *const identity.Path) ?*const Project {
+        if (!self.loaded or !self.active) return null;
+        const index = self.stored.findRoot(root.slice()) orelse return null;
+        return &self.stored.projects[index];
+    }
+
+    pub fn forgeView(self: *const Settings, root: *const identity.Path) ?vcs_panel.ForgeView {
+        const project = self.projectForWorkspace(root) orelse return null;
+        var view: vcs_panel.ForgeView = .{ .remote = project.remote };
+        const ready = self.webIdle();
+        for (forge.pages, 0..) |page, i| view.enabled[i] = ready and forge.pageUrl(project.remote.slice(), page) != null;
+        if (self.sidebar_website) |*scope| {
+            if (scope.matches(project, self.stored.version))
+                view.status = contract.Text.init(self.statusText()) catch .{};
+        }
+        return view;
+    }
+
+    fn webIdle(self: *const Settings) bool {
+        return self.active and self.loaded and self.browser != null and !self.poisoned and self.pending == 0 and self.picker_request == 0 and !self.route.busy() and !self.checkingProject() and !self.externalBusy();
+    }
+
+    pub fn openWorkspaceWebsite(self: *Settings, root: *const identity.Path, index: usize) void {
+        if (index >= forge.pages.len or !self.webIdle()) return;
+        const project = self.projectForWorkspace(root) orelse return;
+        self.sidebar_website = Scope.from(project, self.stored.version);
+        self.website_feedback = false;
+        self.website_failure = null;
+        self.website_status = null;
+        self.openProjectPage(project, forge.pages[index], true);
+        self.render();
+        self.notifySidebarStatus();
+    }
+
+    fn openSelected(self: *Settings, page: forge.Page) void {
+        self.sidebar_website = null;
+        self.website_feedback = true;
+        self.website_failure = null;
+        self.website_status = null;
+        const project = self.selected() catch |err| {
+            self.status = if (err == error.NoProjectSelected) .website_select_project else .website_submit_failed;
+            self.website_status = if (err == error.NoProjectSelected) null else err;
+            diag.event(@errorName(err));
+            return;
+        };
+        self.openProjectPage(project, page, false);
+    }
+
+    fn openProjectPage(self: *Settings, project: *const Project, page: forge.Page, sidebar: bool) void {
+        diag.event("vcs-website-command");
+        if (project.remote.len == 0) {
+            self.status = .website_missing_remote;
+            diag.event("vcs-website-remote-empty");
+            return;
+        }
+        _ = forge.pageUrl(project.remote.slice(), page) orelse {
+            self.status = .website_unsupported;
+            diag.event("vcs-website-page-unsupported");
+            return;
+        };
+        self.startExternal(.{ .website = .{ .scope = Scope.from(project, self.stored.version), .page = page, .sidebar = sidebar } }) catch |err| {
+            self.status = .website_submit_failed;
+            self.website_status = err;
+            diag.event(@errorName(err));
+        };
     }
 
     fn discoverRemotes(self: *Settings) !void {
@@ -2277,7 +2503,13 @@ pub const Settings = struct {
             self.status = .external_cancelled;
             return;
         }
-        const project = self.selected() catch {
+        const project = if (job == .website and job.website.sidebar) blk: {
+            const index = self.stored.find(&job.website.scope.key) orelse {
+                self.status = .external_changed;
+                return;
+            };
+            break :blk &self.stored.projects[index];
+        } else self.selected() catch {
             self.status = .external_changed;
             return;
         };
@@ -2286,7 +2518,11 @@ pub const Settings = struct {
             return;
         }
         switch (job) {
-            .website => self.status = if (state == .completed) .browser_opened else .browser_failed,
+            .website => {
+                diag.status("vcs-website-task-terminal", @backingInt(state));
+                self.website_failure = self.website_result;
+                self.status = if (state == .completed) .browser_opened else .website_handoff_failed;
+            },
             .client => self.status = if (state == .completed) .client_launched else .client_failed,
             .discover => {
                 if (state == .completed) {
@@ -2335,6 +2571,7 @@ pub const Settings = struct {
         if (std.mem.eql(u8, name, commands[59])) {
             self.section = .tools;
             self.render();
+            self.fillDetectedTools();
             return;
         }
         if (std.mem.eql(u8, name, commands[60])) {
@@ -2398,7 +2635,9 @@ pub const Settings = struct {
                     self.save(&project.key, "", true);
                     break :blk {};
                 },
-                10 => self.openSelected(.repository),
+                10 => {
+                    self.openSelected(.repository);
+                },
                 12...14 => self.save(locale_key, @tagName(([_]Locale{ .auto, .en, .zh })[index - 12]), false),
                 15 => self.newProject(),
                 16 => self.editProject(),
@@ -2411,7 +2650,9 @@ pub const Settings = struct {
                 23 => self.browse(tools.len),
                 26 => self.inspectGrants(),
                 27...29 => self.revokeGrant(grant_kinds[index - 27]),
-                30...33 => self.openSelected(forge.pages[index - 29]),
+                30...33 => {
+                    self.openSelected(forge.pages[index - 29]);
+                },
                 34 => self.discoverRemotes(),
                 35...40 => self.saveDetected(index - 35),
                 41 => self.fetchPublic(),
@@ -2453,7 +2694,10 @@ pub const Settings = struct {
 
     pub fn close(self: *Settings) host_mod.Error!void {
         self.active = false;
+        self.offered_tools = 0;
         self.main_panel_failed = false;
+        self.website_feedback = false;
+        self.sidebar_website = null;
         self.render_ok = false;
         self.loaded = false;
         if (self.wake) |*wake| wake.disable();
@@ -2589,29 +2833,40 @@ fn observeProject(path: []const u8) ?evidence.FileIdentity {
 extern "kernel32" fn LoadLibraryExW([*:0]const u16, ?*anyopaque, u32) callconv(.winapi) usize;
 extern "kernel32" fn GetProcAddress(usize, [*:0]const u8) callconv(.winapi) ?*const anyopaque;
 extern "kernel32" fn FreeLibrary(usize) callconv(.winapi) c_int;
-const ShellOpen = *const fn (?*anyopaque, [*:0]const u16, [*:0]const u16, ?[*:0]const u16, ?[*:0]const u16, c_int) callconv(.winapi) usize;
+extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+const ShellOpen = *const fn (?*anyopaque, [*:0]const u16, [*:0]const u16, ?[*:0]const u16, ?[*:0]const u16, c_int) callconv(.winapi) isize;
 const ComInit = *const fn (?*anyopaque, u32) callconv(.winapi) i32;
 const ComUninit = *const fn () callconv(.winapi) void;
 
-fn openWebsite(value: []const u8, page: forge.Page) !void {
-    if (comptime builtin.os.tag != .windows) return error.UnsupportedPlatform;
-    const url = forge.pageUrl(value, page) orelse return error.InvalidSettings;
+const WebsiteFailure = struct {
+    stage: enum { platform, url, ole32, CoInitializeEx, CoUninitialize, shell32, ShellExecuteW, shell_result },
+    code: u32 = 0,
+};
+
+fn openWebsite(value: []const u8, page: forge.Page) ?WebsiteFailure {
+    if (comptime builtin.os.tag != .windows) return .{ .stage = .platform };
+    const url = forge.pageUrl(value, page) orelse return .{ .stage = .url };
     // Only our canonical ASCII HTTPS forge URLs reach ShellExecuteW.
     var wide: [contract.Text.capacity + 1]u16 = undefined;
     for (url.slice(), 0..) |c, i| wide[i] = c;
     wide[url.slice().len] = 0;
     const ole = LoadLibraryExW(std.unicode.wtf8ToWtf16LeStringLiteral("ole32.dll"), null, 0x800);
-    if (ole == 0) return error.BrowserUnavailable;
+    if (ole == 0) return .{ .stage = .ole32, .code = GetLastError() };
     defer _ = FreeLibrary(ole);
-    const initialize: ComInit = @ptrCast(GetProcAddress(ole, "CoInitializeEx") orelse return error.BrowserUnavailable);
-    const uninitialize: ComUninit = @ptrCast(GetProcAddress(ole, "CoUninitialize") orelse return error.BrowserUnavailable);
-    if (initialize(null, 2) < 0) return error.BrowserUnavailable;
+    const initialize: ComInit = @ptrCast(GetProcAddress(ole, "CoInitializeEx") orelse return .{ .stage = .CoInitializeEx, .code = GetLastError() });
+    const uninitialize: ComUninit = @ptrCast(GetProcAddress(ole, "CoUninitialize") orelse return .{ .stage = .CoUninitialize, .code = GetLastError() });
+    const hr = initialize(null, 2);
+    diag.status("vcs-website-com", hr);
+    if (hr < 0) return .{ .stage = .CoInitializeEx, .code = @bitCast(hr) };
     defer uninitialize();
     const shell = LoadLibraryExW(std.unicode.wtf8ToWtf16LeStringLiteral("shell32.dll"), null, 0x800);
-    if (shell == 0) return error.BrowserUnavailable;
+    if (shell == 0) return .{ .stage = .shell32, .code = GetLastError() };
     defer _ = FreeLibrary(shell);
-    const open: ShellOpen = @ptrCast(GetProcAddress(shell, "ShellExecuteW") orelse return error.BrowserUnavailable);
-    if (open(null, std.unicode.wtf8ToWtf16LeStringLiteral("open"), @ptrCast(&wide), null, null, 1) <= 32) return error.BrowserUnavailable;
+    const open: ShellOpen = @ptrCast(GetProcAddress(shell, "ShellExecuteW") orelse return .{ .stage = .ShellExecuteW, .code = GetLastError() });
+    const result = open(null, std.unicode.wtf8ToWtf16LeStringLiteral("open"), @ptrCast(&wide), null, null, 1);
+    diag.status("vcs-website-shell-result", result);
+    if (result <= 32) return .{ .stage = .shell_result, .code = @truncate(@as(usize, @bitCast(result))) };
+    return null;
 }
 
 test "project records are bounded, exact-keyed, and not grants" {
@@ -2660,6 +2915,9 @@ const SettingsFixture = struct {
     index_input: []const u8 = "",
 
     task_state: async_host.TaskState = .running,
+    task_starts: usize = 0,
+    fail_task_create: bool = false,
+    published_status: [384]u8 = @splat(0),
     task_descriptor: async_host.Descriptor = undefined,
     task_cancelled: bool = false,
     fail_task_release: bool = false,
@@ -2684,6 +2942,8 @@ const SettingsFixture = struct {
 
     fn taskCreate(user: ?*anyopaque, descriptor: [*c]const async_host.Descriptor, id: [*c]u64) callconv(.c) abi.Status {
         const self: *SettingsFixture = @ptrCast(@alignCast(user orelse return abi.error_argument));
+        if (self.fail_task_create) return abi.error_permission;
+        self.task_starts += 1;
         self.task_descriptor = descriptor.*;
         self.task_state = .running;
         self.task_cancelled = false;
@@ -2774,6 +3034,13 @@ const SettingsFixture = struct {
         const self: *SettingsFixture = @ptrCast(@alignCast(user orelse return abi.error_argument));
         if (states == null or count == 0) return abi.error_argument;
         const key = abi.slice(states[0].key) orelse return abi.error_argument;
+        if (std.mem.eql(u8, key, "settings.status")) {
+            const value = abi.slice(states[0].value) orelse return abi.error_argument;
+            if (value.len >= self.published_status.len) return abi.error_argument;
+            @memcpy(self.published_status[0..value.len], value);
+            self.published_status[value.len] = 0;
+            return abi.ok;
+        }
         if (key.len > self.sync_key.len) return abi.error_argument;
         @memcpy(self.sync_key[0..key.len], key);
         self.sync_key_len = key.len;
@@ -3053,6 +3320,152 @@ test "project remote provenance migrates old records and binds review to exact s
     try std.testing.expect(!scope.matches(&item, 8));
     item.remote = try contract.Text.init("https://github.com/a/c");
     try std.testing.expect(!scope.matches(&item, 7));
+}
+
+test "automatic tool paths fill blank drafts without saving or overwriting" {
+    const git = if (builtin.os.tag == .windows) "C:\\Tools\\git.exe" else "/opt/tools/git";
+    const svn = if (builtin.os.tag == .windows) "C:\\Tools\\svn.exe" else "/opt/tools/svn";
+    const chosen = if (builtin.os.tag == .windows) "C:\\Selected\\svn.exe" else "/opt/selected/svn";
+    var candidates: Tools = @splat(null);
+    candidates[0] = try identity.Path.init(git);
+    candidates[2] = try identity.Path.init(svn);
+    var fixture: SettingsFixture = .{ .input = "" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .render_ok = true,
+        .panel = .{ .id = 7, .table = .{
+            .context = &fixture,
+            .get_state = &SettingsFixture.getState,
+            .set_states = &SettingsFixture.setStates,
+        } },
+    };
+    owner.stored.tools[2] = try identity.Path.init(chosen);
+    owner.offerDetectedTools(&candidates);
+    try std.testing.expectEqual(@as(usize, 0), fixture.synced);
+    owner.section = .tools;
+    owner.fillDetectedTools();
+    try std.testing.expectEqualStrings(fields[0], fixture.sync_key[0..fixture.sync_key_len]);
+    try std.testing.expectEqual(@as(usize, 1), fixture.synced);
+    try std.testing.expect(owner.stored.tools[0] == null);
+    try std.testing.expect(owner.stored.tools[2].?.eql(chosen));
+    try std.testing.expectEqual(@as(usize, 0), fixture.calls);
+
+    owner.offered_tools = 0;
+    fixture.input = chosen;
+    owner.offerDetectedTools(&candidates);
+    try std.testing.expectEqual(@as(usize, 1), fixture.synced);
+    fixture.input = "";
+    owner.offerDetectedTools(&candidates);
+    try std.testing.expectEqual(@as(usize, 1), fixture.synced);
+}
+
+test "forge commands publish actionable status and collect a terminal task after an early wake" {
+    const root = if (builtin.os.tag == .windows) "C:\\work\\repo" else "/work/repo";
+    const item = try Project.make(root, "");
+    var fixture: SettingsFixture = .{ .input = "" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .render_ok = true,
+        .page = 7,
+        .panel = .{ .id = 7, .table = .{
+            .context = &fixture,
+            .update = &SettingsFixture.update,
+            .get_state = &SettingsFixture.getState,
+            .set_states = &SettingsFixture.setStates,
+        } },
+        .browser = try async_host.Task.init(fixture.taskTable()),
+    };
+    owner.stored.locale = .en;
+    owner.stored.projects[0] = item;
+    owner.stored.count = 1;
+    Settings.onCommand(owner, 7, abi.view(commands[30]));
+    try std.testing.expectEqualStrings(Status.website_select_project.label(.en), std.mem.sliceTo(&fixture.published_status, 0));
+
+    fixture.input = &item.key;
+    Settings.onCommand(owner, 7, abi.view(commands[30]));
+    try std.testing.expectEqualStrings(Status.website_missing_remote.label(.en), std.mem.sliceTo(&fixture.published_status, 0));
+
+    owner.stored.projects[0].remote = try contract.Text.init("https://bitbucket.org/owner/repo");
+    Settings.onCommand(owner, 7, abi.view(commands[33]));
+    try std.testing.expectEqualStrings(Status.website_unsupported.label(.en), std.mem.sliceTo(&fixture.published_status, 0));
+    try std.testing.expectEqual(@as(usize, 0), fixture.task_starts);
+
+    owner.stored.projects[0].remote = try contract.Text.init("https://github.com/owner/repo");
+    fixture.fail_task_create = true;
+    Settings.onCommand(owner, 7, abi.view(commands[32]));
+    try std.testing.expectEqual(Status.website_submit_failed, owner.status);
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.sliceTo(&fixture.published_status, 0), "(Permission)"));
+    try std.testing.expect(!owner.hasPendingTask());
+
+    fixture.fail_task_create = false;
+    for ([_]usize{ 30, 31, 32, 33 }, [_]forge.Page{ .issues, .reviews, .ci, .releases }) |index, page| {
+        Settings.onCommand(owner, 7, abi.view(commands[index]));
+        try std.testing.expectEqual(page, owner.external_job.?.website.page);
+        Settings.onWake(owner);
+        try std.testing.expect(owner.hasPendingTask());
+        try std.testing.expectEqual(Status.browser_pending, owner.status);
+
+        fixture.task_state = .completed;
+        owner.checkPendingTasks();
+        try std.testing.expectEqualStrings(Status.browser_opened.label(.en), std.mem.sliceTo(&fixture.published_status, 0));
+        try std.testing.expect(!owner.hasPendingTask());
+    }
+
+    Settings.onCommand(owner, 7, abi.view(commands[30]));
+    owner.website_result = .{ .stage = .CoInitializeEx, .code = 0x80010106 };
+    fixture.task_state = .failed;
+    owner.checkPendingTasks();
+    try std.testing.expectEqual(Status.website_handoff_failed, owner.status);
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.sliceTo(&fixture.published_status, 0), "(CoInitializeEx, 0x80010106)"));
+    try std.testing.expect(!owner.hasPendingTask());
+}
+
+test "sidebar link binds to the configured workspace without using the project table selection" {
+    const root = if (builtin.os.tag == .windows) "C:\\work\\repo" else "/work/repo";
+    const other = if (builtin.os.tag == .windows) "C:\\work\\other" else "/work/other";
+    const item = try Project.make(root, "https://github.com/owner/repo");
+    const unconfigured = try identity.Path.init(other);
+    var fixture: SettingsFixture = .{ .input = "" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .browser = try async_host.Task.init(fixture.taskTable()),
+    };
+    owner.stored.projects[0] = item;
+    owner.stored.count = 1;
+    try std.testing.expect(owner.forgeView(&unconfigured) == null);
+    owner.openWorkspaceWebsite(&unconfigured, 1);
+    try std.testing.expectEqual(@as(usize, 0), fixture.task_starts);
+    try std.testing.expect(owner.forgeView(&item.root).?.enabled[1]);
+
+    owner.openWorkspaceWebsite(&item.root, 1);
+    try std.testing.expect(owner.external_job.?.website.sidebar);
+    try std.testing.expectEqual(forge.Page.issues, owner.external_job.?.website.page);
+    try std.testing.expect(!owner.forgeView(&item.root).?.enabled[1]);
+    fixture.task_state = .completed;
+    owner.checkPendingTasks();
+    try std.testing.expectEqual(Status.browser_opened, owner.status);
+    try std.testing.expect(owner.forgeView(&item.root).?.enabled[1]);
 }
 
 test "external task release and cancellation suppress stale project results" {
