@@ -373,3 +373,7 @@ and the restricted Lua worker remain pending.
 ### Versioned profile storage
 
 The experimental panel now saves a bounded versioned profile into a single HKCU SmartShelf value on explicit Save, loads it on the first explicit panel open, and supports explicit clipboard text export/import. Counts, separators and all 32 bindings (including hidden slots) round-trip. Imported data is validated as a whole before replacing live configuration; unknown IDs, oversized records, unsupported versions and truncated records fail closed. Only currently supported static local action IDs are accepted; no imported code, paths, or authority. No registry access occurs on activation and test fixtures do not touch the user's registry. Small synchronous registry operations and clipboard reads occur only during explicit panel operations; actual Windows resource and responsiveness measurements remain pending. Import does not automatically persist until Save. This is not a general-purpose action SDK or Lua runtime.
+
+### Cross-build target
+
+Build the provisional native Smart Shelf DLL with `zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe`. Like Share Desktop, this uses the pinned Zig toolchain's Windows GNU system import libraries on both Windows and Linux runners; the C-compatible Pulse entry ABI remains unchanged. Production DLLs retain the existing MSVC target. The isolated Smart Shelf build and stack inventory remain required.

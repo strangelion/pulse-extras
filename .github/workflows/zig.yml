@@ -314,7 +314,7 @@ jobs:
         run: zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --summary all
       - name: Build isolated experimental Smart Shelf DLL
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
-        run: zig build smart-shelf-dev -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
+        run: zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
       - name: Inventory experimental Smart Shelf native stack frames
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         shell: bash
