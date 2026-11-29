@@ -747,7 +747,9 @@ fn isHexDigest(value: []const u8) bool {
 // Directory entries are borrowed until next(); copy the path into the build arena.
 fn discoverTests(b: *std.Build, root: []const u8, sources: *std.ArrayList([]const u8)) void {
     const io = b.graph.io;
-    var dir = b.build_root.handle.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
+    // Resolve using the public Build path API, not private root-directory fields.
+    const scan_path = b.pathFromRoot(root);
+    var dir = std.Io.Dir.cwd().openDir(io, scan_path, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => std.debug.panic("cannot scan {s}: {s}", .{ root, @errorName(err) }),
     };
