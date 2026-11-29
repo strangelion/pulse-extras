@@ -451,3 +451,5 @@ or stage completion claim before the matching required results.
 ## First-batch security foundation
 
 Share adds explicit scoped DPAPI HTTPS Basic save/use/delete. The shared `shared/security/go` module provides bounded ML-DSA-65 sign/verify and key seed import/export using pinned Go 1.27.4 standard library only; it does not authorize peers. Existing ECDSA identity format and CPace protocol stay unchanged until a separately versioned and downgrade-resistant migration (re-pair or explicit independently verified trust transition) is implemented and tested. Read-only WebDAV directory selection and SFTP/FTPS protocol adapters remain open; do not imply support from credential storage alone.
+
+WebDAV directory candidate: bounded explicit Depth: 1 read-only enumeration with session/saved Basic authentication and safe direct-child validation; no recursive download or automatic traversal. SFTP/FTPS, full native picker, and ML-DSA trust migration remain open. Regression includes malformed/oversized/deep XML and origin/path rejection; native and real server acceptance are separate.

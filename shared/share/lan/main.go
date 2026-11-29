@@ -164,12 +164,19 @@ func sender(ctx context.Context,c console,args []string) error {
 	remoteSource:=f.String("remote-source","","explicit HTTPS/WebDAV file URL; no credentials or query")
 	remoteAuth:=f.Bool("remote-basic-auth",false,"HTTPS Basic credential input via managed pipe")
 	remoteCredential:=f.String("remote-credential-mode","session","session, save, saved, or delete; explicit managed action")
+	remoteList:=f.Bool("remote-list",false,"explicit read-only HTTPS WebDAV directory listing")
+	remoteOffset:=f.Int("remote-list-offset",0,"WebDAV directory result offset")
 	sourceCache:=f.String("source-cache","","existing protected local spool for a remote source")
 	store:=f.String("store","","existing user-private device store")
 	paired:=f.String("paired","","explicit saved peer label")
 	if err:=noExtra(f,args);err!=nil{return err}
 	if *remoteCredential!="session"&&*remoteCredential!="save"&&*remoteCredential!="saved"&&*remoteCredential!="delete"{return errors.New("invalid credential action")}
 	if *remoteCredential!="session"&&(!*remoteAuth||*remoteSource==""||!isManaged(ctx)){return errors.New("credential action requires explicit managed input")}
+	if *remoteList{
+		if !isManaged(ctx)||!*batch||*remoteSource==""||*source!=""||*sources!=""||*queue!=""||*rootService||*syncClip||*clip!=""||*browse||*sourceCache!=""||*peer!=""||*local!=""||*paired!=""||*routed||*useQUIC||(*remoteCredential!="session"&&*remoteCredential!="saved")||*remoteOffset<0||*remoteOffset>webDAVMaxEntries{return errors.New("invalid WebDAV listing options")}
+		return listWebDAVCLI(ctx,c,*store,*remoteSource,*remoteAuth,*remoteCredential,*remoteOffset)
+	}
+	if *remoteOffset!=0{return errors.New("WebDAV offset requires listing")}
 	if *remoteCredential=="delete"{
 		if !*batch||*source!=""||*sources!=""||*queue!=""||*rootService||*syncClip||*clip!=""||*browse||*sourceCache!=""{return errors.New("invalid local credential action")}
 		return deleteRemoteCredentialCLI(ctx,c,*store,*remoteSource)

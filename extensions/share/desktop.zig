@@ -583,8 +583,8 @@ const Instance = struct {
                 else => {},
             }
         }
-        if (self.task.request.mode == .interfaces or self.task.request.mode == .discover or self.task.request.mode == .peer_list or self.task.request.mode == .recovery_list or std.mem.eql(u8, self.task.request.queue_action, "list") or (self.task.request.browse and self.task.request.mode == .receive and self.task.request.remote_path.len == 0)) {
-            self.inventory_len = @min(message.len, self.inventory.len);
+        if (self.task.request.remote_list or self.task.request.mode == .interfaces or self.task.request.mode == .discover or self.task.request.mode == .peer_list or self.task.request.mode == .recovery_list or std.mem.eql(u8, self.task.request.queue_action, "list") or (self.task.request.browse and self.task.request.mode == .receive and self.task.request.remote_path.len == 0)) {
+            self.inventory_len = if (self.task.request.remote_list and state != .completed) 0 else @min(message.len, self.inventory.len);
             // Child output has already been checked as UTF-8; avoid splitting a character.
             while (self.inventory_len > 0 and !std.unicode.utf8ValidateSlice(message[0..self.inventory_len])) self.inventory_len -= 1;
             @memcpy(self.inventory[0..self.inventory_len], message[0..self.inventory_len]);
@@ -606,7 +606,7 @@ const Instance = struct {
         }
         self.updatePathLabels();
         self.set("inventory", if (self.inventory_len == 0) "" else self.inventory[0..self.inventory_len]);
-        if (self.task.request.mode != .send and self.task.request.mode != .receive) return;
+        if (self.task.request.remote_list or self.task.request.remote_credential_mode == .delete or (self.task.request.mode != .send and self.task.request.mode != .receive)) return;
         var line: [256]u8 = undefined;
         const record = std.fmt.bufPrint(&line, "{s} · {s} · {s}\r\n", .{
             if (self.task.request.mode == .send) "发送" else "接收",
@@ -662,6 +662,8 @@ const Instance = struct {
         next.quic = quic;
         const routed_pair = routed and managed.pairingMode(mode);
         const delete_remote_credential = std.mem.eql(u8, batch_action, "share-remote-delete");
+        const list_remote = std.mem.eql(u8, batch_action, "share-remote-list") or std.mem.eql(u8, batch_action, "share-remote-list-saved");
+        const local_remote_action = delete_remote_credential or list_remote;
         if (batch_action.len != 0) {
             next.batch = true;
             next.queue_action = if (std.mem.eql(u8, batch_action, "share-queue-add"))
@@ -686,7 +688,7 @@ const Instance = struct {
             next.sync_clipboard = std.mem.eql(u8, batch_action, "share-sync-send") or std.mem.eql(u8, batch_action, "share-sync-receive");
             next.root_service = std.mem.eql(u8, batch_action, "share-directory-service");
             next.root_connect = std.mem.eql(u8, batch_action, "share-directory-connect");
-            if (!delete_remote_credential and !local_queue_action and !std.mem.eql(u8, batch_action, "share-send-selection") and !std.mem.eql(u8, batch_action, "share-receive-selection")) {
+            if (!local_remote_action and !local_queue_action and !std.mem.eql(u8, batch_action, "share-send-selection") and !std.mem.eql(u8, batch_action, "share-receive-selection")) {
                 var transport: managed.Field = .{};
                 try self.readField("batch-mode", &transport);
                 const value = transport.slice();
@@ -698,8 +700,9 @@ const Instance = struct {
             if (std.mem.eql(u8, batch_action, "share-clipboard-send") or std.mem.eql(u8, batch_action, "share-sync-send")) {
                 try self.readClipboardKind("send-clipboard-kind", &next.clipboard);
                 if (next.clipboard.len == 0) return error.Argument;
-            } else if (std.mem.eql(u8, batch_action, "share-remote-send") or std.mem.eql(u8, batch_action, "share-remote-save") or std.mem.eql(u8, batch_action, "share-remote-saved") or delete_remote_credential) {
-                next.remote_credential_mode = if (delete_remote_credential) .delete else if (std.mem.eql(u8, batch_action, "share-remote-save")) .save else if (std.mem.eql(u8, batch_action, "share-remote-saved")) .saved else .session;
+            } else if (std.mem.eql(u8, batch_action, "share-remote-send") or std.mem.eql(u8, batch_action, "share-remote-save") or std.mem.eql(u8, batch_action, "share-remote-saved") or local_remote_action) {
+                next.remote_list = list_remote;
+                next.remote_credential_mode = if (delete_remote_credential) .delete else if (std.mem.eql(u8, batch_action, "share-remote-save")) .save else if (std.mem.eql(u8, batch_action, "share-remote-saved") or std.mem.eql(u8, batch_action, "share-remote-list-saved")) .saved else .session;
                 defer {
                     self.set("remote-source-user", "");
                     self.set("remote-source-password", "");
@@ -707,8 +710,9 @@ const Instance = struct {
                 try self.readField("remote-source-url", &next.remote_source);
                 try self.readField("remote-source-user", &next.remote_user);
                 try self.readField("remote-source-password", &next.remote_password);
-                if (!delete_remote_credential) try self.readField("spool", &next.spool);
-                if (next.remote_source.len == 0 or (!delete_remote_credential and next.spool.len == 0)) return error.Argument;
+                if (!local_remote_action) try self.readField("spool", &next.spool);
+                if (list_remote) try self.readField("remote-list-offset", &next.browse_offset);
+                if (next.remote_source.len == 0 or (!local_remote_action and next.spool.len == 0)) return error.Argument;
             } else if (mode == .send and !queue_manage_only) next.sources = self.selected_batch;
             if (std.mem.eql(u8, batch_action, "share-clipboard-receive") or std.mem.eql(u8, batch_action, "share-sync-receive")) {
                 next.clipboard_receive = true;
@@ -730,7 +734,7 @@ const Instance = struct {
         const local_queue_action = next.queue_action.len != 0 and !std.mem.eql(u8, next.queue_action, "enqueue");
         switch (mode) {
             .discover, .send, .receive, .pair_host, .pair_join => {
-                if (!delete_remote_credential and !local_queue_action) try self.readField(if (routed_pair) "routed-bind" else "bind", &next.bind);
+                if (!local_remote_action and !local_queue_action) try self.readField(if (routed_pair) "routed-bind" else "bind", &next.bind);
             },
             else => {},
         }
@@ -739,7 +743,7 @@ const Instance = struct {
         const alias_field = if (routed_pair) "routed-alias" else if (mode == .peer_add) "advanced-pair-alias" else if (enrolling) "pair-alias" else "paired";
         switch (mode) {
             .send, .receive, .peer_add, .peer_revoke, .pair_host, .pair_join => {
-                if (!delete_remote_credential and !local_queue_action) {
+                if (!local_remote_action and !local_queue_action) {
                     try self.readField(alias_field, &next.paired);
                     if (mode == .peer_add and next.paired.len == 0) {
                         self.readField("pair-alias", &next.paired) catch {};
@@ -757,7 +761,7 @@ const Instance = struct {
         if (mode == .peer_add) try self.readField("fingerprint", &next.fingerprint);
         if (mode == .send) {
             if (!next.batch and !local_queue_action) next.source = self.selected;
-            if (!delete_remote_credential and !next.root_service and !local_queue_action) try self.readField("peer", &next.peer);
+            if (!local_remote_action and !next.root_service and !local_queue_action) try self.readField("peer", &next.peer);
             if (next.root_service) {
                 try self.readField("port", &next.port);
                 if (next.routed) try self.readField("allowed-source", &next.allowed_source);
@@ -787,12 +791,12 @@ const Instance = struct {
         switch (mode) {
             .interfaces => {},
             .discover, .send, .receive, .pair_host, .pair_join => {
-                if (!delete_remote_credential and next.bind.len == 0 and (next.queue_action.len == 0 or std.mem.eql(u8, next.queue_action, "enqueue"))) return error.LocalAddressRequired;
+                if (!local_remote_action and next.bind.len == 0 and (next.queue_action.len == 0 or std.mem.eql(u8, next.queue_action, "enqueue"))) return error.LocalAddressRequired;
             },
             else => {},
         }
         if (mode != .discover and mode != .interfaces and next.store.len == 0) return error.IdentityRequired;
-        if (!delete_remote_credential and (mode == .send or mode == .receive or managed.pairingMode(mode) or mode == .peer_add or mode == .peer_revoke) and next.paired.len == 0 and
+        if (!local_remote_action and (mode == .send or mode == .receive or managed.pairingMode(mode) or mode == .peer_add or mode == .peer_revoke) and next.paired.len == 0 and
             (next.queue_action.len == 0 or std.mem.eql(u8, next.queue_action, "enqueue"))) return error.DeviceNameRequired;
         if (mode == .pair_join and next.peer.len == 0) return error.PeerAddressRequired;
         if (next.peer.len > 0) {
@@ -1021,8 +1025,10 @@ const Instance = struct {
         remote_user.* = .{};
         const remote_password = try temporary.create(view.FieldNodes);
         remote_password.* = .{};
-        const remote_nodes = try temporary.alloc(ui.Node, 8);
-        remote_nodes[0] = remote_field.buildCustom("remote-source-field", "remote-source-label", "remote-source-url", "HTTPS / WebDAV 文件链接");
+        const remote_offset = try temporary.create(view.FieldNodes);
+        remote_offset.* = .{};
+        const remote_nodes = try temporary.alloc(ui.Node, 12);
+        remote_nodes[0] = remote_field.buildCustom("remote-source-field", "remote-source-label", "remote-source-url", "HTTPS 文件或 WebDAV 目录链接（目录以 / 结尾）");
         remote_nodes[1] = remote_user.buildCustom("remote-user-field", "remote-user-label", "remote-source-user", "用户名（匿名访问留空）");
         remote_nodes[2] = remote_password.buildCustom("remote-password-field", "remote-password-label", "remote-source-password", "密码（默认仅本次；使用或删除已保存凭据时留空）");
         remote_password.children[1] = view.input("remote-source-password", true);
@@ -1031,6 +1037,10 @@ const Instance = struct {
         remote_nodes[5] = view.button("验证并保存凭据后发送", "share-remote-save", "standard", "state.idle");
         remote_nodes[6] = view.button("使用已保存凭据发送", "share-remote-saved", "standard", "state.idle");
         remote_nodes[7] = view.button("删除此目录账户的凭据", "share-remote-delete", "standard", "state.idle");
+        remote_nodes[8] = remote_offset.buildCustom("remote-list-offset-field", "remote-list-offset-label", "remote-list-offset", "目录分页偏移（默认 0）");
+        remote_nodes[9] = view.button("浏览 WebDAV 目录", "share-remote-list", "standard", "state.idle");
+        remote_nodes[10] = view.button("使用已保存凭据浏览目录", "share-remote-list-saved", "standard", "state.idle");
+        remote_nodes[11] = view.text("remote-list-help", "只读列出直接子项，每页最多 10 个，长名称会减少每页数量。结果显示在发送页清单；将所选的编码子项追加至目录链接，再显式发送或浏览。最多 128 项。", "caption");
         const send_extras = try temporary.alloc(ui.Node, 5);
         send_extras[0] = view.group("send-clipboard", "剪贴板", send_clipboard);
         send_extras[1] = view.group("send-directory", "目录共享", send_directory_actions);
@@ -1290,9 +1300,9 @@ fn command(self: *Instance, name: []const u8) void {
     if (std.mem.eql(u8, name, "share-pick-file")) return self.pickSource(false);
     if (std.mem.eql(u8, name, "share-pick-folder")) return self.pickSource(true);
     if (std.mem.eql(u8, name, "share-clear-selection")) return self.clearSelection();
-    if (std.mem.eql(u8, name, "share-remote-send") or std.mem.eql(u8, name, "share-remote-save") or std.mem.eql(u8, name, "share-remote-saved") or std.mem.eql(u8, name, "share-remote-delete")) {
+    if (std.mem.eql(u8, name, "share-remote-send") or std.mem.eql(u8, name, "share-remote-save") or std.mem.eql(u8, name, "share-remote-saved") or std.mem.eql(u8, name, "share-remote-delete") or std.mem.eql(u8, name, "share-remote-list") or std.mem.eql(u8, name, "share-remote-list-saved")) {
         self.start(.send, false, false, false, 0, false, name) catch |err| return self.reportError(err);
-        self.set("remote-source-url", "");
+        if (!self.task.request.remote_list) self.set("remote-source-url", "");
         return;
     }
     if (std.mem.eql(u8, name, "share-send-selection")) {
