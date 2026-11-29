@@ -132,6 +132,11 @@ const Modules = struct {
             .root_source_file = b.path("shared/diagnostics/probe_log.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "pulse_raw", .module = raw },
+                .{ .name = "pulse_abi", .module = abi },
+                .{ .name = "pulse_host", .module = host },
+            },
         });
         const runtime_retention = b.createModule(.{
             .root_source_file = b.path("shared/runtime/retention.zig"),
@@ -279,6 +284,7 @@ const Modules = struct {
             .target = target,
             .optimize = optimize,
             .imports = &.{
+                .{ .name = "pulse_diagnostics", .module = diagnostics },
                 .{ .name = "pulse_abi", .module = abi },
                 .{ .name = "pulse_host", .module = host },
                 .{ .name = "pulse_context", .module = context_mod },

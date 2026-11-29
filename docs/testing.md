@@ -316,3 +316,7 @@ are checked before the normal hidden lifecycle test. No new automatic lane
 or package build is introduced. The historical synthetic benchmark passes
 --fixture-art explicitly; builtin-hidden is a manual profile in the same
 workflow. Actual desktop visual acceptance remains separate.
+
+### Real Pulse UI schema gate
+
+The Windows full regression fetches the small converter/parser source set from the exact SDK source revision in sdk/upstream.toml, copies only digest-verified SDK headers, and compiles the test-only C++ bridge with the C ABI lifecycle loader. Every VCS main/settings tree submitted through this loader is checked by upstream ConvertUiModel (including ParseUiTree); rejected trees fail with the upstream error path. The mock still verifies lifecycle ownership and settings-only recovery after main-panel creation or context failure. This is not the actual Pulse process or comprehensive coverage of every interactive state. For installed failures, set ABI_PROBE_LOG to a private, fresh log path before starting Pulse; VCS UI creation/update failures record bounded structural host diagnostics. Do not publish logs with personal paths or other private data.

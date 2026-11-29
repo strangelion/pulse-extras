@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const abi = @import("pulse_abi");
 const async_host = @import("pulse_async_host");
 const host_mod = @import("pulse_host");
+const diag = @import("pulse_diagnostics");
 const identity = @import("vcs_identity");
 const contract = @import("vcs_provider");
 const panel = @import("vcs_panel");
@@ -600,6 +601,7 @@ pub const Binding = struct {
     navigation: Navigation = .{},
     navigation_generation: ?u64 = null,
     model: ?ui.Panel = null,
+    diagnostic_host: ?host_mod.Host = null,
     language: panel.Language,
     approval_locked: bool = false,
     metadata_only: bool = false,
@@ -711,6 +713,7 @@ pub const Binding = struct {
 
     pub fn open(self: *Binding, host: host_mod.Host) host_mod.Error!void {
         const table = try host.query(ui.TableV1, ui.interface_name, ui.version_1);
+        self.diagnostic_host = host;
         try self.openWithTable(table);
     }
 
@@ -724,7 +727,12 @@ pub const Binding = struct {
         const frame = try self.renderFrame(false);
         defer std.heap.page_allocator.destroy(frame);
         var id: u64 = 0;
-        try host_mod.mapStatus(create(table.context, abi.view("VCS"), &frame.tree, &id));
+        if (self.diagnostic_host) |host| diag.clearHostUi(host);
+        const status = create(table.context, abi.view("VCS"), &frame.tree, &id);
+        if (status != abi.ok) {
+            if (self.diagnostic_host) |host| diag.hostUi(host);
+            return host_mod.mapStatus(status);
+        }
         if (id == 0) {
             // Invalid successful ID: no handle to close. Do not certify drain.
             self.poisoned = true;
@@ -1631,7 +1639,9 @@ pub const Binding = struct {
         const model = if (self.model) |*value| value else return error.State;
         const frame = try self.renderFrame(true);
         defer std.heap.page_allocator.destroy(frame);
+        if (self.diagnostic_host) |host| diag.clearHostUi(host);
         model.update(&frame.tree) catch |err| {
+            if (self.diagnostic_host) |host| diag.hostUi(host);
             self.last_error = err;
             // STATE may mean the user closed the panel. Do not assume that
             // ownership has been released until the close path confirms it.

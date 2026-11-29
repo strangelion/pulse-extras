@@ -358,7 +358,9 @@ fn launchWithSelection(self: *Instance, initial_selection: ?handoff.Selection) v
         var selection = initial;
         var preferences: [prefs.limit]u8 = undefined;
         if (self.legacy.loaded) selection.preferences = self.legacy.saved.encode(&preferences) catch "";
-        self.payload_len = (selection.encode(&self.payload) catch "").len;
+        if (selection.encode(&self.payload)) |encoded| {
+            self.payload_len = encoded.len;
+        } else |_| {}
     }
     var descriptor = std.mem.zeroes(raw.PulseTaskDescriptor);
     descriptor.size = task_progress.descriptor_v1_size;

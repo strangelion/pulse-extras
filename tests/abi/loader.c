@@ -11,6 +11,12 @@
 #include "pulse/ui_model.h"
 #include <string.h>
 
+#ifdef PULSE_REAL_UI_VALIDATOR
+extern int pulse_validate_real_ui(const PulseUiModelTree *tree);
+#else
+static int pulse_validate_real_ui(const PulseUiModelTree *tree) { return tree != NULL; }
+#endif
+
 _Static_assert(PULSE_SDK_PREVIEW == 3, "preview");
 _Static_assert(sizeof(PulseStringView) == 16, "string size");
 _Static_assert(_Alignof(PulseStringView) == 8, "string alignment");
@@ -36,7 +42,7 @@ static PulseStatus unavailable(void *context, PulseStringView name, uint32_t ver
 /* Independent public-header mock of the host's owner-thread lifecycle.
    This is not the actual Pulse process or a proof of its newer binary. */
 typedef struct {
-    unsigned panel_open, stopped, fail_get, fail_close, unexpected_tasks;
+    unsigned panel_open, stopped, fail_get, fail_close, fail_panel_create, unexpected_tasks;
     unsigned created, closed, updates, subscribed, unsubscribed;
     PulseUiClickFn clicks[3];
     void *click_users[3];
@@ -101,7 +107,7 @@ static int tree_valid(const PulseUiModelTree *tree) {
     for (unsigned i = 0; i < 3; ++i)
         if (!equals(tree->commands[i], commands[i])) return 0;
     unsigned remaining = 512, locked = 0, check = 0;
-    return inspect_locked_node(tree->root, 0, &remaining, &locked, &check) &&
+    return pulse_validate_real_ui(tree) && inspect_locked_node(tree->root, 0, &remaining, &locked, &check) &&
         locked == 1 && check == 1;
 }
 
@@ -110,6 +116,7 @@ static PulseStatus PULSE_CALL panel_create(void *context, PulseStringView title,
     LockedHost *host = context;
     if (host->stopped || host->panel_open) return PULSE_ERROR_STATE;
     if (!panel || !equals(title, "VCS") || !tree_valid(tree)) return PULSE_ERROR_ARGUMENT;
+    if (host->fail_panel_create) return PULSE_ERROR_ARGUMENT;
     host->panel_open = 1;
     host->panel = ++host->next_panel;
     ++host->created;
@@ -285,7 +292,7 @@ static int settings_tree_valid(const PulseUiModelTree *tree) {
     return tree && tree->size == sizeof(*tree) && tree->root &&
         equals(tree->root->id, "vcs.settings.root") &&
         tree->command_count != 0 && tree->commands &&
-        inspect_settings_node(tree->root, 1, seen, &count);
+        pulse_validate_real_ui(tree) && inspect_settings_node(tree->root, 1, seen, &count);
 }
 
 static PulseStatus PULSE_CALL settings_create(void *context, PulseStringView title,
@@ -469,12 +476,19 @@ static int exercise_locked(PulsePluginEntryV1Fn entry) {
     out.deactivate(out.instance);
     CHECK(!state.panel_open && !state.navigation && !state.settings_page && !state.settings_request);
     fprintf(stderr, "VCS ABI owner: activation rollback\n");
-    /* Roll back a partially activated panel/context; a retry must work. */
-    state.fail_get = 1;
-    CHECK(out.activate(out.instance) == PULSE_ERROR_PERMISSION);
-    CHECK(!state.panel_open && !state.navigation);
-    state.fail_get = 0;
+    /* A rejected main UI must not remove a separately valid settings page. */
+    state.fail_panel_create = 1;
     CHECK(out.activate(out.instance) == PULSE_OK);
+    CHECK(state.settings_page && state.settings_request && !state.panel_open && !state.navigation);
+    uint64_t preserved_page = state.settings_page;
+    state.fail_panel_create = 0;
+    /* A failed initial context read must also drain the panel, not settings. */
+    state.fail_get = 1;
+    state.menu(state.menu_user, state.menu_id, &selection);
+    CHECK(!state.panel_open && !state.navigation && state.settings_page == preserved_page);
+    state.fail_get = 0;
+    state.menu(state.menu_user, state.menu_id, &selection);
+    CHECK(state.settings_page == preserved_page);
     CHECK(state.panel_open && state.navigation && state.clicks[2]);
     unsigned created = state.created;
     CHECK(out.activate(out.instance) == PULSE_OK && state.created == created);

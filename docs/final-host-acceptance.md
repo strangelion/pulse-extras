@@ -72,3 +72,7 @@ Share follow-up: owner screenshot shows the host menu configuration under Common
 ### 2026-11-29 second targeted owner retest
 
 CI #435 and release run 46212199109 passed at c9f3fb1. Owner reports Share context-menu configuration opens (targeted owner PASS) and Send Tray appears with staged items (targeted owner PASS), but its desktop send selection is empty (HOST FAIL). VCS menu/settings still fail to open (HOST FAIL). Exact installed hashes not supplied. The VCS main panel also used button role instead of kind, which can prevent activation; Share handoff rejected extended local drive paths and silently fell back to empty selections. Corrections require CI and targeted host retest; do not infer the precise Share failing path without host evidence.
+
+### 2026-11-29 consolidated UI recovery and CI repair
+
+CI #436 failed in Share production adapter compilation due to a catch-expression slice type inference error. The consolidated correction keeps a valid VCS settings page if main-panel startup fails and ownership has fully drained; an explicit menu retry may recover the panel. Retained resources still block activation. The Windows C ABI loader now invokes the actual pinned upstream UI converter/parser, in addition to its existing lifecycle mock. Opt-in ABI_PROBE_LOG records structural UI diagnostics before cleanup. The real installed host and full preview/review state coverage still require separate evidence. Share and VCS remain HOST FAIL for handoff and menu opening until retested; no Companion retest required for these changes.

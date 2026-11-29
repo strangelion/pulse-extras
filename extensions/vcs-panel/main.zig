@@ -248,6 +248,7 @@ const Instance = struct {
         if (self.session != null or binding.metadata_only) try binding.pump();
         if (self.integrations) |integ| integ.syncFromBinding(binding);
         self.active = true;
+        if (self.settings) |settings| settings.setMainPanelFailed(false);
     }
 
     fn stop(self: *Instance) host_mod.Error!void {
@@ -402,6 +403,17 @@ fn activate(raw: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return abi.error_argument));
     self.start() catch |err| {
         diag.status("vcs-activate-failed", @intFromError(err));
+        // Keep a valid independent settings page only after the main-panel
+        // rollback has completely drained. Never mask retained ownership.
+        if (!self.active and self.binding == null and self.integrations == null and self.session == null) {
+            if (self.settings) |settings| {
+                if (settings.active and settings.page != 0 and settings.panel != null and !settings.poisoned) {
+                    settings.setMainPanelFailed(true);
+                    diag.event("vcs-activated-settings-only");
+                    return abi.ok;
+                }
+            }
+        }
         return statusOf(err);
     };
     diag.event(if (self.session != null) "vcs-activated-reviewed" else if (self.binding != null and self.binding.?.metadata_only) "vcs-activated-preview" else "vcs-activated-locked");

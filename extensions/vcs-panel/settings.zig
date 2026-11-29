@@ -1136,6 +1136,7 @@ pub const Settings = struct {
     scratch: Stored = .{},
     status: Status = .initial,
     render_ok: bool = false,
+    main_panel_failed: bool = false,
     sync_mask: u8 = 0,
     picker: ?pickers.Table = null,
     picker_request: u64 = 0,
@@ -1285,8 +1286,12 @@ pub const Settings = struct {
         var tree: ui.Tree = undefined;
         content.build(self, &tree);
         var page: u64 = 0;
+        diag.clearHostUi(self.host);
         const create_status = create(pages.context, abi.view("VCS / 设置与项目"), &tree, &page);
-        if (create_status != abi.ok) diag.status("vcs-settings-create", create_status);
+        if (create_status != abi.ok) {
+            diag.status("vcs-settings-create", create_status);
+            diag.hostUi(self.host);
+        }
         try host_mod.mapStatus(create_status);
         if (page == 0) {
             self.poisoned = true;
@@ -1438,6 +1443,12 @@ pub const Settings = struct {
         frame.tree.root = &frame.root;
     }
 
+    pub fn setMainPanelFailed(self: *Settings, failed: bool) void {
+        if (self.main_panel_failed == failed) return;
+        self.main_panel_failed = failed;
+        self.syncSidePreview();
+    }
+
     noinline fn syncSidePreview(self: *Settings) void {
         const pages_v2 = self.pages_v2 orelse return;
         if (!self.active or self.page == 0) return;
@@ -1452,7 +1463,9 @@ pub const Settings = struct {
                 .conflict, .invalid, .rejected => true,
                 else => false,
             };
-            const kind: u32 = if (busy)
+            const kind: u32 = if (self.main_panel_failed)
+                raw.PULSE_SETTINGS_STATUS_ERROR
+            else if (busy)
                 raw.PULSE_SETTINGS_STATUS_SAVING
             else if (is_err)
                 raw.PULSE_SETTINGS_STATUS_ERROR
@@ -1462,7 +1475,9 @@ pub const Settings = struct {
                 raw.PULSE_SETTINGS_STATUS_SAVED
             else
                 raw.PULSE_SETTINGS_STATUS_NONE;
-            const text: []const u8 = if (busy)
+            const text: []const u8 = if (self.main_panel_failed)
+                tr(lang, "VCS panel unavailable; retry from context menu", "VCS 主面板不可用；请从右键菜单重试")
+            else if (busy)
                 tr(lang, "Syncing", "同步中")
             else if (is_err)
                 tr(lang, "Error", "错误")
@@ -1494,7 +1509,9 @@ pub const Settings = struct {
         defer std.heap.page_allocator.destroy(content);
         var tree: ui.Tree = undefined;
         content.build(self, &tree);
+        diag.clearHostUi(self.host);
         model.update(&tree) catch |err| {
+            diag.hostUi(self.host);
             self.status = .render_failed;
             diag.status("vcs-settings-render", @intFromError(err));
             return;
@@ -2436,6 +2453,7 @@ pub const Settings = struct {
 
     pub fn close(self: *Settings) host_mod.Error!void {
         self.active = false;
+        self.main_panel_failed = false;
         self.render_ok = false;
         self.loaded = false;
         if (self.wake) |*wake| wake.disable();

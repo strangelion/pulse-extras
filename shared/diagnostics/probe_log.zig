@@ -8,7 +8,50 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const raw = @import("pulse_raw");
+const abi = @import("pulse_abi");
+const host_mod = @import("pulse_host");
+
 pub const env_var = "ABI_PROBE_LOG";
+
+// Opt-in structural diagnostics only. Borrowed views are consumed during the
+// callback, bounded and stripped of control characters; never log UI states.
+fn receiveUiDiagnostic(_: ?*anyopaque, info: [*c]const raw.PulseDiagnosticInfo) callconv(.c) void {
+    if (info == null or info.*.size < @sizeOf(raw.PulseDiagnosticInfo) or info.*.sequence == 0 or info.*.status == abi.ok) return;
+    const iface = abi.slice(info.*.interface_name) orelse return;
+    if (!std.mem.eql(u8, iface, "pulse.ui.model") and !std.mem.eql(u8, iface, "pulse.settings.pages")) return;
+    const operation = abi.slice(info.*.operation) orelse "";
+    const subject = abi.slice(info.*.subject) orelse "";
+    const field = abi.slice(info.*.field) orelse "";
+    const message = abi.slice(info.*.message) orelse "";
+    var buffer: [1024]u8 = undefined;
+    const line = std.fmt.bufPrint(&buffer, "host-ui status={d} seq={d} interface={s} operation={s} subject={s} field={s} message={s}", .{
+        info.*.status, info.*.sequence, iface, operation[0..@min(operation.len, 64)], subject[0..@min(subject.len, 256)], field[0..@min(field.len, 128)], message[0..@min(message.len, 384)],
+    }) catch return;
+    for (buffer[0..line.len]) |*byte| {
+        if (byte.* < 32 or byte.* == 127) byte.* = ' ';
+    }
+    if (line.len == buffer.len) return;
+    buffer[line.len] = '\n';
+    append(buffer[0 .. line.len + 1]);
+}
+
+fn uiDiagnosticTable(host: host_mod.Host) ?raw.PulseDiagnosticsV1 {
+    if (comptime builtin.os.tag != .windows) return null;
+    const env = std.process.Environ{ .block = .global };
+    if (env.getWindows(std.unicode.wtf8ToWtf16LeStringLiteral(env_var)) == null) return null;
+    return host.query(raw.PulseDiagnosticsV1, raw.PULSE_DIAGNOSTICS_INTERFACE_NAME, raw.PULSE_DIAGNOSTICS_VERSION_1) catch null;
+}
+
+pub fn clearHostUi(host: host_mod.Host) void {
+    const table = uiDiagnosticTable(host) orelse return;
+    if (table.clear_last_error) |clear| _ = clear(table.context);
+}
+
+pub fn hostUi(host: host_mod.Host) void {
+    const table = uiDiagnosticTable(host) orelse return;
+    if (table.get_last_error) |get| _ = get(table.context, &receiveUiDiagnostic, null);
+}
 
 /// Appends `"<name> tid=<thread>\n"`.
 pub fn event(name: []const u8) void {
