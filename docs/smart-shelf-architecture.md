@@ -336,3 +336,5 @@ docs); capability absence degrades to normal host commands, not dummy
 features. If cross-plugin dispatch is blocked, document exact SDK gap and
 retain a working Share-owned surface; do not fabricate integration.
 No release packaging or host tests are completed by this document.
+
+Implementation checkpoint: `shared/pulse/tray.zig` is now the common optional V1 wrapper consumed by Share. It bounds borrowed snapshot traversal and handles subscriptions/copy collection; it does not retain host-owned pointers beyond callback or authorize provider paths. Owned selection tickets, independent Smart Shelf UI, motion and provider registry remain future work. See Share physical acceptance for the current real-host retest.

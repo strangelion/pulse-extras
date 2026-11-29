@@ -86,7 +86,7 @@ func serveLocal(ctx context.Context,l net.Listener,h http.Handler)error{
 	if errors.Is(err,http.ErrServerClosed)||errors.Is(err,net.ErrClosed){return nil};return err
 }
 func serviceCLI(ctx context.Context,c console,args []string)error{
-	if runtime.GOOS!="windows"||isManaged(ctx){return errors.New("start the standalone owner explicitly in a local Windows console")}
+	if runtime.GOOS!="windows"{return errors.New("Share owner requires Windows")}
 	f:=flags("service")
 	store:=f.String("store","","private device store")
 	if err:=noExtra(f,args);err!=nil{return err}
@@ -99,7 +99,7 @@ func serviceCLI(ctx context.Context,c console,args []string)error{
 	token,hash,err:=newServiceToken();if err!=nil{return err}
 	l,err:=net.Listen("tcp4","127.0.0.1:0");if err!=nil{return err}
 	host:=l.Addr().String()
-	fmt.Printf("OWNER %s\nCONTROL TOKEN %s\n",host,token)
+	if isManaged(ctx){fmt.Printf("OWNERREADY %s %s\n",host,token)}else{fmt.Printf("OWNER %s\nCONTROL TOKEN %s\n",host,token)}
 	h:=http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		serviceHeaders(w)
 		if !serviceRequestOK(r,host)||!serviceAuthorized(r,hash){http.Error(w,"refused",403);return}

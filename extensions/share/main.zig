@@ -11,6 +11,7 @@ const context = @import("pulse_context");
 const diag = @import("pulse_diagnostics");
 const async_host = @import("pulse_async_host");
 const raw = @import("pulse_raw");
+const tray_mod = @import("pulse_tray");
 const task_progress = @import("pulse_task_progress");
 const prefs = @import("preferences.zig");
 const managed = @import("managed.zig");
@@ -75,37 +76,13 @@ fn selected(snapshot: [*c]const commands.SelectionSnapshot, buffer: []u8) error{
     return .{ .count = count, .single_file = count == 1 and entries[0].flags & context.EntryFlag.directory == 0, .paths = buffer[0..len] };
 }
 
-fn usableTrayEntry(entry: *const raw.PulseTrayEntry) ?[]const u8 {
-    if ((entry.flags & (raw.PULSE_TRAY_ITEM_MISSING | raw.PULSE_TRAY_ITEM_IN_FLIGHT)) != 0) return null;
-    const path = abi.slice(entry.path) orelse return null;
-    if (path.len == 0) return null;
-    return path;
-}
-
-fn countUsableTray(snapshot_ptr: [*c]const raw.PulseTraySnapshot) u32 {
-    if (snapshot_ptr == null) return 0;
-    const snap = snapshot_ptr.*;
-    if (snap.size < @sizeOf(raw.PulseTraySnapshot) or snap.entry_count == 0 or snap.entries == null) return 0;
-    const entries: [*]const raw.PulseTrayEntry = @ptrCast(snap.entries);
-    var usable: u32 = 0;
-    for (entries[0..snap.entry_count]) |*entry| {
-        if (usableTrayEntry(entry) != null) usable +|= 1;
-    }
-    return usable;
-}
-
 fn selectFromTraySnapshot(snapshot_ptr: [*c]const raw.PulseTraySnapshot, buffer: []u8) error{InvalidSelection}!handoff.Selection {
-    if (snapshot_ptr == null) return error.InvalidSelection;
-    const snap = snapshot_ptr.*;
-    if (snap.size < @sizeOf(raw.PulseTraySnapshot)) return error.InvalidSelection;
-    if (snap.entry_count == 0) return .{};
-    if (snap.entries == null) return error.InvalidSelection;
-    const entries: [*]const raw.PulseTrayEntry = @ptrCast(snap.entries);
+    const entries = tray_mod.entries(snapshot_ptr) catch return error.InvalidSelection;
     var len: usize = 0;
     var count: u32 = 0;
     var first_is_folder = false;
-    for (entries[0..snap.entry_count]) |*entry| {
-        const path = usableTrayEntry(entry) orelse continue;
+    for (entries) |*entry| {
+        const path = (tray_mod.usablePath(entry) catch return error.InvalidSelection) orelse continue;
         if (count >= 64 or !handoff.validPath(path) or path.len + len + 1 >= buffer.len) return error.InvalidSelection;
         if (count == 0) first_is_folder = (entry.flags & raw.PULSE_TRAY_ITEM_FOLDER) != 0;
         if (len != 0) {
@@ -307,7 +284,11 @@ fn onTraySnapshot(user: ?*anyopaque, snapshot: [*c]const raw.PulseTraySnapshot) 
     if (!self.active) return;
     self.tray_status = abi.ok;
     self.tray_snapshot_ready = true;
-    self.tray_count = countUsableTray(snapshot);
+    self.tray_count = tray_mod.countUsable(snapshot) catch blk: {
+        self.tray_status = abi.error_argument;
+        self.tray_snapshot_ready = false;
+        break :blk 0;
+    };
     syncTrayCommand(self);
     refreshSettings(self);
 }
@@ -418,12 +399,7 @@ fn statusOf(err: host_mod.Error) abi.Status {
 fn unsubscribeTray(self: *Instance) host_mod.Error!void {
     if (self.tray_sub == 0) return;
     const tray = self.tray orelse return error.State;
-    const unsub = tray.unsubscribe orelse return error.Unavailable;
-    host_mod.mapStatus(unsub(tray.context, self.tray_sub)) catch |err| switch (err) {
-        error.State => {},
-        else => return err,
-    };
-    self.tray_sub = 0;
+    try tray_mod.unsubscribe(tray, &self.tray_sub);
     self.tray_count = 0;
     self.tray_snapshot_ready = false;
 }
@@ -435,24 +411,15 @@ fn activate(raw_instance: ?*anyopaque) callconv(.c) abi.Status {
     self.active = true;
     self.legacy.open() catch |err| diag.status("share-legacy-preferences", @intFromError(err));
     if (self.tray == null) {
-        if (self.host.queryOptional(raw.PulseTrayV1, raw.PULSE_TRAY_INTERFACE_NAME, raw.PULSE_TRAY_VERSION_1)) |optional| {
-            if (optional) |table| {
-                if (table.snapshot != null and table.subscribe != null and table.unsubscribe != null) {
-                    self.tray = table;
-                }
-            }
-        } else |_| {}
+        self.tray = tray_mod.query(self.host) catch null;
     }
     if (self.tray) |tray| {
         if (self.tray_sub == 0) {
-            var sub: raw.PulseTraySubscription = 0;
-            const status = tray.subscribe.?(tray.context, &onTraySnapshot, self, &sub);
-            if (status == abi.ok and sub != 0) {
-                self.tray_sub = sub;
-            } else {
-                self.tray_status = if (status == abi.ok) abi.error_state else status;
+            self.tray_sub = tray_mod.subscribe(tray, &onTraySnapshot, self) catch |err| blk: {
+                self.tray_status = statusOf(err);
                 diag.status("share-tray-subscribe-failed", self.tray_status);
-            }
+                break :blk 0;
+            };
         }
     }
     syncTrayCommand(self);

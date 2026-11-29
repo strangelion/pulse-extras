@@ -1196,6 +1196,23 @@ void share_desktop_run(void) {
     DeleteObject(drop_brush);
 }
 
+int share_desktop_open_local_web(const char *address, int length) {
+    static const char prefix[] = "http://127.0.0.1:";
+    const int start = (int)sizeof(prefix) - 1;
+    if (!address || length <= start + 1 || length > start + 6 ||
+        memcmp(address, prefix, (size_t)start) != 0 || address[length - 1] != '/' ||
+        address[start] == '0') return 0;
+    unsigned port = 0;
+    for (int i = start; i < length - 1; ++i) {
+        if (address[i] < '0' || address[i] > '9') return 0;
+        port = port * 10 + (unsigned)(address[i] - '0');
+    }
+    if (!port || port > 65535) return 0;
+    wchar_t url[64];
+    wide(address, length, url, ARRAYSIZE(url));
+    return (INT_PTR)ShellExecuteW(window, L"open", url, NULL, NULL, SW_SHOWNORMAL) > 32;
+}
+
 int share_desktop_pick(int directory, char *out, int capacity) {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) return -1;

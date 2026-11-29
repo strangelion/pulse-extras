@@ -5,8 +5,9 @@ const builtin = @import("builtin");
 const config = @import("share_config");
 const raw = @import("pulse_raw");
 const task_progress = @import("pulse_task_progress");
+const owner_protocol = @import("owner_protocol.zig");
 
-pub const Mode = enum { discover, send, receive, identity_init, identity_show, peer_add, peer_list, peer_revoke, private_init, recovery_list, interfaces, pair_host, pair_join, device_prepare, owner_control };
+pub const Mode = enum { discover, send, receive, identity_init, identity_show, peer_add, peer_list, peer_revoke, private_init, recovery_list, interfaces, pair_host, pair_join, device_prepare, owner_control, owner_service, grant_add, grant_list, grant_revoke };
 pub const Field = struct {
     bytes: [2048]u8 = @splat(0),
     len: usize = 0,
@@ -71,6 +72,24 @@ pub const Request = struct {
     }
 
     pub fn validate(self: *const Request) !void {
+        if (self.mode == .owner_service or self.mode == .grant_list or self.mode == .grant_revoke or self.mode == .grant_add) {
+            if (self.store.len == 0 or self.remote_password.len != 0 or self.remote_user.len != 0 or self.batch or self.advertise) return error.InvalidInput;
+            if (self.mode == .grant_add or self.mode == .grant_revoke) {
+                if (!validGrantName(self.paired.slice())) return error.InvalidInput;
+            }
+            if (self.mode == .grant_add) {
+                const hours = std.fmt.parseInt(u8, self.browse_offset.slice(), 10) catch return error.InvalidInput;
+                const lanes = std.fmt.parseInt(u8, self.channels.slice(), 10) catch return error.InvalidInput;
+                if (hours == 0 or hours > 168 or lanes == 0 or lanes > 32) return error.InvalidInput;
+                const kind = self.source.slice();
+                if (std.mem.eql(u8, kind, "web")) {
+                    if (lanes > 2 or (self.sources.len == 0 and self.destination.len == 0 and self.queue_id.len == 0) or self.routed or self.quic) return error.InvalidInput;
+                } else if (std.mem.eql(u8, kind, "directory") or std.mem.eql(u8, kind, "clipboard-send") or std.mem.eql(u8, kind, "clipboard-receive") or std.mem.eql(u8, kind, "clipboard-duplex-connect") or std.mem.eql(u8, kind, "clipboard-duplex-listen")) {
+                    if (self.fingerprint.len == 0 or self.bind.len == 0) return error.InvalidInput;
+                } else return error.InvalidInput;
+            }
+            return;
+        }
         if (self.mode == .owner_control) {
             if (self.peer.len == 0 or self.remote_password.len != 64 or self.batch or self.routed or self.quic or self.remote_user.len != 0) return error.InvalidInput;
             for (self.remote_password.slice()) |ch| if (!((ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f'))) return error.InvalidInput;
@@ -161,6 +180,14 @@ pub const Request = struct {
         if (self.mode == .receive and self.sync_clipboard and self.clipboard.len == 0) return error.InvalidInput;
     }
 };
+
+pub fn validGrantName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 32) return false;
+    for (name) |ch| {
+        if (!((ch >= 'a' and ch <= 'z') or (ch >= '0' and ch <= '9') or ch == '-')) return false;
+    }
+    return true;
+}
 
 pub fn configured() bool {
     return config.lan_sha256.len == 64 and config.local_sha256.len == 64 and config.worker_sha256.len == 64;
@@ -477,6 +504,7 @@ const Output = struct {
     had_report: bool = false,
     child_cancelled: bool = false,
     remote_input_sent: bool = false,
+    owner_ready: bool = false,
     done_bytes: u64 = 0,
     total_bytes: u64 = 0,
 
@@ -520,6 +548,20 @@ const Output = struct {
                 if (parts.next() != null or seconds == 0 or seconds > 60) return error.OutputProtocol;
                 decisions.display_code.store((@as(u64, seconds) << 32) | code, .release);
             }
+            return;
+        }
+        if (std.mem.startsWith(u8, line, "OWNERREADY ")) {
+            defer @memset(self.line[0..self.len], 0);
+            if (request.mode != .owner_service or self.owner_ready or self.waiting or self.generation != 1 or decisions.answer.load(.acquire) != 3 or cancelled(ctx)) return error.OutputProtocol;
+            _ = try owner_protocol.Ready.parse(line);
+            // The private desktop callback must accept the credential.
+            // Never forward it through generic task progress or diagnostics.
+            var p = std.mem.zeroes(raw.PulseTaskProgress);
+            p.size = task_progress.progress_v1_size;
+            p.current_item = .{ .data = line.ptr, .length = @intCast(line.len) };
+            const send = ctx.report orelse return error.OutputProtocol;
+            if (send(ctx.context, &p) != 0) return error.OutputProtocol;
+            self.owner_ready = true;
             return;
         }
         if (std.mem.eql(u8, line, "OWNERINPUT")) {
@@ -595,7 +637,7 @@ const Output = struct {
             @memcpy(msg[prefix.len..][0..fit], line[0..fit]);
             self.report(ctx, msg[0 .. prefix.len + fit]);
         } else if (!self.waiting and line.len != 0) {
-            if (request.remote_list or request.mode == .discover or request.mode == .peer_list or request.mode == .recovery_list or request.mode == .interfaces or std.mem.eql(u8, request.queue_action, "list") or (request.browse and request.mode == .receive and request.remote_path.len == 0)) {
+            if (request.remote_list or request.mode == .grant_list or request.mode == .discover or request.mode == .peer_list or request.mode == .recovery_list or request.mode == .interfaces or std.mem.eql(u8, request.queue_action, "list") or (request.browse and request.mode == .receive and request.remote_path.len == 0)) {
                 if (!self.inventory_truncated and line.len + 2 + 32 <= self.inventory.len - self.inventory_len) {
                     @memcpy(self.inventory[self.inventory_len..][0..line.len], line);
                     self.inventory_len += line.len;
@@ -695,6 +737,10 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
         .pair_join => "pair-join",
         .device_prepare => "device-prepare",
         .owner_control => "service-control",
+        .owner_service => "service",
+        .grant_add => "grant-add",
+        .grant_list => "grant-list",
+        .grant_revoke => "grant-revoke",
         else => @tagName(request.mode),
     });
     switch (request.mode) {
@@ -720,6 +766,24 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
             try command.pair("--owner", request.peer.slice());
             try command.pair("--action", request.source.slice());
             if (request.paired.len != 0) try command.pair("--name", request.paired.slice());
+        },
+        .owner_service, .grant_list, .grant_revoke, .grant_add => {
+            try command.pair("--store", request.store.slice());
+            if (request.mode == .grant_revoke or request.mode == .grant_add) try command.pair("--name", request.paired.slice());
+            if (request.mode == .grant_add) {
+                try command.pair("--kind", request.source.slice());
+                try command.pair("--hours", request.browse_offset.slice());
+                try command.pair("--channels", request.channels.slice());
+                if (request.sources.len != 0) try command.pair("--roots", request.sources.slice());
+                if (request.destination.len != 0) try command.pair("--inbox", request.destination.slice());
+                if (request.queue_id.len != 0) try command.pair("--queue-ids", request.queue_id.slice());
+                if (request.fingerprint.len != 0) try command.pair("--paired", request.fingerprint.slice());
+                if (request.bind.len != 0) try command.pair("--bind", request.bind.slice());
+                if (request.peer.len != 0) try command.pair("--peer", request.peer.slice());
+                if (request.port.len != 0) try command.pair("--port", request.port.slice());
+                if (request.allowed_source.len != 0) try command.pair("--allowed-source", request.allowed_source.slice());
+                if (request.clipboard.len != 0) try command.pair("--clipboard", request.clipboard.slice());
+            }
         },
         .device_prepare => {
             try command.pair("--store", request.store.slice());
@@ -891,8 +955,9 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
             return error.Wait;
         }
         const now = GetTickCount64();
-        const long_lived = request.sync_clipboard or request.root_service;
-        if (stop_at == null and (cancelled(ctx) or (!long_lived and now -% start >= 40 * 60 * 1000))) {
+        const long_lived = request.sync_clipboard or request.root_service or request.mode == .owner_service;
+        const owner_start_expired = request.mode == .owner_service and !output.owner_ready and now -% start >= 120 * 1000;
+        if (stop_at == null and (cancelled(ctx) or owner_start_expired or (!long_lived and now -% start >= 40 * 60 * 1000))) {
             if (SetEvent(event) == 0) {
                 if (!drain(job)) return error.Drain;
                 return error.CancelUncertain;
@@ -910,7 +975,7 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
     if (!got_exit) return error.Wait;
     if (exit == 0) return;
     if (stop_at != null or cancelled(ctx)) {
-        if (output.child_cancelled and (pairingMode(request.mode) or request.mode == .discover or request.sync_clipboard or request.root_service))
+        if (output.child_cancelled and (pairingMode(request.mode) or request.mode == .discover or request.sync_clipboard or request.root_service or request.mode == .owner_service))
             return error.Cancelled;
         return error.CancelUncertain;
     }
@@ -1080,4 +1145,22 @@ test "owner control admission uses the separate secret input channel" {
     try request.validate();
     try request.source.set("arbitrary");
     try std.testing.expectError(error.InvalidInput, request.validate());
+}
+
+test "managed service and grant admission" {
+    var request: Request = .{ .mode = .owner_service };
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.store.set("C:\\private");
+    try request.validate();
+    request.mode = .grant_add;
+    try request.paired.set("local-web");
+    try request.source.set("web");
+    try request.browse_offset.set("24");
+    try request.channels.set("2");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.sources.set("D:\\shared");
+    try request.validate();
+    try request.channels.set("3");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try std.testing.expect(!validGrantName("../invalid"));
 }

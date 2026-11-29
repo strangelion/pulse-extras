@@ -2,6 +2,7 @@ const std = @import("std");
 const abi = @import("pulse_abi");
 const raw = @import("pulse_raw");
 const managed = @import("managed.zig");
+const owner_protocol = @import("owner_protocol.zig");
 
 pub const State = enum { running, cancelling, completed, cancelled, failed };
 
@@ -14,6 +15,7 @@ pub const Snapshot = struct {
     endpoint: [96]u8 = undefined,
     endpoint_len: usize = 0,
     clipboard_sync_active: bool = false,
+    owner_ready: bool = false,
 
     pub fn listeningAddress(self: *const Snapshot) []const u8 {
         return self.endpoint[0..self.endpoint_len];
@@ -37,6 +39,7 @@ pub const Task = struct {
     snapshot: Snapshot = .{},
     request: managed.Request = .{},
     decisions: managed.Decisions = .{},
+    owner_secret: [64]u8 = @splat(0),
 
     pub fn occupied(self: *const Task) bool {
         return self.thread != 0;
@@ -46,6 +49,7 @@ pub const Task = struct {
         if (self.occupied()) return error.State;
         @memcpy(std.mem.asBytes(&self.request), std.mem.asBytes(request));
         self.snapshot = .{};
+        @memset(&self.owner_secret, 0);
         self.cancel_requested.store(false, .release);
         self.decisions.answer.store(0, .release);
         self.decisions.display_code.store(0, .release);
@@ -72,6 +76,14 @@ pub const Task = struct {
         return result;
     }
 
+    pub fn copyOwnerCredentials(self: *Task, request: *managed.Request) !void {
+        if (!self.occupied() or self.cancel_requested.load(.acquire) or !self.lock.tryLock()) return error.OwnerNotReady;
+        defer self.lock.unlock();
+        if (!self.snapshot.owner_ready or self.snapshot.state != .running) return error.OwnerNotReady;
+        try request.peer.set(self.snapshot.listeningAddress());
+        try request.remote_password.set(&self.owner_secret);
+    }
+
     pub fn reap(self: *Task) bool {
         if (!self.occupied()) return true;
         if (WaitForSingleObject(self.thread, 0) != 0) return false;
@@ -92,6 +104,16 @@ pub const Task = struct {
         if (message.len > self.snapshot.text.len) return abi.error_argument;
         while (!self.lock.tryLock()) _ = SwitchToThread();
         defer self.lock.unlock();
+        if (std.mem.startsWith(u8, message, "OWNERREADY ")) {
+            if (self.request.mode != .owner_service or self.snapshot.owner_ready or self.cancel_requested.load(.acquire)) return abi.error_state;
+            const ready = owner_protocol.Ready.parse(message) catch return abi.error_argument;
+            @memcpy(&self.owner_secret, ready.secret);
+            @memcpy(self.snapshot.endpoint[0..ready.endpoint.len], ready.endpoint);
+            self.snapshot.endpoint_len = ready.endpoint.len;
+            self.snapshot.owner_ready = true;
+            self.snapshot.len = 0;
+            return abi.ok;
+        }
         @memcpy(self.snapshot.text[0..message.len], message);
         self.snapshot.len = message.len;
         self.snapshot.done = value.*.completed_bytes;
@@ -125,6 +147,8 @@ pub const Task = struct {
         const result: State = if (self.execute(&ctx)) .completed else |err| if (err == error.Cancelled) .cancelled else .failed;
         self.request.clearRemoteCredentials();
         while (!self.lock.tryLock()) _ = SwitchToThread();
+        @memset(&self.owner_secret, 0);
+        self.snapshot.owner_ready = false;
         self.snapshot.state = result;
         self.lock.unlock();
         return 0;

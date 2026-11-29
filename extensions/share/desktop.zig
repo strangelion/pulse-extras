@@ -12,8 +12,11 @@ const handoff = @import("handoff.zig");
 const pair_ticket = @import("pair_ticket.zig");
 const worker_messages = @import("worker_messages.zig");
 const diagnostics = @import("diagnostic_history.zig");
+const owner_protocol = @import("owner_protocol.zig");
 
 extern fn share_desktop_create() c_int;
+extern fn share_desktop_open_local_web([*]const u8, c_int) c_int;
+extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 extern fn share_desktop_run() void;
 extern fn share_desktop_finish() void;
 extern fn share_desktop_stamp([*]u8, c_int) c_int;
@@ -36,6 +39,9 @@ extern fn share_desktop_preferences_write([*]const u8, c_int) c_int;
 const field_names = view.fields;
 const initial_request: managed.Request = .{};
 const Section = enum { send, receive, network, storage, address, join };
+const OwnerPhase = enum { stopped, starting, confirm, ready, stopping };
+const owner_kinds = [_]abi.StringView{ abi.view("网页共享"), abi.view("目录共享"), abi.view("剪贴板发送"), abi.view("剪贴板接收"), abi.view("双向剪贴板连接"), abi.view("双向剪贴板监听") };
+const owner_clipboard_kinds = [_]abi.StringView{ abi.view("文本"), abi.view("图片") };
 
 const Service = enum { clipboard_send, clipboard_receive, clipboard_duplex_send, clipboard_duplex_receive, directory_host };
 const services = [_]struct {
@@ -63,6 +69,11 @@ const delivery_names = [_]abi.StringView{ abi.view("保存到接收目录"), abi
 const Instance = struct {
     panel: ?native.Panel = null,
     task: task_mod.Task = .{},
+    owner_task: task_mod.Task = .{},
+    owner_phase: OwnerPhase = .stopped,
+    owner_web: owner_protocol.Web = .{},
+    owner_web_until: u64 = 0,
+    owner_start_approved_at: u64 = 0,
     diagnostics: diagnostics.History = .{},
     active_service: ?Service = null,
     service_running: bool = false,
@@ -238,6 +249,10 @@ const Instance = struct {
             self.set("idle", "true");
             self.set("ui-idle", "true");
             self.rememberTerminal(state, message);
+            if (self.task.request.mode == .owner_control) {
+                @memset(&self.task.snapshot.text, 0);
+                self.task.snapshot.len = 0;
+            }
             if (diagnostic) |finding| {
                 notice(finding.message, true);
             } else if (state == .completed) {
@@ -543,8 +558,40 @@ const Instance = struct {
     }
 
     fn rememberTerminal(self: *Instance, state: task_mod.State, message: []const u8) void {
-        if (self.task.request.mode == .owner_control) {
-            self.set("owner-result", if (state == .completed) message else "后台请求失败或结果不确定。请查询状态。");
+        if (self.task.request.mode == .owner_control and state == .completed and std.mem.eql(u8, self.task.request.source.slice(), "start")) {
+            const ticket = owner_protocol.Web.parse(std.heap.page_allocator, message) catch {
+                self.set("owner-result", "服务请求已返回，但无法验证网页连接信息，请查询状态。");
+                return;
+            };
+            if (ticket) |web| {
+                if (self.owner_phase != .ready or self.closing) return;
+                const deadline = self.owner_start_approved_at + @as(u64, web.seconds) * 1000;
+                const now = GetTickCount64();
+                if (self.owner_start_approved_at == 0 or now >= deadline) {
+                    self.set("owner-result", "网页服务已启动，但连接码可能已过期，请停止后重新开启。");
+                    return;
+                }
+                self.owner_web = web;
+                self.owner_web_until = deadline;
+                var info: [192]u8 = undefined;
+                self.set("owner-web", std.fmt.bufPrint(&info, "网页：{s}　连接码：{s}（约 {d} 秒内使用一次）", .{ web.address(), &web.code, (deadline - now) / 1000 }) catch "");
+                self.set("owner-web-ready", "true");
+                self.set("owner-result", "网页服务已启动。");
+                return;
+            }
+            self.set("owner-result", "服务已接受启动，请查询后台状态。");
+            return;
+        }
+        if (self.task.request.mode == .owner_control or self.task.request.mode == .grant_add or self.task.request.mode == .grant_list or self.task.request.mode == .grant_revoke) {
+            const result = if (state != .completed)
+                "后台请求失败或结果不确定，请检查授权、身份目录和服务状态。"
+            else switch (self.task.request.mode) {
+                .grant_add => "授权已保存，请启动后台后开启指定服务。",
+                .grant_revoke => "授权已撤销，活动服务将停止。",
+                .grant_list => if (message.len == 0) "没有已保存的授权。" else message,
+                else => message,
+            };
+            self.set("owner-result", result);
             return;
         }
         if (state == .completed) {
@@ -654,30 +701,173 @@ const Instance = struct {
         share_desktop_show_section(if (visible) "routed-pair-card" else "pairing-card");
     }
 
+    fn setOwnerPhase(self: *Instance, phase: OwnerPhase) void {
+        if (phase == self.owner_phase) return;
+        self.owner_phase = phase;
+        if (phase != .ready) self.clearOwnerWeb();
+        self.set("owner-status", switch (phase) {
+            .stopped => "后台未启动",
+            .starting => "正在启动后台…",
+            .confirm => "请确认启动本机后台（不会自动开启任何共享）",
+            .ready => "后台已启动 · 本机回环 · 控制凭据仅在内存中",
+            .stopping => "正在停止后台并等待服务退出…",
+        });
+        self.set("owner-startable", if (phase == .stopped and managed.configured()) "true" else "false");
+        self.set("owner-confirmable", if (phase == .confirm) "true" else "false");
+        self.set("owner-ready", if (phase == .ready) "true" else "false");
+        self.set("owner-stoppable", if (phase != .stopped and phase != .stopping) "true" else "false");
+        self.set("owner-store", if (phase == .stopped) "" else self.owner_task.request.store.slice());
+    }
+
+    fn clearOwnerWeb(self: *Instance) void {
+        if (self.owner_web_until == 0) return;
+        self.owner_web = .{};
+        self.owner_web_until = 0;
+        self.set("owner-web", "");
+        self.set("owner-web-ready", "false");
+    }
+
+    fn openOwnerWeb(self: *Instance) void {
+        if (self.owner_phase != .ready or self.owner_web_until == 0 or GetTickCount64() >= self.owner_web_until) {
+            self.clearOwnerWeb();
+            return self.feedback("连接码可能已过期，请停止并重新启动网页服务。", true);
+        }
+        const address = self.owner_web.address();
+        if (share_desktop_open_local_web(address.ptr, @intCast(address.len)) == 0) self.feedback("无法打开默认浏览器。", true);
+    }
+
+    fn refreshOwner(self: *Instance) void {
+        if (self.owner_web_until != 0 and GetTickCount64() >= self.owner_web_until) self.clearOwnerWeb();
+        if (!self.owner_task.occupied()) return;
+        const snap = self.owner_task.poll() orelse return;
+        switch (snap.state) {
+            .running => {
+                if (snap.owner_ready) {
+                    self.setOwnerPhase(.ready);
+                } else if (std.mem.startsWith(u8, snap.message(), "PROMPT 1 ") and self.owner_task.decisions.answer.load(.acquire) == 0) {
+                    self.setOwnerPhase(.confirm);
+                }
+            },
+            .cancelling => self.setOwnerPhase(.stopping),
+            .completed, .failed, .cancelled => {
+                if (!self.owner_task.reap()) return;
+                self.setOwnerPhase(.stopped);
+                self.set("owner-result", if (snap.state == .failed) "后台启动或运行失败，请检查身份目录、是否已有后台及工作进程。" else "后台已停止。");
+            },
+        }
+    }
+
+    fn startOwner(self: *Instance) !void {
+        if (!managed.configured() or self.task.occupied() or self.owner_task.occupied()) return error.State;
+        const request = try std.heap.page_allocator.create(managed.Request);
+        defer std.heap.page_allocator.destroy(request);
+        @memcpy(std.mem.asBytes(request), std.mem.asBytes(&initial_request));
+        request.mode = .owner_service;
+        try self.readField("store", &request.store);
+        if (request.store.len == 0) return error.IdentityRequired;
+        try self.owner_task.start(request, 0);
+        self.set("owner-result", "");
+        self.setOwnerPhase(.starting);
+    }
+
+    fn pickOwnerPath(self: *Instance, key: []const u8) void {
+        if (self.task.occupied()) return;
+        var buffer: [2048]u8 = undefined;
+        const len = share_desktop_pick(1, &buffer, buffer.len);
+        if (len < 0) return self.feedback("无法读取所选目录。", true);
+        if (len > 0) self.set(key, buffer[0..@intCast(len)]);
+    }
+
+    fn startGrant(self: *Instance, mode: managed.Mode) !void {
+        if (!managed.configured() or self.task.occupied()) return error.State;
+        if (self.owner_task.occupied() and self.owner_phase != .ready) return error.OwnerNotReady;
+        const request = try std.heap.page_allocator.create(managed.Request);
+        defer std.heap.page_allocator.destroy(request);
+        @memcpy(std.mem.asBytes(request), std.mem.asBytes(&initial_request));
+        request.mode = mode;
+        if (self.owner_task.occupied()) {
+            request.store = self.owner_task.request.store;
+        } else {
+            try self.readField("store", &request.store);
+        }
+        if (request.store.len == 0) return error.IdentityRequired;
+        if (mode != .grant_list) try self.readField("owner-grant", &request.paired);
+        if (mode == .grant_revoke) self.clearOwnerWeb();
+        if (mode == .grant_add) {
+            var kind: managed.Field = .{};
+            try self.readField("owner-kind", &kind);
+            try request.source.set(try clipboardOption(kind.slice(), &.{ "web", "directory", "clipboard-send", "clipboard-receive", "clipboard-duplex-connect", "clipboard-duplex-listen" }));
+            try self.readField("owner-hours", &request.browse_offset);
+            try self.readField("owner-channels", &request.channels);
+            const web = std.mem.eql(u8, request.source.slice(), "web");
+            const directory = std.mem.eql(u8, request.source.slice(), "directory");
+            if (web or directory) try self.readField("owner-roots", &request.sources);
+            if (web) {
+                try self.readField("owner-inbox", &request.destination);
+                try self.readField("owner-queue", &request.queue_id);
+            } else {
+                try self.readField("paired", &request.fingerprint);
+                try self.readField("bind", &request.bind);
+                var transport: managed.Field = .{};
+                try self.readField("batch-mode", &transport);
+                request.quic = std.mem.eql(u8, transport.slice(), "quic") or std.mem.eql(u8, transport.slice(), "quic-routed");
+                request.routed = std.mem.eql(u8, transport.slice(), "tcp-routed") or std.mem.eql(u8, transport.slice(), "quic-routed");
+                if (directory or std.mem.eql(u8, request.source.slice(), "clipboard-receive") or std.mem.eql(u8, request.source.slice(), "clipboard-duplex-listen")) {
+                    try self.readField("port", &request.port);
+                    if (request.routed) try self.readField("allowed-source", &request.allowed_source);
+                } else {
+                    try self.readField("peer", &request.peer);
+                }
+                if (!directory) try self.readClipboardKind("owner-clipboard", &request.clipboard);
+            }
+        }
+        try request.validate();
+        try self.task.start(request, 0);
+        self.beginOwnerRequest();
+    }
+
+    fn createOwnerInbox(self: *Instance) !void {
+        if (!managed.configured() or self.task.occupied()) return error.State;
+        const request = try std.heap.page_allocator.create(managed.Request);
+        defer std.heap.page_allocator.destroy(request);
+        @memcpy(std.mem.asBytes(request), std.mem.asBytes(&initial_request));
+        request.mode = .private_init;
+        try self.readField("owner-inbox", &request.store);
+        if (request.store.len == 0) return error.Argument;
+        try self.task.start(request, 0);
+        self.beginOwnerRequest();
+    }
+
+    fn beginOwnerRequest(self: *Instance) void {
+        self.active_service = null;
+        self.service_running = false;
+        self.popup_shown = false;
+        self.shown_prompt = 0;
+        self.set("owner-result", "");
+        self.set("status", "正在处理本机后台请求…");
+        self.set("idle", "false");
+        self.set("ui-idle", "false");
+        self.set("busy", "true");
+        self.set("confirm", "false");
+    }
+
     fn startOwnerControl(self: *Instance, action: []const u8) !void {
         if (!managed.configured() or self.task.occupied()) return error.State;
         const request = try std.heap.page_allocator.create(managed.Request);
         defer std.heap.page_allocator.destroy(request);
         @memcpy(std.mem.asBytes(request), std.mem.asBytes(&initial_request));
         defer request.clearRemoteCredentials();
-        defer self.set("owner-token", "");
         request.mode = .owner_control;
+        self.owner_start_approved_at = 0;
         try request.source.set(action);
-        try self.readField("owner-endpoint", &request.peer);
-        try self.readField("owner-token", &request.remote_password);
-        if (!std.mem.eql(u8, action, "status")) try self.readField("owner-grant", &request.paired);
+        try self.owner_task.copyOwnerCredentials(request);
+        if (!std.mem.eql(u8, action, "status")) {
+            try self.readField("owner-grant", &request.paired);
+            self.clearOwnerWeb();
+        }
         try request.validate();
         try self.task.start(request, 0);
-        self.active_service = null;
-        self.service_running = false;
-        self.popup_shown = false;
-        self.shown_prompt = 0;
-        self.set("owner-result", "");
-        self.set("status", "正在请求本机后台服务…");
-        self.set("idle", "false");
-        self.set("ui-idle", "false");
-        self.set("busy", "true");
-        self.set("confirm", "false");
+        self.beginOwnerRequest();
     }
 
     fn chooseRemoteChild(self: *Instance) !void {
@@ -717,6 +907,7 @@ const Instance = struct {
         if (managed.pairingMode(mode) and !managed.pairingConfigured()) return error.Unavailable;
         if (mode == .pair_join and (join_code == 0 or join_code > 100000000)) return error.Argument;
         if (self.task.occupied()) return error.State;
+        if (self.owner_task.occupied()) return error.OwnerActive;
         const next = try std.heap.page_allocator.create(managed.Request);
         defer std.heap.page_allocator.destroy(next);
         @memcpy(std.mem.asBytes(next), std.mem.asBytes(&initial_request));
@@ -1220,25 +1411,43 @@ const Instance = struct {
         queue_and_services[1] = view.text("queue-help", "队列保存在私有身份目录。留空 ID 分页查看或运行全部待发任务；每页 20 条，使用列表偏移。放弃需指定 ID。结果不确定时先检查接收端。", "caption");
         queue_and_services[2] = view.grid("queue-actions", queue_actions);
         queue_and_services[3] = view.bound("batch-inventory", "state.inventory");
-        const owner_fields = try temporary.alloc(view.FieldNodes, 3);
+        const owner_fields = try temporary.alloc(view.FieldNodes, 6);
         for (owner_fields) |*f| f.* = .{};
-        const owner_nodes = try temporary.alloc(ui.Node, 8);
-        owner_nodes[0] = view.text("owner-help", "先在本机启动独立 Share owner；输入其回环地址及控制令牌（仅本次使用）。网页使用另行签发的 8 位码。", "caption");
-        owner_nodes[1] = owner_fields[0].buildCustom("owner-endpoint-field", "owner-endpoint-label", "owner-endpoint", "后台地址 127.0.0.1:端口");
-        owner_nodes[2] = owner_fields[1].buildCustom("owner-token-field", "owner-token-label", "owner-token", "本机控制令牌");
-        owner_fields[1].children[1] = view.input("owner-token", true);
-        owner_nodes[3] = owner_fields[2].buildCustom("owner-grant-field", "owner-grant-label", "owner-grant", "已保存授权名称");
-        owner_nodes[4] = view.button("查询后台状态", "share-owner-status", "standard", "state.idle");
-        owner_nodes[5] = view.button("启动指定服务", "share-owner-start", "standard", "state.idle");
-        owner_nodes[6] = view.button("停止指定服务", "share-owner-stop", "standard", "state.idle");
-        owner_nodes[7] = view.bound("owner-result-text", "state.owner-result");
+        const owner_nodes = try temporary.alloc(ui.Node, 27);
+        owner_nodes[0] = view.text("owner-help", "后台由此窗口管理，关闭窗口会停止所有后台服务。先在设置中初始化身份；无需手动填写地址或控制令牌。", "caption");
+        owner_nodes[1] = view.bound("owner-status-text", "state.owner-status");
+        owner_nodes[2] = view.button("启动本机后台", "share-owner-launch", "primary", "state.owner-startable");
+        owner_nodes[3] = view.button("确认启动后台", "share-owner-confirm", "primary", "state.owner-confirmable");
+        owner_nodes[4] = view.button("停止后台及所有服务", "share-owner-shutdown", "danger", "state.owner-stoppable");
+        owner_nodes[5] = owner_fields[0].buildCustom("owner-grant-field", "owner-grant-label", "owner-grant", "授权名称（小写字母、数字、连字符）");
+        owner_nodes[6] = view.select("owner-kind-select", "owner-kind", "授权类型", &owner_kinds);
+        owner_nodes[7] = owner_fields[1].buildCustom("owner-roots-field", "owner-roots-label", "owner-roots", "只读目录（多个以 | 分隔）");
+        owner_nodes[8] = view.button("选择共享目录", "share-owner-pick-root", "standard", "state.idle");
+        owner_nodes[9] = owner_fields[2].buildCustom("owner-inbox-field", "owner-inbox-label", "owner-inbox", "网页上传：已初始化的独立私有目录（可留空）");
+        owner_nodes[10] = view.button("选择已有私有上传目录", "share-owner-pick-inbox", "standard", "state.idle");
+        owner_nodes[11] = owner_fields[3].buildCustom("owner-queue-field", "owner-queue-label", "owner-queue", "网页可操作的待发队列 ID（可留空，以 | 分隔）");
+        owner_nodes[12] = owner_fields[4].buildCustom("owner-hours-field", "owner-hours-label", "owner-hours", "授权有效小时数（1–168）");
+        owner_nodes[13] = owner_fields[5].buildCustom("owner-channels-field", "owner-channels-label", "owner-channels", "预留通道（网页 1–2；剪贴板 1）");
+        owner_nodes[14] = view.text("owner-scope-help", "目录/剪贴板授权复用设备页的已配对设备、网络地址与端口，以及批量协议、接收来源和剪贴板类型。请在确认前核对完整范围。", "caption");
+        owner_nodes[15] = view.button("保存新授权", "share-grant-add", "primary", "state.idle");
+        owner_nodes[16] = view.button("查看已保存授权", "share-grant-list", "standard", "state.idle");
+        owner_nodes[17] = view.button("撤销指定授权", "share-grant-revoke", "danger", "state.idle");
+        owner_nodes[18] = view.button("查询后台状态", "share-owner-status", "standard", "state.owner-ready");
+        owner_nodes[19] = view.button("启动指定服务", "share-owner-start", "standard", "state.owner-ready");
+        owner_nodes[20] = view.button("停止指定服务", "share-owner-stop", "standard", "state.owner-ready");
+        owner_nodes[21] = view.bound("owner-result-text", "state.owner-result");
+        owner_nodes[22] = view.bound("owner-store-text", "state.owner-store");
+        owner_nodes[23] = view.select("owner-clipboard-select", "owner-clipboard", "剪贴板授权内容类型", &owner_clipboard_kinds);
+        owner_nodes[24] = view.button("创建新私有上传目录（须输入不存在的绝对路径）", "share-owner-create-inbox", "standard", "state.idle");
+        owner_nodes[25] = view.bound("owner-web-text", "state.owner-web");
+        owner_nodes[26] = view.button("打开网页共享", "share-owner-open-web", "primary", "state.owner-web-ready");
         const advanced_content = try temporary.alloc(ui.Node, 6);
         advanced_content[0] = view.text("advanced-heading", "高级操作", "section");
-        advanced_content[1] = view.group("advanced-pair-card", "高级配对", advanced_pair);
-        advanced_content[2] = view.group("transport-card", "组网与 QUIC", transport);
-        advanced_content[3] = view.group("batch-card", "批量与内容类型", batch_options);
-        advanced_content[4] = view.group("queue-card", "队列与服务", queue_and_services);
-        advanced_content[5] = view.group("owner-card", "本机后台服务", owner_nodes);
+        advanced_content[1] = view.group("owner-card", "本机后台服务", owner_nodes);
+        advanced_content[2] = view.group("advanced-pair-card", "高级配对", advanced_pair);
+        advanced_content[3] = view.group("transport-card", "组网与 QUIC", transport);
+        advanced_content[4] = view.group("batch-card", "批量与内容类型", batch_options);
+        advanced_content[5] = view.group("queue-card", "队列与服务", queue_and_services);
         return advanced_content;
     }
 
@@ -1349,6 +1558,17 @@ const Instance = struct {
         self.set("ui-idle", "true");
         self.set("busy", "false");
         self.set("confirm", "false");
+        self.set("owner-status", "后台未启动");
+        self.set("owner-startable", if (managed.configured()) "true" else "false");
+        self.set("owner-confirmable", "false");
+        self.set("owner-ready", "false");
+        self.set("owner-stoppable", "false");
+        self.set("owner-grant", "local-web");
+        self.set("owner-kind", "0");
+        self.set("owner-clipboard", "0");
+        self.set("owner-web-ready", "false");
+        self.set("owner-hours", "24");
+        self.set("owner-channels", "1");
         self.set("history", "本次会话尚无传输记录");
         self.set("diagnostic", self.diagnostics.latest);
         self.updateServices(null, 0);
@@ -1361,6 +1581,36 @@ const Instance = struct {
 
 fn command(self: *Instance, name: []const u8) void {
     if (std.mem.eql(u8, name, "share-export-diagnostics")) return self.exportDiagnostics();
+    if (std.mem.eql(u8, name, "share-owner-launch")) {
+        self.startOwner() catch |err| self.reportError(err);
+        return;
+    }
+    if (std.mem.eql(u8, name, "share-owner-confirm")) {
+        if (self.owner_phase == .confirm) {
+            self.owner_task.decisions.submit(1, true);
+            self.setOwnerPhase(.starting);
+        }
+        return;
+    }
+    if (std.mem.eql(u8, name, "share-owner-shutdown")) {
+        if (self.task.occupied()) return self.feedback("请先结束当前控制请求。", true);
+        if (self.owner_task.occupied()) {
+            self.owner_task.cancel();
+            self.setOwnerPhase(.stopping);
+        }
+        return;
+    }
+    if (std.mem.eql(u8, name, "share-owner-open-web")) return self.openOwnerWeb();
+    if (std.mem.eql(u8, name, "share-owner-create-inbox")) {
+        self.createOwnerInbox() catch |err| self.reportError(err);
+        return;
+    }
+    if (std.mem.eql(u8, name, "share-owner-pick-root")) return self.pickOwnerPath("owner-roots");
+    if (std.mem.eql(u8, name, "share-owner-pick-inbox")) return self.pickOwnerPath("owner-inbox");
+    if (std.mem.eql(u8, name, "share-grant-add") or std.mem.eql(u8, name, "share-grant-list") or std.mem.eql(u8, name, "share-grant-revoke")) {
+        self.startGrant(if (std.mem.eql(u8, name, "share-grant-add")) .grant_add else if (std.mem.eql(u8, name, "share-grant-list")) .grant_list else .grant_revoke) catch |err| self.reportError(err);
+        return;
+    }
     if (std.mem.eql(u8, name, "share-owner-status") or std.mem.eql(u8, name, "share-owner-start") or std.mem.eql(u8, name, "share-owner-stop")) {
         self.startOwnerControl(name["share-owner-".len..]) catch |err| self.reportError(err);
         return;
@@ -1450,7 +1700,9 @@ fn command(self: *Instance, name: []const u8) void {
     }
     if (std.mem.eql(u8, name, "share-approve") or std.mem.eql(u8, name, "share-decline")) {
         if (self.shown_prompt == 0) return;
-        self.task.decisions.submit(self.shown_prompt, std.mem.eql(u8, name, "share-approve"));
+        const yes = std.mem.eql(u8, name, "share-approve");
+        if (yes and self.task.request.mode == .owner_control and std.mem.eql(u8, self.task.request.source.slice(), "start")) self.owner_start_approved_at = GetTickCount64();
+        self.task.decisions.submit(self.shown_prompt, yes);
         self.shown_prompt = 0;
         self.set("confirm", "false");
         return self.status("已提交确认，等待对端…");
@@ -1544,6 +1796,8 @@ fn errorMessage(err: anyerror) []const u8 {
         error.RoutedPairSourceRequired => "请填写允许连接的对端来源 IP。",
         error.ReceiveDirectoriesRequired => "请填写接收目录，并在「设置」页创建暂存目录。",
         error.InvalidInput, error.Argument => "参数无效，请检查设备地址、端口和设置。",
+        error.OwnerActive => "后台正在运行，请先停止后台再使用普通传输任务。",
+        error.OwnerNotReady => "请先启动并确认本机后台服务。",
         error.State => "请先结束当前任务。",
         error.Unavailable => "此构建未绑定所需的工作进程。",
         else => @errorName(err),
@@ -1570,13 +1824,16 @@ export fn share_desktop_drop(paths: [*]const u8, len: usize, count: u32, is_file
 
 export fn share_desktop_tick() void {
     instance.refresh();
-    if (instance.closing and !instance.task.occupied()) share_desktop_finish();
+    instance.refreshOwner();
+    if (instance.closing and !instance.task.occupied() and !instance.owner_task.occupied()) share_desktop_finish();
 }
 
 export fn share_desktop_close() c_int {
-    if (!instance.task.occupied()) return 1;
+    if (!instance.task.occupied() and !instance.owner_task.occupied()) return 1;
     instance.closing = true;
     instance.task.cancel();
+    instance.owner_task.cancel();
+    instance.clearOwnerWeb();
     instance.clearPairClipboard(0);
     share_desktop_pair_clear(1);
     instance.set("confirm", "false");

@@ -129,7 +129,7 @@ func listGrantNames(store string)([]string,error){
 	return names,nil
 }
 func serviceGrantCLI(ctx context.Context,c console,op string,args []string)error{
-	if runtime.GOOS!="windows"||isManaged(ctx){return errors.New("service grant management requires a local Windows console")}
+	if runtime.GOOS!="windows"{return errors.New("service grant management requires Windows")}
 	f:=flags(op)
 	store:=f.String("store","","private device store")
 	name:=f.String("name","","local grant name: lowercase letters, numbers, hyphen")
@@ -156,7 +156,8 @@ func serviceGrantCLI(ctx context.Context,c console,op string,args []string)error
 	}
 	if !validGrantName(*name){return errServiceGrant}
 	if op=="grant-revoke"{
-		answer,err:=c.prompt("Revoke this service grant? Enter yes:");if err!=nil||answer!="yes"{return errServiceGrant}
+		answer,err:=c.prompt(fmt.Sprintf("Revoke service grant %q? Enter yes:",*name));if err!=nil||answer!="yes"{return errServiceGrant}
+		if err:=ctx.Err();err!=nil{return err}
 		return os.Remove(grantPath(root,*name))
 	}
 	if *hours<1||*hours>168||*port>65535{return errServiceGrant}
@@ -185,7 +186,15 @@ func serviceGrantCLI(ctx context.Context,c console,op string,args []string)error
 	for _,r:=range g.Roots{fmt.Printf("Read-only root %q\n",r.Path)}
 	if g.Inbox!=nil{fmt.Printf("Private upload inbox %q\n",g.Inbox.Path)}
 	for _,q:=range g.Queue{fmt.Printf("Explicit pending LAN queue job %s\n",q.ID)}
-	answer,err:=c.prompt("OFFER save exactly this grant (does not start a service)? Enter yes:");if err!=nil||answer!="yes"{return errServiceGrant}
+	prompt:="OFFER save exactly this grant (does not start a service)? Enter yes:"
+	if isManaged(ctx){
+		// The desktop displays one current prompt, not the preceding console
+		// lines. Bind approval to the complete human-readable scope.
+		scope:=fmt.Sprintf("OFFER save grant %q (%s), peer %q, %d hours, %d lanes, bind %q, endpoint %q, port %d, source %q, QUIC %t, routed %t, clipboard %q, roots %q, inbox %q, queue IDs %q; no service starts. Enter yes:",g.Name,g.Kind,g.Label,*hours,g.Channels,g.Bind,g.Endpoint,g.Port,g.AllowedSource,g.QUIC,g.Routed,g.Clipboard,*roots,*inbox,*queueIDsRaw)
+		if len(scope)>3500{return errServiceGrant}
+		prompt=scope
+	}
+	answer,err:=c.prompt(prompt);if err!=nil||answer!="yes"{return errServiceGrant}
 	if err:=ctx.Err();err!=nil{return err}
 	plain,err:=json.Marshal(g);if err!=nil{return err};defer clear(plain)
 	sealed,err:=secretprotect.Seal(plain,grantPurpose(g.Name),serviceGrantLimit);if err!=nil{return err}
