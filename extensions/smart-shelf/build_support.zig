@@ -31,10 +31,11 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
 
 pub fn addNative(module: *std.Build.Module, c_sources: []const []const u8, cpp_sources: []const []const u8) void {
     module.addCSourceFiles(.{ .files = c_sources, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    module.addCSourceFiles(.{ .files = &.{ "shared/process/appcontainer_win32.c", "shared/process/job_win32.c" }, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     if (cpp_sources.len != 0) {
         module.addCSourceFiles(.{ .files = cpp_sources, .flags = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" } });
         module.link_libcpp = true;
     }
-    for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32", "ole32", "oleacc", "oleaut32", "shell32", "uuid" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
+    for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32", "bcrypt", "userenv", "ole32", "oleacc", "oleaut32", "shell32", "uuid" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
     module.link_libc = true;
 }

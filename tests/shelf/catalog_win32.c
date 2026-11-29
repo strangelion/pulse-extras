@@ -9,7 +9,7 @@
 size_t shelf_catalog_scan(const unsigned char *,size_t,unsigned char *,size_t,HANDLE *);
 int shelf_catalog_dirty(HANDLE);
 void shelf_catalog_close(HANDLE);
-#define CAP (1u+24u*1025u)
+#define CAP (1u+24u*4097u)
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"catalog fixture FAIL line %d\n",__LINE__);goto done;}}while(0)
 int main(void) {
     WCHAR temp[MAX_PATH]={0},dir[MAX_PATH]={0},file[MAX_PATH+80]={0};
@@ -42,7 +42,7 @@ int main(void) {
     shelf_catalog_close(watch);watch=NULL;
     writer=CreateFileW(file,GENERIC_WRITE,0,NULL,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
     CHECK(writer!=INVALID_HANDLE_VALUE);
-    unsigned char too_big[1025]={0};
+    unsigned char too_big[4097]={0};
     CHECK(WriteFile(writer,too_big,sizeof(too_big),&wrote,NULL)&&wrote==sizeof(too_big));
     CloseHandle(writer);writer=INVALID_HANDLE_VALUE;
     CHECK(shelf_catalog_scan(path,(size_t)path_len-1,out,CAP,&watch)==0);

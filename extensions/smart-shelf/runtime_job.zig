@@ -1,0 +1,80 @@
+//! The host owns the task and stable Job buffer until terminal release.
+const std = @import("std");
+const builtin = @import("builtin");
+const raw = @import("pulse_raw");
+const progress = @import("pulse_task_progress");
+const plan = @import("runtime_plan.zig");
+
+extern fn shelf_lua_run([*]const u8, [*]const u8, usize, [*]u8, usize, *usize, *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) c_int;
+
+pub const Job = struct {
+    input: [plan.max_source + 128]u8 = undefined,
+    input_len: usize = 0,
+    worker_digest: [32]u8 = undefined,
+    definition_digest: [32]u8 = undefined,
+    mask: u32 = 0,
+    output: [plan.max_output]u8 = undefined,
+    output_len: usize = 0,
+    code: c_int = 0,
+    cancelled: std.atomic.Value(bool) = .init(false),
+
+    pub fn prepare(self: *Job, script: []const u8, mask: u32, worker_digest: [32]u8, definition_digest: [32]u8, selected: usize, tray: usize) bool {
+        if (script.len == 0 or script.len > plan.max_source or !plan.validMask(mask) or selected > tray or tray > 256) return false;
+        const header = std.fmt.bufPrint(&self.input, "PULSE-SHELF-RUNTIME/1\n{d}\n{d}\n{d}\n", .{ mask, selected, tray }) catch return false;
+        @memcpy(self.input[header.len .. header.len + script.len], script);
+        self.input_len = header.len + script.len;
+        self.worker_digest = worker_digest;
+        self.definition_digest = definition_digest;
+        self.mask = mask;
+        self.output_len = 0;
+        self.code = 0;
+        self.cancelled.store(false, .release);
+        return true;
+    }
+
+    const CancelContext = struct { job: *Job, task: [*c]const raw.PulseTaskContext };
+
+    fn check(user: ?*anyopaque) callconv(.c) c_int {
+        const c: *CancelContext = @ptrCast(@alignCast(user orelse return 1));
+        return @intFromBool(c.job.cancelled.load(.acquire) or (if (c.task[0].cancelled) |fnc| fnc(c.task[0].context) != 0 else false));
+    }
+
+    pub fn cancel(user: ?*anyopaque, _: u64) callconv(.c) void {
+        const self: *Job = @ptrCast(@alignCast(user orelse return));
+        self.cancelled.store(true, .release);
+    }
+
+    pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
+        const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
+        if (ctx == null) return raw.PULSE_TASK_FAILED;
+        var cancellation: CancelContext = .{ .job = self, .task = ctx };
+        if (check(&cancellation) != 0) return raw.PULSE_TASK_CANCELLED;
+        _ = progress.report(ctx, "Isolated Lua computation", 0, 0);
+        if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+            self.code = shelf_lua_run(&self.worker_digest, &self.input, self.input_len, &self.output, self.output.len, &self.output_len, &check, &cancellation);
+        } else self.code = 3;
+        if (self.code == 5 or check(&cancellation) != 0) return raw.PULSE_TASK_CANCELLED;
+        if (self.code != 0 or self.output_len > self.output.len) {
+            _ = progress.reportFailure(ctx, "Isolated Lua process failed; no action committed");
+            return raw.PULSE_TASK_FAILED;
+        }
+        _ = plan.Plan.decode(self.output[0..self.output_len], self.mask) catch {
+            self.code = 7;
+            _ = progress.reportFailure(ctx, "Invalid Lua plan; no action committed");
+            return raw.PULSE_TASK_FAILED;
+        };
+        _ = progress.report(ctx, "Lua plan ready for owner admission", 0, 100);
+        return raw.PULSE_TASK_COMPLETED;
+    }
+};
+
+test "worker request copies source and does not admit unbounded snapshots" {
+    const j = try std.testing.allocator.create(Job);
+    defer std.testing.allocator.destroy(j);
+    j.* = .{};
+    var text = [_]u8{ 'a', 'b' };
+    try std.testing.expect(j.prepare(&text, 1, @splat(1), @splat(2), 1, 2));
+    text[0] = 'x';
+    try std.testing.expectEqualStrings("PULSE-SHELF-RUNTIME/1\n1\n1\n2\nab", j.input[0..j.input_len]);
+    try std.testing.expect(!j.prepare("x", 1, @splat(1), @splat(2), 2, 1));
+}

@@ -36,6 +36,8 @@ const file_job = @import("profile_job.zig");
 const catalog_mod = @import("catalog.zig");
 const catalog_job = @import("catalog_job.zig");
 const sdk_actions = @import("sdk_actions.zig");
+const runtime_plan = @import("runtime_plan.zig");
+const runtime_job = @import("runtime_job.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -127,12 +129,13 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [48]ui_model.Node = undefined,
+    nodes: [49]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     shortcut_buf: [160]u8 = @splat(0),
     catalog_info: [256]u8 = @splat(0),
     action_info: [512]u8 = @splat(0),
+    runtime_info: [320]u8 = @splat(0),
     search_state: [1]ui_model.State = undefined,
     tree: ui_model.Tree = undefined,
     summary_buf: [256]u8 = @splat(0),
@@ -257,7 +260,7 @@ const PanelFrame = struct {
         const key_text = std.fmt.bufPrint(&self.shortcut_buf, "录制快捷键 / Record ({s}{s}{s}VK {d})", .{ if (inst.visual.hotkey_mods & 2 != 0) "Ctrl+" else "", if (inst.visual.hotkey_mods & 1 != 0) "Alt+" else "", if (inst.visual.hotkey_mods & 4 != 0) "Shift+" else "", inst.visual.hotkey_key }) catch "录制快捷键";
         self.nodes[30] = ui_model.button(key_text, action_record);
         self.nodes[31] = ui_model.button(if (inst.visual.effect != 0) "效果：柔和回弹光效" else "效果：简洁", action_effect);
-        self.nodes[32] = ui_model.button("取消文件或目录任务 / Cancel task", action_cancel_file);
+        self.nodes[32] = ui_model.button("取消文件、目录或 Lua 任务 / Cancel task", action_cancel_file);
         self.nodes[32].enabled = .{ .present = 1, .value = @intFromBool(inst.fileBusy()) };
         self.nodes[33] = ui_model.text("自定义动作 / Custom actions · SDK 1");
         self.nodes[34] = ui_model.text(std.fmt.bufPrint(&self.catalog_info, "目录 {s} · {d} 个定义 · {s}", .{ if (inst.catalog_prefs.directory_len == 0) "未选择" else "已选择", inst.catalog.count, if (inst.catalog.ready) "已加载" else "未就绪" }) catch "动作目录");
@@ -284,6 +287,7 @@ const PanelFrame = struct {
         self.nodes[45].enabled = .{ .present = 1, .value = @intFromBool(selected != null) };
         self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
         self.nodes[47] = ui_model.button("复制宿主 SDK 接口及版本报告", action_sdk_report);
+        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua runtime · 允许动作：{s}\nWorker SHA-256：{s}", .{ std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -333,6 +337,7 @@ const PanelFrame = struct {
             action_catalog_export,
             action_catalog_forget,
             action_sdk_report,
+            "shelf.runtime.permissions",
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -394,6 +399,12 @@ pub const Instance = struct {
     profile_task: ?async_host.Task = null,
     profile_job: file_job.Job = .{},
     profile_apply: bool = false,
+    running_lua: bool = false,
+    runtime_committing: bool = false,
+    runtime_work: runtime_job.Job = .{},
+    runtime_ticket: shelf.model.SelectionTicket = .{},
+    runtime_epoch: u64 = 0,
+    runtime_revision: u64 = 0,
     picker_catalog: bool = false,
     scanning_catalog: bool = false,
     catalog_reload_pending: bool = false,
@@ -526,7 +537,7 @@ pub const Instance = struct {
     }
 
     fn fileBusy(self: *const Instance) bool {
-        return if (self.profile_task) |task| task.occupied() else false;
+        return self.runtime_committing or (if (self.profile_task) |task| task.occupied() else false);
     }
 
     fn startProfileFile(self: *Instance, path: []const u8) void {
@@ -537,6 +548,7 @@ pub const Instance = struct {
             return;
         };
         self.scanning_catalog = false;
+        self.running_lua = false;
         const data: ?[]const u8 = if (self.picker_export) profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf) catch return else null;
         if (!self.profile_job.prepare(path, data)) return;
         self.profile_task = async_host.Task.init(table) catch return;
@@ -568,6 +580,11 @@ pub const Instance = struct {
             const state = (task.pollReleasedTerminal() catch return) orelse return;
             const apply = self.profile_apply;
             self.profile_apply = false;
+            if (self.running_lua) {
+                self.running_lua = false;
+                self.finishRuntime(state, apply);
+                return;
+            }
             if (self.scanning_catalog) {
                 self.scanning_catalog = false;
                 self.finishCatalog(state, apply);
@@ -610,6 +627,10 @@ pub const Instance = struct {
     }
 
     fn cancelProfileFile(self: *Instance) void {
+        if (self.running_lua) {
+            self.profile_apply = false;
+            runtime_job.Job.cancel(&self.runtime_work, 0);
+        }
         if (self.profile_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-file-cancel", @intFromError(err));
     }
 
@@ -701,6 +722,7 @@ pub const Instance = struct {
         if (!self.catalog_scan.prepare(self.catalog_prefs.path())) return;
         self.profile_task = async_host.Task.init(table) catch return;
         self.scanning_catalog = true;
+        self.running_lua = false;
         self.profile_apply = false;
         var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
         desc.size = async_host.descriptor_v1_size;
@@ -912,7 +934,7 @@ pub const Instance = struct {
     }
 
     fn invokeAction(self: *Instance, id: []const u8) catalog_mod.Result {
-        if (!self.active or self.destroyed or !self.evaluateAction(id).enabled) {
+        if (!self.active or self.destroyed or self.runtime_committing or !self.evaluateAction(id).enabled) {
             self.setStatus("动作未授权、未启用或当前上下文不满足要求");
             self.refreshPanel();
             return .refused;
@@ -922,12 +944,158 @@ pub const Instance = struct {
             .select => self.selectNext(),
             .refresh => self.refreshTray(),
             .context_copy, .collect, .reveal, .search => return self.invokeHostAction(entry.operation, entry.argument),
+            .lua_runtime => return self.startRuntime(entry),
         } else switch (action_sdk.Action.parse(id) orelse return .refused) {
             .copy_path => self.executeCopy(false),
             .select_next => self.selectNext(),
             .refresh => self.refreshTray(),
         };
         return if (ok) .completed else .failed;
+    }
+
+    fn startRuntime(self: *Instance, entry: *const catalog_mod.Entry) catalog_mod.Result {
+        if (self.fileBusy() or self.picker_request != 0 or self.panel == null) return .refused;
+        self.closeWheel();
+        if (!self.runtime_work.prepare(entry.luaSource(), entry.lua_mask, entry.lua_worker, entry.digest, self.selection.count, self.tray_view.items.len)) {
+            self.setStatus("Lua 输入或当前选择不符合限制");
+            self.refreshPanel();
+            return .refused;
+        }
+        const table = async_host.taskTable(self.host) catch {
+            self.setStatus("宿主任务接口不可用，Lua 不执行");
+            self.refreshPanel();
+            return .refused;
+        };
+        self.profile_task = async_host.Task.init(table) catch return .refused;
+        self.runtime_ticket = self.selection;
+        self.runtime_epoch = self.owner_epoch;
+        self.runtime_revision = self.tray_view.revision;
+        self.scanning_catalog = false;
+        self.running_lua = true;
+        self.profile_apply = false;
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf isolated Lua");
+        desc.type = abi.view("smart-shelf.lua");
+        desc.work = &runtime_job.Job.work;
+        desc.on_cancel = &runtime_job.Job.cancel;
+        desc.user = &self.runtime_work;
+        self.timer.set(true) catch {
+            self.running_lua = false;
+            self.setStatus("任务计时器不可用，Lua 不执行");
+            self.refreshPanel();
+            return .failed;
+        };
+        self.profile_task.?.start(&desc) catch {
+            self.running_lua = false;
+            self.setStatus("宿主拒绝启动 Lua 任务");
+            self.refreshPanel();
+            return .failed;
+        };
+        self.profile_apply = true;
+        self.setStatus("隔离 Lua 计算中，尚未执行任何宿主动作");
+        self.refreshPanel();
+        return .submitted;
+    }
+
+    fn runtimeCurrent(self: *const Instance) bool {
+        if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or
+            !self.catalog_prefs.enabled(self.runtime_work.definition_digest) or self.owner_epoch != self.runtime_epoch or
+            self.tray_view.revision != self.runtime_revision or !self.tray_snapshot_ready or self.tray_error or self.tray_view.isOverflowed() or
+            !std.mem.eql(u64, self.runtime_ticket.selectedIds(), self.selection.selectedIds())) return false;
+        if (self.runtime_ticket.count != 0) {
+            _ = self.runtime_ticket.revalidate(self.owner_epoch, &self.tray_view) catch return false;
+        }
+        for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+            if (entry.operation == .lua_runtime and std.mem.eql(u8, &entry.digest, &self.runtime_work.definition_digest)) return true;
+        }
+        return false;
+    }
+
+    fn runtimeStepAvailable(self: *const Instance, step: runtime_plan.Step) bool {
+        const base = switch (step) {
+            .copy_path, .copy_name, .reveal, .search => action_copy_path,
+            .select_next => action_select_next,
+            .refresh => action_refresh,
+        };
+        if (!self.evaluateAction(base).enabled) return false;
+        return switch (step) {
+            .reveal => sdk_actions.revealAvailable(self.host),
+            .search => sdk_actions.searchAvailable(self.host),
+            else => true,
+        };
+    }
+
+    fn finishRuntime(self: *Instance, state: async_host.TaskState, apply: bool) void {
+        if (!self.active or self.destroyed or self.panel == null) return;
+        if (!apply or state == .cancelled) {
+            self.setStatus("Lua 已取消，没有提交动作");
+            self.island.signal(4);
+            self.refreshPanel();
+            return;
+        }
+        if (state != .completed) {
+            self.setStatus(switch (self.runtime_work.code) {
+                2 => "Lua worker 文件缺失或 SHA-256 不匹配",
+                3 => "无法建立 AppContainer 或 Job Object；拒绝执行",
+                4 => "Lua 超时，已请求终止",
+                7 => "Lua 输出计划未通过验证",
+                8 => "隔离资源清理未确认，拒绝提交",
+                else => "Lua 运行失败，没有提交动作",
+            });
+            self.island.signal(3);
+            self.refreshPanel();
+            return;
+        }
+        const p = runtime_plan.Plan.decode(self.runtime_work.output[0..self.runtime_work.output_len], self.runtime_work.mask) catch {
+            self.setStatus("Lua 计划不合法，没有提交动作");
+            self.refreshPanel();
+            return;
+        };
+        if (!self.runtimeCurrent()) {
+            self.setStatus("选择、动作定义或授权已改变，丢弃 Lua 结果");
+            self.refreshPanel();
+            return;
+        }
+        for (p.steps[0..p.len]) |step| {
+            if (!self.runtimeStepAvailable(step)) {
+                self.setStatus("Lua 计划包含当前不可用动作，未执行");
+                self.refreshPanel();
+                return;
+            }
+        }
+        self.runtime_committing = true;
+        var executed: usize = 0;
+        var submitted = false;
+        for (p.steps[0..p.len]) |step| {
+            // Reentrant host callbacks may change the context after an earlier
+            // operation. Refuse the remaining plan rather than retarget it.
+            if (!self.runtimeCurrent() or !self.runtimeStepAvailable(step)) break;
+            const result: catalog_mod.Result = switch (step) {
+                .copy_path => if (self.executeCopy(false)) .completed else .failed,
+                .copy_name => if (self.executeCopy(true)) .completed else .failed,
+                .select_next => if (self.selectNext()) .completed else .failed,
+                .refresh => if (self.refreshTray()) .completed else .failed,
+                .reveal => self.invokeHostAction(.reveal, .path),
+                .search => self.invokeHostAction(.search, .name),
+            };
+            if (result != .completed and result != .submitted) break;
+            if (result == .submitted) submitted = true;
+            executed += 1;
+        }
+        self.runtime_committing = false;
+        if (!self.active or self.destroyed or self.panel == null) return;
+        if (executed != p.len) {
+            self.setStatus(if (executed == 0) "Lua 动作未执行：上下文变化或调用失败" else "Lua 计划部分执行；剩余动作已停止，不回滚已完成操作");
+            self.island.signal(3);
+        } else if (submitted) {
+            self.setStatus("Lua 计划已提交；后续宿主操作结果尚未确认");
+            self.island.signal(5);
+        } else {
+            self.setStatus(if (p.len == 0) "Lua 已完成，没有请求动作" else "Lua 计划已完成");
+            self.island.signal(2);
+        }
+        self.refreshPanel();
     }
 
     fn invokeHostAction(self: *Instance, operation: catalog_mod.Operation, argument: catalog_mod.Argument) catalog_mod.Result {
@@ -1187,6 +1355,7 @@ pub const Instance = struct {
                 },
                 .reveal => if (!sdk_actions.revealAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable),
                 .search => if (!sdk_actions.searchAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable),
+                .lua_runtime => return if (self.active and self.panel != null and self.tray_snapshot_ready and !self.tray_error and !self.tray_view.isOverflowed()) shelf.action.Capability.allow() else shelf.action.Capability.deny(.provider_unavailable),
                 else => {},
             }
             break :blk e.baseId();
@@ -1550,7 +1719,7 @@ fn onOwnerTick(user: *anyopaque) void {
     }
     self.finishProfileFile();
     if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null) {
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null and !self.catalog_reload_pending) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -1673,7 +1842,10 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     }
     const id = self.wheel_config.idAt(slot);
     if (!self.evaluateAction(id).enabled) return -1;
-    const needs_selection = if (self.catalog.find(id)) |entry| (entry.operation == .copy or entry.operation == .reveal or entry.operation == .search) else std.mem.eql(u8, id, action_copy_path);
+    const needs_selection = if (self.catalog.find(id)) |entry| (entry.operation == .copy or entry.operation == .reveal or entry.operation == .search or (entry.operation == .lua_runtime and self.selection.count != 0)) else std.mem.eql(u8, id, action_copy_path);
+    if (self.catalog.find(id)) |entry| {
+        if (entry.operation == .lua_runtime and !std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
+    }
     if (needs_selection) {
         _ = self.wheel_ticket.revalidateForSurface(self.owner_epoch, self.reducer.surface_generation, &self.tray_view) catch return -1;
         if (!std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
@@ -2294,6 +2466,8 @@ test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(catalog_mod);
     std.testing.refAllDecls(catalog_job);
     std.testing.refAllDecls(sdk_actions);
+    std.testing.refAllDecls(runtime_plan);
+    std.testing.refAllDecls(runtime_job);
 }
 
 test "custom action requires exact grant, uses real clipboard provider and preserves independent slot bytes" {

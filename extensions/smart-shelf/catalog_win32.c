@@ -6,7 +6,7 @@
 #include <wchar.h>
 #include <string.h>
 #define MAX_DEFS 24u
-#define MAX_DEF 1024u
+#define MAX_DEF 4096u
 #define SCAN_CAP (1u+MAX_DEFS*(MAX_DEF+1u))
 #define PREF_KEY L"Software\\PulseExtras\\SmartShelf"
 #define PREF_VALUE L"ActionConsentV1"

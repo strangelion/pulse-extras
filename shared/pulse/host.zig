@@ -125,7 +125,7 @@ pub const Host = struct {
     /// the summary. No methods, registrations or providers are invoked.
     pub fn sdkReport(self: Host, out: []u8) ![]const u8 {
         var len: usize = 0;
-        inline for (std.meta.tags(interfaces.Id)) |id| {
+        inline for (comptime std.meta.tags(interfaces.Id)) |id| {
             const entry = comptime interfaces.spec(id);
             const probe = self.probeSdk(id);
             const line = try std.fmt.bufPrint(out[len..], "{s} v{d}: {s}; returned={d}; methods={d}/{d}; policy={s}\n", .{ entry.name, entry.version, @tagName(probe.state), probe.version, probe.present, probe.total, @tagName(entry.policy) });

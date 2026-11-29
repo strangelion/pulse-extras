@@ -1,13 +1,14 @@
 //! Bounded declaration SDK 1. Definitions are inert; grants are local and digest-bound.
 const std = @import("std");
+const runtime_plan = @import("runtime_plan.zig");
 pub const max_actions = 24;
-pub const max_record = 1024;
+pub const max_record = 4096;
 pub const scan_capacity = 1 + max_actions * (max_record + 1);
 pub const max_directory = 2048;
 pub const Digest = [32]u8;
-pub const Operation = enum { copy, select, refresh, context_copy, collect, reveal, search };
+pub const Operation = enum { copy, select, refresh, context_copy, collect, reveal, search, lua_runtime };
 pub const Argument = enum { path, name, next, none, directory, selection_path };
-pub const Permission = enum { clipboard_write, tray_selection, tray_read, context_clipboard, context_tray_collect, host_reveal, host_search };
+pub const Permission = enum { clipboard_write, tray_selection, tray_read, context_clipboard, context_tray_collect, host_reveal, host_search, lua_plan };
 pub const Result = enum { completed, refused, failed, submitted };
 pub const sdk_version: u32 = 1;
 
@@ -47,6 +48,15 @@ pub const Entry = struct {
     digest: Digest = @splat(0),
     raw: [max_record]u8 = undefined,
     raw_len: usize = 0,
+    lua_mask: u32 = 0,
+    lua_source_offset: usize = 0,
+    lua_worker: Digest = @splat(0),
+    lua_worker_text: [65]u8 = @splat(0),
+    lua_allowed: [96]u8 = @splat(0),
+
+    pub fn luaSource(self: *const Entry) []const u8 {
+        return self.raw[self.lua_source_offset..self.raw_len];
+    }
 
     pub fn idText(self: *const Entry) []const u8 {
         return std.mem.sliceTo(&self.id, 0);
@@ -69,7 +79,7 @@ pub const Entry = struct {
             .select => "shelf.select_next",
             .refresh => "shelf.refresh",
             .reveal, .search => "shelf.copy_path",
-            .context_copy, .collect => "",
+            .context_copy, .collect, .lua_runtime => "",
         };
     }
     pub fn matches(self: *const Entry, query: []const u8) bool {
@@ -78,7 +88,9 @@ pub const Entry = struct {
     pub fn parse(bytes: []const u8) !Entry {
         if (bytes.len == 0 or bytes.len > max_record) return error.InvalidManifest;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
-        if (!std.mem.eql(u8, try line(&lines), "PULSE-SHELF-CUSTOM/1")) return error.InvalidManifest;
+        const header = try line(&lines);
+        const runtime = std.mem.eql(u8, header, "PULSE-SHELF-LUA/1");
+        if (!runtime and !std.mem.eql(u8, header, "PULSE-SHELF-CUSTOM/1")) return error.InvalidManifest;
         var e: Entry = .{};
         const id = try line(&lines);
         if (!validId(id)) return error.InvalidManifest;
@@ -90,20 +102,36 @@ pub const Entry = struct {
         try field(&e.category, try line(&lines));
         try field(&e.icon, try line(&lines));
         if (!std.mem.eql(u8, e.iconText(), "copy") and !std.mem.eql(u8, e.iconText(), "cycle") and !std.mem.eql(u8, e.iconText(), "refresh") and !std.mem.eql(u8, e.iconText(), "none")) return error.InvalidManifest;
-        e.operation = std.meta.stringToEnum(Operation, try line(&lines)) orelse return error.InvalidManifest;
-        e.argument = std.meta.stringToEnum(Argument, try line(&lines)) orelse return error.InvalidManifest;
-        e.permission = std.meta.stringToEnum(Permission, try line(&lines)) orelse return error.InvalidManifest;
-        switch (e.operation) {
-            .copy => if ((e.argument != .path and e.argument != .name) or e.permission != .clipboard_write) return error.InvalidManifest,
-            .select => if (e.argument != .next or e.permission != .tray_selection) return error.InvalidManifest,
-            .refresh => if (e.argument != .none or e.permission != .tray_read) return error.InvalidManifest,
-            .context_copy => if ((e.argument != .directory and e.argument != .selection_path) or e.permission != .context_clipboard) return error.InvalidManifest,
-            .collect => if (e.argument != .selection_path or e.permission != .context_tray_collect) return error.InvalidManifest,
-            .reveal => if (e.argument != .path or e.permission != .host_reveal) return error.InvalidManifest,
-            .search => if (e.argument != .name or e.permission != .host_search) return error.InvalidManifest,
-        }
-        if (lines.next()) |tail| {
-            if (tail.len != 0 or lines.next() != null) return error.InvalidManifest;
+        if (runtime) {
+            const allowed = try line(&lines);
+            try field(&e.lua_allowed, allowed);
+            e.lua_mask = runtime_plan.maskFromText(allowed) catch return error.InvalidManifest;
+            const worker = try line(&lines);
+            try field(&e.lua_worker_text, worker);
+            e.lua_worker = runtime_plan.parseDigest(worker) catch return error.InvalidManifest;
+            const source = lines.rest();
+            if (source.len == 0 or source.len > runtime_plan.max_source or !std.unicode.utf8ValidateSlice(source) or std.mem.indexOfScalar(u8, source, 0) != null) return error.InvalidManifest;
+            e.operation = .lua_runtime;
+            e.argument = .none;
+            e.permission = .lua_plan;
+            e.lua_source_offset = bytes.len - source.len;
+        } else {
+            e.operation = std.meta.stringToEnum(Operation, try line(&lines)) orelse return error.InvalidManifest;
+            e.argument = std.meta.stringToEnum(Argument, try line(&lines)) orelse return error.InvalidManifest;
+            e.permission = std.meta.stringToEnum(Permission, try line(&lines)) orelse return error.InvalidManifest;
+            switch (e.operation) {
+                .copy => if ((e.argument != .path and e.argument != .name) or e.permission != .clipboard_write) return error.InvalidManifest,
+                .select => if (e.argument != .next or e.permission != .tray_selection) return error.InvalidManifest,
+                .refresh => if (e.argument != .none or e.permission != .tray_read) return error.InvalidManifest,
+                .context_copy => if ((e.argument != .directory and e.argument != .selection_path) or e.permission != .context_clipboard) return error.InvalidManifest,
+                .collect => if (e.argument != .selection_path or e.permission != .context_tray_collect) return error.InvalidManifest,
+                .reveal => if (e.argument != .path or e.permission != .host_reveal) return error.InvalidManifest,
+                .search => if (e.argument != .name or e.permission != .host_search) return error.InvalidManifest,
+                .lua_runtime => return error.InvalidManifest,
+            }
+            if (lines.next()) |tail| {
+                if (tail.len != 0 or lines.next() != null) return error.InvalidManifest;
+            }
         }
         std.crypto.hash.sha2.Sha256.hash(bytes, &e.digest, .{});
         @memcpy(e.raw[0..bytes.len], bytes);
@@ -278,4 +306,15 @@ test "host action permission pairs are exact" {
     try std.testing.expectEqual(Operation.context_copy, e.operation);
     try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.host-dir\n1\nDirectory\nCopy current directory\nHost\ncopy\ncontext_copy\ndirectory\nclipboard_write\n"));
     try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.collect\n1\nCollect\nCollect selected item\nHost\ncopy\ncollect\npath\ncontext_tray_collect\n"));
+}
+
+test "runtime definition binds exact worker and permissions without executing Lua" {
+    const digest = "0123456789abcdef" ** 4;
+    const prefix = "PULSE-SHELF-LUA/1\nuser.lua\n1\nLua\nRuntime demo\nTray\ncopy\ncopy.name,refresh.none\n" ++ digest ++ "\n";
+    const e = try Entry.parse(prefix ++ "if sdk.selection_count == 1 then return sdk.plan('copy.name') end\nreturn sdk.plan()");
+    try std.testing.expectEqual(Operation.lua_runtime, e.operation);
+    try std.testing.expectEqual(@as(u32, 10), e.lua_mask);
+    try std.testing.expectEqualStrings("if sdk.selection_count == 1 then return sdk.plan('copy.name') end\nreturn sdk.plan()", e.luaSource());
+    try std.testing.expectError(error.InvalidManifest, Entry.parse(prefix));
+    try std.testing.expectError(error.InvalidManifest, Entry.parse("PULSE-SHELF-CUSTOM/1\nuser.lua\n1\nLua\nDemo\nTray\ncopy\nlua_runtime\nnone\nlua_plan\n"));
 }

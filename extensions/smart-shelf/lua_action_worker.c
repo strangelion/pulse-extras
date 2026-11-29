@@ -15,7 +15,68 @@
 #include "lualib.h"
 #define INPUT_MAX (64u*1024u)
 #define MEMORY_MAX (16u*1024u*1024u)
-typedef struct { size_t used; unsigned ticks; } Budget;
+typedef struct { size_t used; unsigned ticks, runtime, mask, selected, tray; } Budget;
+static const char *const steps[]={"copy.path","copy.name","select.next","refresh.none","reveal.path","search.name"};
+#define STEP_COUNT (sizeof(steps)/sizeof(steps[0]))
+#define PLAN_MAX 4u
+static int step_index(const char *s,size_t n) {
+    for(size_t i=0;i<STEP_COUNT;i++)if(strlen(steps[i])==n&&!memcmp(steps[i],s,n))return (int)i;
+    return -1;
+}
+static Budget *budget_of(lua_State *L) {void *ctx=NULL;(void)lua_getallocf(L,&ctx);return ctx;}
+static int plan(lua_State *L) {
+    int n=lua_gettop(L);
+    if(n<0||n>(int)PLAN_MAX)return luaL_error(L,"too many steps");
+    lua_createtable(L,n,0);
+    for(int j=1;j<=n;j++) {
+        if(lua_type(L,j)!=LUA_TSTRING)return luaL_error(L,"invalid step");
+        lua_pushvalue(L,j);lua_rawseti(L,-2,j);
+    }
+    return 1;
+}
+static int runtime_result(lua_State *L,Budget *b) {
+    if(lua_type(L,-1)!=LUA_TTABLE)return 0;
+    size_t n=lua_rawlen(L,-1),keys=0;
+    if(n>PLAN_MAX)return 0;
+    lua_pushnil(L);
+    while(lua_next(L,-2)) {
+        if(!lua_isinteger(L,-2)||lua_tointeger(L,-2)<1||(size_t)lua_tointeger(L,-2)>n||++keys>n) {
+            lua_pop(L,2);return 0;
+        }
+        lua_pop(L,1);
+    }
+    if(keys!=n)return 0;
+    unsigned used=0;int ids[PLAN_MAX];
+    for(size_t j=0;j<n;j++) {
+        lua_rawgeti(L,-1,(lua_Integer)j+1);
+        size_t len=0;const char *s=lua_type(L,-1)==LUA_TSTRING?lua_tolstring(L,-1,&len):NULL;
+        int i=s?step_index(s,len):-1;lua_pop(L,1);
+        if(i<0||!(b->mask&(1u<<i))||(used&(1u<<i))||(i>=2&&j+1<n))return 0;
+        used|=1u<<i;ids[j]=i;
+    }
+    fputs("PULSE-SHELF-RUNTIME-RESULT/1\n",stdout);
+    for(size_t j=0;j<n;j++)printf("%s\n",steps[ids[j]]);
+    return !ferror(stdout);
+}
+static int number_line(const unsigned char *src,size_t n,size_t *pos,unsigned *out) {
+    unsigned value=0,digits=0;
+    while(*pos<n&&src[*pos]!='\n') {
+        unsigned char ch=src[(*pos)++];
+        if(ch<'0'||ch>'9'||++digits>4)return 0;
+        value=value*10u+(unsigned)(ch-'0');
+    }
+    if(!digits||*pos>=n)return 0;
+    ++*pos;*out=value;return 1;
+}
+static int runtime_header(const unsigned char *src,size_t n,size_t *offset,Budget *b) {
+    const char magic[]="PULSE-SHELF-RUNTIME/1\n";
+    size_t pos=sizeof(magic)-1;
+    if(n<=pos||memcmp(src,magic,pos))return 0;
+    if(!number_line(src,n,&pos,&b->mask)||!number_line(src,n,&pos,&b->selected)||
+       !number_line(src,n,&pos,&b->tray)||!b->mask||b->mask>=1u<<STEP_COUNT||
+       b->selected>b->tray||b->tray>256u||pos>=n||n-pos>4096u||memchr(src+pos,0,n-pos))return 0;
+    *offset=pos;return 1;
+}
 static const char *const actions[]={"shelf.copy_path","shelf.select_next","shelf.refresh"};
 static const char *known(const char *s,size_t n) {
     for(size_t i=0;i<sizeof(actions)/sizeof(actions[0]);i++)
@@ -54,12 +115,19 @@ static int init(lua_State *L) {
     luaL_requiref(L,LUA_TABLIBNAME,luaopen_table,1);lua_pop(L,1);
     luaL_requiref(L,LUA_UTF8LIBNAME,luaopen_utf8,1);lua_pop(L,1);
     lua_newtable(L);
-    lua_pushinteger(L,1);lua_setfield(L,-2,"version");
-    lua_pushcfunction(L,action);lua_setfield(L,-2,"action");
+    Budget *b=budget_of(L);
+    lua_pushinteger(L,b->runtime?2:1);lua_setfield(L,-2,"version");
+    if(b->runtime) {
+        lua_pushinteger(L,b->selected);lua_setfield(L,-2,"selection_count");
+        lua_pushinteger(L,b->tray);lua_setfield(L,-2,"tray_count");
+        lua_pushcfunction(L,plan);lua_setfield(L,-2,"plan");
+    } else {lua_pushcfunction(L,action);lua_setfield(L,-2,"action");}
     lua_setglobal(L,"sdk");
     return 0;
 }
-int main(void) {
+int main(int argc,char **argv) {
+    int runtime=argc==2&&!strcmp(argv[1],"--runtime");
+    if(argc!=1&&!runtime)return 2;
 #ifdef _WIN32
     /* Protocol is bytes, not CRT text: no CRLF rewriting or Ctrl-Z EOF. */
     if(_setmode(_fileno(stdin),_O_BINARY)==-1||_setmode(_fileno(stdout),_O_BINARY)==-1) return 2;
@@ -68,16 +136,23 @@ int main(void) {
     if(!src) return 2;
     size_t n=fread(src,1,INPUT_MAX+1u,stdin);
     if(ferror(stdin)||!n||n>INPUT_MAX) { free(src);fputs("invalid source size\n",stderr);return 2; }
-    Budget budget={0,0};
+    Budget budget={0};budget.runtime=(unsigned)runtime;
+    size_t offset=0;
+    if(runtime&&!runtime_header(src,n,&offset,&budget)){free(src);fputs("invalid runtime request\n",stderr);return 2;}
     lua_State *L=lua_newstate(limited,&budget);
     if(!L) {free(src);return 2;}
     lua_pushcfunction(L,init);
     int status=lua_pcall(L,0,0,0);
-    if(status==LUA_OK) status=luaL_loadbufferx(L,(const char *)src,n,"action","t");
+    if(status==LUA_OK) status=luaL_loadbufferx(L,(const char *)src+offset,n-offset,"action","t");
     free(src);
     if(status==LUA_OK) {
         lua_sethook(L,hook,LUA_MASKCOUNT,1000);
         status=lua_pcall(L,0,1,0);
+    }
+    if(runtime) {
+        int ok=status==LUA_OK&&runtime_result(L,&budget);
+        if(!ok)fputs("runtime plan rejected: syntax, budget, permission or result\n",stderr);
+        lua_close(L);return ok?0:1;
     }
     const char *id=NULL;
     if(status==LUA_OK&&lua_type(L,-1)==LUA_TSTRING) {
