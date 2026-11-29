@@ -208,7 +208,7 @@ func parseWebDAV(data []byte, collection *url.URL) ([]webDAVEntry,error) {
 			continue
 		}
 		// Names are displayed for Windows consumers; refuse case aliases.
-		key:=strings.ToLower(name)
+		key:=strings.ToUpper(name)
 		if seen[key] || len(entries)>=webDAVMaxEntries {
 			return nil,errWebDAVResponse
 		}

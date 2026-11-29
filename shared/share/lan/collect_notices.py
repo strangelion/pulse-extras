@@ -14,6 +14,12 @@ while raw.strip():
     raw = raw[end:]
     mod = pkg.get("Module")
     if mod and not mod.get("Main"):
+        # The sole in-tree module is first-party and pinned by the source commit.
+        if (mod.get("Path") == "pulse-extras/security" and
+                mod.get("Version") == "v0.0.0" and mod.get("Replace") and
+                Path(mod["Replace"]["Dir"]).resolve() ==
+                (Path(__file__).resolve().parent / "../../security/go").resolve()):
+            continue
         if mod.get("Replace") or not mod.get("Dir") or not mod.get("Version"):
             raise RuntimeError("Unpinned Go module")
         modules[(mod["Path"], mod["Version"])] = Path(mod["Dir"])

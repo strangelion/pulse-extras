@@ -5,8 +5,6 @@ package main
 // is enabled. Codes are delivered only to a private local display callback.
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -78,8 +76,7 @@ func pairingTLS(id identity,server bool)*tls.Config{
 				return errors.New("unexpected pairing certificate")
 			}
 			cert:=s.PeerCertificates[0]
-			pub,ok:=cert.PublicKey.(*ecdsa.PublicKey)
-			if !ok||pub.Curve!=elliptic.P256()||len(cert.Raw)>8192||cert.IsCA{
+			if !identityPeerAllowed(id,cert){
 				return errors.New("unsupported pairing identity")
 			}
 			now:=time.Now()

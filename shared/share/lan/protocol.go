@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	pqidentity "pulse-extras/security/identity"
 	"pulse-extras/share-lan/sharecore"
 )
 
@@ -39,11 +42,38 @@ type identity struct {
 	pin [32]byte
 }
 
-func newIdentity() (identity, error) { return createIdentity(2*time.Hour) }
+func newIdentity() (identity, error) { return createPQIdentity(2*time.Hour) }
+
+func createPQIdentity(lifetime time.Duration)(identity,error){
+	k,err:=pqidentity.Generate();if err!=nil{return identity{},err}
+	key,err:=k.TLSKey();if err!=nil{return identity{},err}
+	return identityCertificate(lifetime,key)
+}
+
+func pqIdentity(id identity)bool{
+	k,ok:=id.cert.PrivateKey.(*mldsa.PrivateKey)
+	return ok&&k.PublicKey().Parameters()==mldsa.MLDSA65()
+}
+
+// A PQ store never accepts a classical peer, even if a classical pin is
+// manually added. Legacy stores stay classical until explicit re-pairing.
+func identityPeerAllowed(id identity, cert *x509.Certificate)bool{
+	if cert==nil||len(cert.Raw)>8192||cert.IsCA{return false}
+	if pqIdentity(id){
+		p,ok:=cert.PublicKey.(*mldsa.PublicKey)
+		return ok&&p.Parameters()==mldsa.MLDSA65()
+	}
+	p,ok:=cert.PublicKey.(*ecdsa.PublicKey)
+	return ok&&p.Curve==elliptic.P256()
+}
 
 func createIdentity(lifetime time.Duration) (identity, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil { return identity{}, err }
+	return identityCertificate(lifetime,key)
+}
+
+func identityCertificate(lifetime time.Duration,key crypto.Signer)(identity,error){
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil { return identity{}, err }
 	serial.Add(serial, big.NewInt(1))
@@ -55,7 +85,7 @@ func createIdentity(lifetime time.Duration) (identity, error) {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil { return identity{}, err }
 	return identity{tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, sha256.Sum256(der)}, nil
 }
@@ -88,6 +118,7 @@ func tlsConfigForProtocol(id identity, peer [32]byte, server bool, protocol stri
 				return errors.New("unexpected protocol or peer certificate chain")
 			}
 			cert := state.PeerCertificates[0]
+			if !identityPeerAllowed(id,cert){return errors.New("peer identity algorithm mismatch")}
 			pin := sha256.Sum256(cert.Raw)
 			if subtle.ConstantTimeCompare(pin[:], peer[:]) != 1 {
 				return errors.New("peer fingerprint mismatch")

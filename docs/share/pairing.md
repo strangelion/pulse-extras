@@ -161,3 +161,7 @@ use manual fingerprint enrollment. A user-selected TCP forward remains
 end-to-end TLS. LAN pairing can opt into a separate, endpoint-only multicast advertisement
 while a code is visible. A discovery result never proves identity. No
 discovery or route automation in routed mode.
+
+## ML-DSA-65 identity candidate
+
+New stores and temporary identities now use ML-DSA-65 certificates. Existing ECDSA P-256 stores stay intact and accept only classical peers; new PQ stores accept only ML-DSA-65 peers and still require X25519MLKEM768, the explicit ALPN and exact certificate pin. Choose a separate private identity directory on both devices and re-pair to migrate; do not copy old pin records into a new store. CPace remains classical and binds the TLS exporter and both pins. See [shared identity](../post-quantum-identity.md). Existing descriptions of classical certificates above apply to legacy stores. CI/real-device acceptance pending.

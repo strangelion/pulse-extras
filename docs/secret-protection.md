@@ -23,3 +23,5 @@ macOS Keychain and Linux Secret Service are future platform adapters. Return una
 ## Verification
 
 Unit tests use synthetic bytes only, check wrong purpose, tamper, limits, unsupported platform and legacy round trip. Existing consumer tests verify VCS grant and Share identity formats. The module does not access the registry or real user credentials itself. Real installed-host validation remains separate from CI.
+
+Share also scopes SFTP and explicit FTPS credentials separately from HTTPS. An SFTP credential additionally binds the independently verified SSH host key. New ML-DSA identity seeds use the distinct pulse-share/identity/mldsa65/v2 purpose and PSI2 format; legacy identity blobs are never rewritten. The shared primitives remain independent of Share trust and authorization.

@@ -44,10 +44,14 @@ func parseRemoteAccount(line string) ([]byte,error) {
 
 // Called only with an admitted remoteFileURL; exact directory scope avoids
 // credential reuse across unrelated WebDAV collections on the same server.
-func credentialScope(u *url.URL, account []byte) ([32]byte,error) {
+func credentialScope(u *url.URL, account []byte, pins ...[32]byte) ([32]byte,error) {
 	var zero [32]byte
 	if u==nil || !validRemoteAccount(account) { return zero,errCredential }
-	parsed,_,err:=remoteFileURL(u.String()); if err!=nil { return zero,errCredential }
+	parsed,_,err:=remoteSourceURL(u.String()); if err!=nil { return zero,errCredential }
+	var pin [32]byte
+	if len(pins)>1{return zero,errCredential}
+	if len(pins)==1{pin=pins[0]}
+	if (parsed.Scheme=="sftp")!=(pin!=zero){return zero,errCredential}
 	host:=strings.ToLower(parsed.Hostname())
 	if ip,err:=netip.ParseAddr(host);err==nil {
 		if ip.Zone()!="" { return zero,errCredential }
@@ -60,10 +64,12 @@ func credentialScope(u *url.URL, account []byte) ([32]byte,error) {
 			for _,c:=range part { if !(c>='a'&&c<='z'||c>='0'&&c<='9'||c=='-') { return zero,errCredential } }
 		}
 	}
-	port:=parsed.Port(); if port=="" { port="443" }
+	port:=parsed.Port(); if port=="" { port=remoteDefaultPort(parsed.Scheme) }
 	n,err:=strconv.ParseUint(port,10,16);if err!=nil||n==0 { return zero,errCredential }
 	h:=sha256.New()
-	for _,part:=range [][]byte{[]byte("pulse-share/remote-https-basic/v1"),[]byte(net.JoinHostPort(host,strconv.FormatUint(n,10))),[]byte(path.Dir(parsed.Path)),account} {
+	parts:=[][]byte{[]byte("pulse-share/remote-https-basic/v1"),[]byte(net.JoinHostPort(host,strconv.FormatUint(n,10))),[]byte(path.Dir(parsed.Path)),account}
+	if parsed.Scheme!="https"{parts[0]=[]byte("pulse-share/remote-"+parsed.Scheme+"/v1");parts=append(parts,pin[:])}
+	for _,part:=range parts {
 		var size [4]byte;binary.BigEndian.PutUint32(size[:],uint32(len(part)));h.Write(size[:]);h.Write(part)
 	}
 	copy(zero[:],h.Sum(nil));return zero,nil
@@ -93,16 +99,16 @@ func openRemoteCredential(scope [32]byte, account, sealed []byte) (remoteBasic,e
 	for _,c:=range plain[34+n:]{if c<32||c==127{return remoteBasic{},errCredential}}
 	return remoteBasic{bytes.Clone(account),bytes.Clone(plain[34+n:])},nil
 }
-func loadRemoteCredential(root string,u *url.URL,account []byte)(remoteBasic,error){
+func loadRemoteCredential(root string,u *url.URL,account []byte,pins ...[32]byte)(remoteBasic,error){
 	root,err:=checkedCredentialRoot(root);if err!=nil{return remoteBasic{},err}
-	scope,err:=credentialScope(u,account);if err!=nil{return remoteBasic{},err}
+	scope,err:=credentialScope(u,account,pins...);if err!=nil{return remoteBasic{},err}
 	blob,err:=readStoreFile(credentialPath(root,scope),credentialLimit);if err!=nil{return remoteBasic{},errCredential}
 	return openRemoteCredential(scope,account,blob)
 }
 
-func saveRemoteCredential(root string,u *url.URL,a remoteBasic)error{
+func saveRemoteCredential(root string,u *url.URL,a remoteBasic,pins ...[32]byte)error{
 	root,err:=checkedCredentialRoot(root);if err!=nil{return err}
-	scope,err:=credentialScope(u,a.user);if err!=nil{return err}
+	scope,err:=credentialScope(u,a.user,pins...);if err!=nil{return err}
 	target:=credentialPath(root,scope)
 	dir,err:=os.Open(root);if err!=nil{return errCredential}
 	entries,err:=dir.ReadDir(1025);_ = dir.Close()
@@ -122,21 +128,25 @@ func saveRemoteCredential(root string,u *url.URL,a remoteBasic)error{
 	if err!=nil||os.Rename(tmp,target)!=nil{return errCredential}
 	return nil
 }
-func deleteRemoteCredential(root string,u *url.URL,account []byte)error{
+func deleteRemoteCredential(root string,u *url.URL,account []byte,pins ...[32]byte)error{
 	root,err:=checkedCredentialRoot(root);if err!=nil{return err}
-	scope,err:=credentialScope(u,account);if err!=nil{return err}
+	scope,err:=credentialScope(u,account,pins...);if err!=nil{return err}
 	target:=credentialPath(root,scope)
 	info,err:=os.Lstat(target);if err!=nil||!info.Mode().IsRegular(){return errCredential}
 	if os.Remove(target)!=nil{return errCredential};return nil
 }
-func deleteRemoteCredentialCLI(ctx context.Context,c console,root,raw string)error{
-	u,_,err:=remoteFileURL(raw);if err!=nil{return err}
+func deleteRemoteCredentialCLI(ctx context.Context,c console,root,raw,hostKey string)error{
+	var u *url.URL
+	var err error
+	if strings.HasPrefix(raw,"https://")&&strings.HasSuffix(raw,"/"){_,u,err=webDAVCollection(raw)}else{u,_,err=remoteSourceURL(raw)}
+	if err!=nil{return err}
+	pin,err:=remoteHostPin(u,hostKey);if err!=nil{return err}
 	if !isManaged(ctx){return errCredential}
-	answer,err:=c.prompt("OFFER delete the saved credential for this HTTPS directory and account? Enter yes:")
+	answer,err:=c.prompt("OFFER delete the saved credential for this remote directory and account? Enter yes:")
 	if err!=nil{return err};if answer!="yes"{return errors.New("credential deletion declined")}
 	line,err:=c.prompt("REMOTEINPUT");if err!=nil{return err}
 	account,err:=parseRemoteAccount(line);if err!=nil{return err};defer clear(account)
 	if err:=ctx.Err();err!=nil{return err}
-	if err:=deleteRemoteCredential(root,u,account);err!=nil{return err}
+	if err:=deleteRemoteCredential(root,u,account,pin);err!=nil{return err}
 	fmt.Println("COMPLETED remote credential deleted");return nil
 }

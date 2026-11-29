@@ -647,6 +647,38 @@ const Instance = struct {
         share_desktop_show_section(if (visible) "routed-pair-card" else "pairing-card");
     }
 
+    fn chooseRemoteChild(self: *Instance) !void {
+        if (self.task.occupied() or !self.task.request.remote_list or self.inventory_len == 0) return error.State;
+        const base = self.task.request.remote_source.slice();
+        const fields = try std.heap.page_allocator.alloc(managed.Field, 2);
+        defer std.heap.page_allocator.free(fields);
+        fields[0] = .{};
+        fields[1] = .{};
+        try self.readField("remote-source-url", &fields[0]);
+        try self.readField("remote-list-choice", &fields[1]);
+        if (!std.mem.eql(u8, base, fields[0].slice())) return error.Argument;
+        const choice = std.fmt.parseInt(usize, fields[1].slice(), 10) catch return error.Argument;
+        if (choice == 0 or choice > 10) return error.Argument;
+        var lines = std.mem.tokenizeAny(u8, self.inventory[0..self.inventory_len], "\r\n");
+        var index: usize = 0;
+        while (lines.next()) |line| {
+            if (!std.mem.startsWith(u8, line, "WEBDAV CHILD ")) continue;
+            index += 1;
+            if (index != choice) continue;
+            const child = line["WEBDAV CHILD ".len..];
+            const leaf = if (std.mem.endsWith(u8, child, "/")) child[0 .. child.len - 1] else child;
+            if (leaf.len == 0 or std.mem.indexOfAny(u8, leaf, "/?#@\\") != null or base.len + child.len >= fields[0].bytes.len) return error.Argument;
+            @memcpy(fields[0].bytes[base.len..][0..child.len], child);
+            self.set("remote-source-url", fields[0].bytes[0 .. base.len + child.len]);
+            self.set("remote-list-offset", "");
+            self.set("remote-list-choice", "");
+            self.inventory_len = 0;
+            self.set("inventory", "");
+            return;
+        }
+        return error.Argument;
+    }
+
     fn start(self: *Instance, mode: managed.Mode, advertise: bool, use_spool: bool, routed: bool, join_code: u32, quic: bool, batch_action: []const u8) !void {
         if (!managed.configured()) return error.Unavailable;
         if (managed.pairingMode(mode) and !managed.pairingConfigured()) return error.Unavailable;
@@ -664,6 +696,7 @@ const Instance = struct {
         const delete_remote_credential = std.mem.eql(u8, batch_action, "share-remote-delete");
         const list_remote = std.mem.eql(u8, batch_action, "share-remote-list") or std.mem.eql(u8, batch_action, "share-remote-list-saved");
         const local_remote_action = delete_remote_credential or list_remote;
+        const tree_remote = std.mem.eql(u8, batch_action, "share-remote-tree") or std.mem.eql(u8, batch_action, "share-remote-tree-saved");
         if (batch_action.len != 0) {
             next.batch = true;
             next.queue_action = if (std.mem.eql(u8, batch_action, "share-queue-add"))
@@ -700,14 +733,16 @@ const Instance = struct {
             if (std.mem.eql(u8, batch_action, "share-clipboard-send") or std.mem.eql(u8, batch_action, "share-sync-send")) {
                 try self.readClipboardKind("send-clipboard-kind", &next.clipboard);
                 if (next.clipboard.len == 0) return error.Argument;
-            } else if (std.mem.eql(u8, batch_action, "share-remote-send") or std.mem.eql(u8, batch_action, "share-remote-save") or std.mem.eql(u8, batch_action, "share-remote-saved") or local_remote_action) {
+            } else if (std.mem.eql(u8, batch_action, "share-remote-send") or std.mem.eql(u8, batch_action, "share-remote-save") or std.mem.eql(u8, batch_action, "share-remote-saved") or local_remote_action or tree_remote) {
                 next.remote_list = list_remote;
-                next.remote_credential_mode = if (delete_remote_credential) .delete else if (std.mem.eql(u8, batch_action, "share-remote-save")) .save else if (std.mem.eql(u8, batch_action, "share-remote-saved") or std.mem.eql(u8, batch_action, "share-remote-list-saved")) .saved else .session;
+                next.remote_tree = tree_remote;
+                next.remote_credential_mode = if (delete_remote_credential) .delete else if (std.mem.eql(u8, batch_action, "share-remote-save")) .save else if (std.mem.eql(u8, batch_action, "share-remote-saved") or std.mem.eql(u8, batch_action, "share-remote-list-saved") or std.mem.eql(u8, batch_action, "share-remote-tree-saved")) .saved else .session;
                 defer {
                     self.set("remote-source-user", "");
                     self.set("remote-source-password", "");
                 }
                 try self.readField("remote-source-url", &next.remote_source);
+                if (std.mem.startsWith(u8, next.remote_source.slice(), "sftp://")) try self.readField("remote-ssh-pin", &next.fingerprint);
                 try self.readField("remote-source-user", &next.remote_user);
                 try self.readField("remote-source-password", &next.remote_password);
                 if (!local_remote_action) try self.readField("spool", &next.spool);
@@ -1027,12 +1062,16 @@ const Instance = struct {
         remote_password.* = .{};
         const remote_offset = try temporary.create(view.FieldNodes);
         remote_offset.* = .{};
-        const remote_nodes = try temporary.alloc(ui.Node, 12);
-        remote_nodes[0] = remote_field.buildCustom("remote-source-field", "remote-source-label", "remote-source-url", "HTTPS 文件或 WebDAV 目录链接（目录以 / 结尾）");
+        const remote_pin = try temporary.create(view.FieldNodes);
+        remote_pin.* = .{};
+        const remote_choice = try temporary.create(view.FieldNodes);
+        remote_choice.* = .{};
+        const remote_nodes = try temporary.alloc(ui.Node, 17);
+        remote_nodes[0] = remote_field.buildCustom("remote-source-field", "remote-source-label", "remote-source-url", "HTTPS / SFTP / FTPS 文件链接，或 WebDAV 目录");
         remote_nodes[1] = remote_user.buildCustom("remote-user-field", "remote-user-label", "remote-source-user", "用户名（匿名访问留空）");
         remote_nodes[2] = remote_password.buildCustom("remote-password-field", "remote-password-label", "remote-source-password", "密码（默认仅本次；使用或删除已保存凭据时留空）");
         remote_password.children[1] = view.input("remote-source-password", true);
-        remote_nodes[3] = view.text("remote-source-help", "HTTPS 文件直链，不在链接内填写凭据。默认不保存；仅显式保存时使用 Windows DPAPI，按服务器、目录及账户隔离。发送最多 4 GiB，对端选择批量接收。", "caption");
+        remote_nodes[3] = view.text("remote-source-help", "HTTPS、SFTP、显式 TLS FTPS 文件直链，不在链接内填写凭据。默认不保存；仅显式保存时使用 Windows DPAPI，按服务器、目录及账户隔离。发送最多 4 GiB，对端选择批量接收。", "caption");
         remote_nodes[4] = view.button("获取远程文件并发送", "share-remote-send", "standard", "state.idle");
         remote_nodes[5] = view.button("验证并保存凭据后发送", "share-remote-save", "standard", "state.idle");
         remote_nodes[6] = view.button("使用已保存凭据发送", "share-remote-saved", "standard", "state.idle");
@@ -1040,7 +1079,12 @@ const Instance = struct {
         remote_nodes[8] = remote_offset.buildCustom("remote-list-offset-field", "remote-list-offset-label", "remote-list-offset", "目录分页偏移（默认 0）");
         remote_nodes[9] = view.button("浏览 WebDAV 目录", "share-remote-list", "standard", "state.idle");
         remote_nodes[10] = view.button("使用已保存凭据浏览目录", "share-remote-list-saved", "standard", "state.idle");
-        remote_nodes[11] = view.text("remote-list-help", "只读列出直接子项，每页最多 10 个，长名称会减少每页数量。结果显示在发送页清单；将所选的编码子项追加至目录链接，再显式发送或浏览。最多 128 项。", "caption");
+        remote_nodes[11] = view.text("remote-list-help", "只读列出直接子项，每页最多 10 个，长名称会减少每页数量。结果显示在发送页清单；输入当前页序号后选择，再显式发送或浏览。最多 128 项。", "caption");
+        remote_nodes[12] = remote_pin.buildCustom("remote-ssh-pin-field", "remote-ssh-pin-label", "remote-ssh-pin", "SFTP 服务器 SHA-256 指纹（64 位十六进制，独立核对）");
+        remote_nodes[13] = remote_choice.buildCustom("remote-list-choice-field", "remote-list-choice-label", "remote-list-choice", "当前页子项序号（从 1 开始）");
+        remote_nodes[14] = view.button("选择目录清单中的子项", "share-remote-choose", "standard", "state.idle");
+        remote_nodes[15] = view.button("发送 WebDAV 文件夹", "share-remote-tree", "standard", "state.idle");
+        remote_nodes[16] = view.button("使用已保存凭据发送文件夹", "share-remote-tree-saved", "standard", "state.idle");
         const send_extras = try temporary.alloc(ui.Node, 5);
         send_extras[0] = view.group("send-clipboard", "剪贴板", send_clipboard);
         send_extras[1] = view.group("send-directory", "目录共享", send_directory_actions);
@@ -1300,7 +1344,11 @@ fn command(self: *Instance, name: []const u8) void {
     if (std.mem.eql(u8, name, "share-pick-file")) return self.pickSource(false);
     if (std.mem.eql(u8, name, "share-pick-folder")) return self.pickSource(true);
     if (std.mem.eql(u8, name, "share-clear-selection")) return self.clearSelection();
-    if (std.mem.eql(u8, name, "share-remote-send") or std.mem.eql(u8, name, "share-remote-save") or std.mem.eql(u8, name, "share-remote-saved") or std.mem.eql(u8, name, "share-remote-delete") or std.mem.eql(u8, name, "share-remote-list") or std.mem.eql(u8, name, "share-remote-list-saved")) {
+    if (std.mem.eql(u8, name, "share-remote-choose")) {
+        self.chooseRemoteChild() catch |err| self.reportError(err);
+        return;
+    }
+    if (std.mem.eql(u8, name, "share-remote-send") or std.mem.eql(u8, name, "share-remote-save") or std.mem.eql(u8, name, "share-remote-saved") or std.mem.eql(u8, name, "share-remote-delete") or std.mem.eql(u8, name, "share-remote-list") or std.mem.eql(u8, name, "share-remote-list-saved") or std.mem.eql(u8, name, "share-remote-tree") or std.mem.eql(u8, name, "share-remote-tree-saved")) {
         self.start(.send, false, false, false, 0, false, name) catch |err| return self.reportError(err);
         if (!self.task.request.remote_list) self.set("remote-source-url", "");
         return;

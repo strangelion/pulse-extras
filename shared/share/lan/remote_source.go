@@ -27,7 +27,7 @@ const remoteCacheLimit int64 = 4 << 30
 const remoteCacheReserve uint64 = 64 << 20
 
 func remoteFileURL(raw string)(*url.URL,string,error){
-	reject:=errors.New("remote source requires a plain HTTPS file URL")
+	reject:=errors.New("remote source requires a plain remote file URL")
 	if len(raw)==0||len(raw)>=2048||!strings.HasPrefix(raw,"https://")||strings.ContainsAny(raw,"?#@\\"){return nil,"",reject}
 	u,err:=url.Parse(raw)
 	if err!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Opaque!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||u.Path==""||strings.HasSuffix(u.Path,"/"){return nil,"",reject}
@@ -94,16 +94,15 @@ func materializeRemote(ctx context.Context,client *http.Client,u *url.URL,leaf s
 }
 func materializeRemoteAuth(ctx context.Context,client *http.Client,u *url.URL,leaf string,create remoteCacheFactory,auth *remoteBasic)(batchSource,func(),error){
 	req,err:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil)
-	if err!=nil{return batchSource{},nil,errors.New("remote source requires a plain HTTPS file URL")}
+	if err!=nil{return batchSource{},nil,errors.New("remote source requires a plain remote file URL")}
 	req.Header.Set("Accept-Encoding","identity")
+	// All source fetches are no-redirect even with an injected HTTP client.
+	copyClient:=*client
+	copyClient.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
+	client=&copyClient
 	if auth!=nil{
 		if u.Scheme!="https"||len(auth.user)==0||len(auth.pass)==0{return batchSource{},nil,errors.New("remote source authentication input invalid")}
 		req.SetBasicAuth(string(auth.user),string(auth.pass))
-		// Credentialed requests never follow redirects even if a caller
-		// provides a differently configured client.
-		copyClient:=*client
-		copyClient.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
-		client=&copyClient
 	}
 	resp,err:=client.Do(req)
 	req.Header.Del("Authorization")
@@ -117,13 +116,20 @@ func materializeRemoteAuth(ctx context.Context,client *http.Client,u *url.URL,le
 	if resp.ContentLength<0||resp.ContentLength>remoteCacheLimit||resp.Uncompressed||(encoding!=""&&!strings.EqualFold(encoding,"identity"))||resp.Header.Get("Content-Range")!=""{
 		return batchSource{},nil,errors.New("remote source size or encoding unsupported")
 	}
-	f,cleanup,err:=create(resp.ContentLength)
+	return snapshotRemote(ctx,leaf,resp.ContentLength,resp.Body,nil,create)
+}
+
+// All remote transports share one bounded, verified, private snapshot.
+func snapshotRemote(ctx context.Context,leaf string,size int64,body io.Reader,finish func()error,create remoteCacheFactory)(batchSource,func(),error){
+	if size<0||size>remoteCacheLimit||!validName(leaf){return batchSource{},nil,errors.New("remote source size or encoding unsupported")}
+	f,cleanup,err:=create(size)
 	if err!=nil{return batchSource{},nil,err}
 	ok:=false
 	defer func(){if !ok{cleanup()}}()
-	n,err:=io.CopyBuffer(f,io.LimitReader(resp.Body,resp.ContentLength+1),make([]byte,sharecore.BufferSize))
+	n,err:=io.CopyBuffer(f,io.LimitReader(body,size+1),make([]byte,sharecore.BufferSize))
 	if ctx.Err()!=nil{return batchSource{},nil,ctx.Err()}
-	if err!=nil||n!=resp.ContentLength{return batchSource{},nil,errors.New("remote source body incomplete")}
+	if err!=nil||n!=size{return batchSource{},nil,errors.New("remote source body incomplete")}
+	if finish!=nil&&finish()!=nil{return batchSource{},nil,errors.New("remote source completion unconfirmed")}
 	if err:=f.Sync();err!=nil{return batchSource{},nil,errors.New("remote source cache unavailable")}
 	entry,err:=sharecore.InspectFile(ctx,leaf,uint64(n),f)
 	if ctx.Err()!=nil{return batchSource{},nil,ctx.Err()}
@@ -138,8 +144,17 @@ func materializeRemoteAuth(ctx context.Context,client *http.Client,u *url.URL,le
 	}},cleanup,nil
 }
 
-func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,store,label,raw,cache string,basic bool,credentialMode string,quic bool,channels int)error{
-	u,leaf,err:=remoteFileURL(raw);if err!=nil{return err}
+func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrPort,store,label,raw,cache string,basic bool,credentialMode,hostKey string,tree,quic bool,channels int)error{
+	var u,scope *url.URL
+	var leaf string
+	var err error
+	if tree {
+		u,scope,err=webDAVCollection(raw)
+		if err==nil{leaf=path.Base(strings.TrimSuffix(u.Path,"/"));if !validName(leaf)||strings.Contains(leaf,"~"){err=errWebDAVResponse}}
+	}else{u,leaf,err=remoteSourceURL(raw);scope=u}
+	if err!=nil{return err}
+	hostPin,err:=remoteHostPin(u,hostKey);if err!=nil{return err}
+	if u.Scheme!="https"&&!basic{return errCredential}
 	if store==""||label==""{return errors.New("batch requires a saved peer")}
 	limit,_,err:=batchChannelLimit(channels);if err!=nil{return err}
 	id,pin,err:=sessionIdentity(c,store,label);if err!=nil{return err}
@@ -147,9 +162,12 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 	if err:=check(ctx);err!=nil{return err}
 	if err:=auditPrivateDirectory(cache);err!=nil{return errors.New("remote source cache unavailable")}
 	// No URL path, token or server response in diagnostics.
-	prompt:="OFFER fetch one explicitly entered HTTPS file into private temporary storage and send to the selected paired device? Enter yes:"
-	if credentialMode=="save"{prompt="OFFER fetch and verify the HTTPS file, save or replace its scoped Windows-protected credential, then send to the selected paired device? Enter yes:"}
-	if credentialMode=="saved"{prompt="OFFER use the saved credential for this HTTPS directory/account, fetch and verify the file, then send to the selected paired device? Enter yes:"}
+	prompt:="OFFER fetch one explicitly entered remote file into private temporary storage and send to the selected paired device? Enter yes:"
+	if credentialMode=="save"{prompt="OFFER fetch and verify the remote file, save or replace its scoped Windows-protected credential, then send to the selected paired device? Enter yes:"}
+	if credentialMode=="saved"{prompt="OFFER use the saved credential for this remote directory/account, fetch and verify the file, then send to the selected paired device? Enter yes:"}
+	if tree{prompt="OFFER recursively read this HTTPS WebDAV collection and its direct descendants, using the chosen account if supplied, verify a bounded local snapshot, and send it to the selected paired device? Enter yes:"}
+	if tree&&credentialMode=="saved"{prompt="OFFER use the saved credential for this WebDAV collection and its descendants, verify a bounded local snapshot, then send to the selected paired device? Enter yes:"}
+	if tree&&credentialMode=="save"{return errors.New("save credentials with an explicit file fetch before sending a WebDAV tree")}
 	answer,err:=c.prompt(prompt)
 	if err!=nil{return err}
 	if answer!="yes"{return errors.New("remote source declined")}
@@ -163,7 +181,7 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 		if credentialMode=="saved"{
 			account,e:=parseRemoteAccount(line);if e!=nil{return e}
 			defer clear(account)
-			parsed,err=loadRemoteCredential(store,u,account)
+			parsed,err=loadRemoteCredential(store,scope,account,hostPin)
 		}else{parsed,err=parseRemoteBasic(line)}
 		if err!=nil{return err}
 		auth=&parsed
@@ -172,13 +190,16 @@ func sendRemoteBatchCLI(ctx context.Context,c console,b binding,addr netip.AddrP
 	client,closeHTTP:=remoteHTTPClient()
 	defer closeHTTP()
 	fmt.Println("REMOTE SOURCE fetching and verifying selected file")
-	s,cleanup,err:=materializeRemoteAuth(ctx,client,u,leaf,func(size int64)(*os.File,func(),error){return createRemoteCache(cache,size)},auth)
+	create:=func(size int64)(*os.File,func(),error){return createRemoteCache(cache,size)}
+	var s batchSource
+	var cleanup func()
+	if tree{s,cleanup,err=materializeWebDAVTree(ctx,client,u,leaf,auth,create)}else if u.Scheme=="https"{s,cleanup,err=materializeRemoteAuth(ctx,client,u,leaf,create,auth)}else{s,cleanup,err=materializeRemoteProtocol(ctx,u,leaf,hostPin,auth,create)}
 	if err!=nil{return err}
 	defer cleanup()
 	if err:=check(ctx);err!=nil{return err}
 	if credentialMode=="save"{
 		if auth==nil{return errors.New("missing remote credential")}
-		if err:=saveRemoteCredential(store,u,*auth);err!=nil{return err}
+		if err:=saveRemoteCredential(store,scope,*auth,hostPin);err!=nil{return err}
 		fmt.Println("REMOTE SOURCE credential saved")
 	}
 	if auth!=nil{auth.clear()}

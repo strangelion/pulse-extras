@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,6 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	pqidentity "pulse-extras/security/identity"
+	"pulse-extras/share-lan/secretprotect"
 )
 
 const identityFile = "identity.dpapi"
@@ -63,7 +68,7 @@ func createStoreFile(path string, data []byte) error {
 	return err
 }
 
-func initStoredIdentity(root string) (identity, error) {
+func initLegacyStoredIdentity(root string) (identity, error) {
 	id, err := createIdentity(365 * 24 * time.Hour)
 	if err != nil { return identity{}, err }
 	key, ok := id.cert.PrivateKey.(*ecdsa.PrivateKey)
@@ -86,9 +91,42 @@ func initStoredIdentity(root string) (identity, error) {
 	return id, nil
 }
 
+const pqStorePurpose="pulse-share/identity/mldsa65/v2"
+const pqStoreMagic="PSI2"
+
+// A new store uses ML-DSA-65. Never rewrite existing identity.dpapi or pins.
+func initStoredIdentity(root string)(identity,error){
+	id,err:=createPQIdentity(365*24*time.Hour);if err!=nil{return identity{},err}
+	key,ok:=id.cert.PrivateKey.(*mldsa.PrivateKey);if !ok{return identity{},errors.New("invalid PQ key")}
+	seed:=key.Bytes();defer clear(seed)
+	der:=id.cert.Certificate[0]
+	if len(seed)!=pqidentity.SeedSize||len(der)==0||len(der)>8192{return identity{},errors.New("invalid PQ identity length")}
+	plain:=make([]byte,2+len(der)+len(seed));defer clear(plain)
+	plain[0],plain[1]=byte(len(der)>>8),byte(len(der))
+	copy(plain[2:],der);copy(plain[2+len(der):],seed)
+	blob,err:=secretprotect.Seal(plain,pqStorePurpose,storeLimit-4);if err!=nil{return identity{},err}
+	if err:=createStoreFile(filepath.Join(root,identityFile),append([]byte(pqStoreMagic),blob...));err!=nil{return identity{},err}
+	return id,nil
+}
+func loadPQIdentity(blob []byte)(identity,error){
+	plain,err:=secretprotect.Open(blob,pqStorePurpose,storeLimit);if err!=nil{return identity{},err};defer clear(plain)
+	if len(plain)<2+pqidentity.SeedSize{return identity{},errors.New("invalid PQ identity")}
+	n:=int(plain[0])*256+int(plain[1])
+	if n==0||n>8192||len(plain)!=2+n+pqidentity.SeedSize{return identity{},errors.New("invalid PQ identity lengths")}
+	der:=bytes.Clone(plain[2:2+n])
+	cert,err:=x509.ParseCertificate(der);if err!=nil{return identity{},err}
+	k,err:=pqidentity.ImportSeed(plain[2+n:]);if err!=nil{return identity{},err}
+	key,err:=k.TLSKey();if err!=nil{return identity{},err}
+	pub,ok:=cert.PublicKey.(*mldsa.PublicKey)
+	if !ok||pub.Parameters()!=mldsa.MLDSA65()||!key.PublicKey().Equal(pub)||cert.IsCA{return identity{},errors.New("PQ identity key mismatch")}
+	now:=time.Now();if now.Before(cert.NotBefore)||now.After(cert.NotAfter){return identity{},errors.New("stored identity expired; initialize a new private store and pair again")}
+	return identity{tls.Certificate{Certificate:[][]byte{der},PrivateKey:key},sha256.Sum256(der)},nil
+}
+
 func loadStoredIdentity(root string) (identity, error) {
 	data, err := readStoreFile(filepath.Join(root, identityFile), storeLimit)
 	if err != nil { return identity{}, err }
+	if bytes.HasPrefix(data,[]byte(pqStoreMagic)){return loadPQIdentity(data[len(pqStoreMagic):])}
 	payload, err := unprotectIdentity(data)
 	if err != nil { return identity{}, err }
 	defer clear(payload)

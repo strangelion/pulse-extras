@@ -40,6 +40,7 @@ pub const Request = struct {
     sources: Field = .{},
     remote_source: Field = .{},
     remote_list: bool = false,
+    remote_tree: bool = false,
     remote_user: Field = .{},
     remote_password: Field = .{},
     remote_credential_mode: enum { session, save, saved, delete } = .session,
@@ -76,7 +77,21 @@ pub const Request = struct {
         if (self.remote_source.len != 0) {
             const url = self.remote_source.slice();
             if (self.mode != .send or !self.batch or (self.spool.len == 0 and self.remote_credential_mode != .delete and !self.remote_list) or self.source.len != 0 or self.sources.len != 0 or self.clipboard.len != 0 or self.queue_action.len != 0 or self.browse or self.root_service or self.root_connect or self.sync_clipboard) return error.InvalidInput;
-            if (!std.mem.startsWith(u8, url, "https://") or url.len <= 8 or std.mem.indexOfAny(u8, url, "?#@\\") != null) return error.InvalidInput;
+            const ssh = std.mem.startsWith(u8, url, "sftp://");
+            const ftps = std.mem.startsWith(u8, url, "ftps://");
+            if ((!ssh and !ftps and !std.mem.startsWith(u8, url, "https://")) or url.len <= 8 or std.mem.indexOfAny(u8, url, "?#@\\") != null) return error.InvalidInput;
+            if (ssh or ftps) {
+                if (!has_auth or self.remote_list) return error.InvalidInput;
+            }
+            if (ssh) {
+                if (self.fingerprint.len != 64) return error.InvalidInput;
+                for (self.fingerprint.slice()) |ch| {
+                    if (!((ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f') or (ch >= 'A' and ch <= 'F'))) return error.InvalidInput;
+                }
+            } else if (self.fingerprint.len != 0) return error.InvalidInput;
+        }
+        if (self.remote_tree) {
+            if (self.remote_list or self.remote_source.len == 0 or self.remote_credential_mode == .save or self.remote_credential_mode == .delete or !std.mem.startsWith(u8, self.remote_source.slice(), "https://") or !std.mem.endsWith(u8, self.remote_source.slice(), "/")) return error.InvalidInput;
         }
         if (self.remote_list) {
             if (self.remote_source.len == 0 or self.mode != .send or !self.batch or self.store.len == 0 or self.spool.len != 0 or self.bind.len != 0 or self.peer.len != 0 or self.paired.len != 0 or self.quic or self.routed or self.advertise or self.remote_credential_mode == .save or self.remote_credential_mode == .delete) return error.InvalidInput;
@@ -713,6 +728,8 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
                 if (request.sources.len != 0) try command.pair("--sources", request.sources.slice());
                 if (request.remote_source.len != 0) {
                     try command.pair("--remote-source", request.remote_source.slice());
+                    if (request.fingerprint.len != 0) try command.pair("--remote-host-key", request.fingerprint.slice());
+                    if (request.remote_tree) try command.arg("--remote-tree");
                     if (request.remote_list) {
                         try command.arg("--remote-list");
                         if (request.browse_offset.len != 0) try command.pair("--remote-list-offset", request.browse_offset.slice());

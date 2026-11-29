@@ -39,3 +39,7 @@ func Verify(public []byte,domain string,msg,signature []byte)error{
 	pk,err:=mldsa.NewPublicKey(mldsa.MLDSA65(),public);if err!=nil{return err}
 	return mldsa.Verify(pk,msg,signature,&mldsa.Options{Context:domain})
 }
+
+// TLSKey returns the standard-library key for crypto/tls and crypto/x509.
+// Do not use application domain-signing wrappers for TLS CertificateVerify.
+func(k *PrivateKey) TLSKey()(*mldsa.PrivateKey,error){if k==nil||k.key==nil{return nil,ErrInput};return k.key,nil}
