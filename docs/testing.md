@@ -369,7 +369,7 @@ The first extraction itself requires full regression on the exact new SHA.
 ### Standalone test discovery
 
 Add a self-contained `*_test.zig` directly to `tests/share`, `tests/shelf`,
-`tests/vcs`, `tests/companion` or `tests/common`. The single build scanner
+`tests/vcs`, `tests/companion` or `tests/shared`. The single build scanner
 sorts and registers regular files automatically, rejects duplicate roots,
 and limits each directory to 256 roots. Product roots join their matching
 lane and full regression; common roots join full regression. Existing
@@ -380,3 +380,5 @@ remain explicit. Smart Shelf Lua byte protocol tests enforce canonical LF
 on Windows and Linux, including CRLF source and embedded Ctrl-Z rejection.
 
 Zig 0.17.1 discovery uses Cache.Path.openDir and dependOnDirectoryContents, so the configure cache invalidates on directory entry changes. Native island fixture also checks finite track reversal and reduced-motion snap, then repeated open/expand/reverse/close. Installed host measurements remain separate.
+
+Directory discovery tracks the existing `tests` parent and registers child-directory content dependencies only after a successful open. Absent optional directories are skipped; their subsequent creation invalidates configuration through the parent. Use the existing `tests/shared` directory for shared standalone tests.

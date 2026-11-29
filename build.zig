@@ -695,7 +695,10 @@ pub fn build(b: *std.Build) void {
     } ++ share_build.test_sources ++ shelf_build.test_sources ++ vcs_build.test_sources ++ companion_build.test_sources;
     var test_sources: std.ArrayList([]const u8) = .empty;
     test_sources.appendSlice(b.allocator, &registered_test_sources) catch @panic("OOM");
-    for ([_][]const u8{ "tests/share", "tests/shelf", "tests/vcs", "tests/companion", "tests/common" }) |dir| {
+    // Track the existing parent so creating an optional product directory
+    // also invalidates configuration. Missing children are not dependencies.
+    b.dependOnDirectoryContents(b.path("tests"));
+    for ([_][]const u8{ "tests/share", "tests/shelf", "tests/vcs", "tests/companion", "tests/shared" }) |dir| {
         discoverTests(b, dir, &test_sources);
     }
     const test_step = b.step("test", "Run native ABI, wrapper and lifecycle regression tests");
@@ -748,12 +751,13 @@ fn isHexDigest(value: []const u8) bool {
 fn discoverTests(b: *std.Build, root: []const u8, sources: *std.ArrayList([]const u8)) void {
     const io = b.graph.io;
     // Zig 0.17.1: Cache.Path replaces the removed Build.build_root/pathFromRoot.
-    b.dependOnDirectoryContents(b.path(root));
     var dir = b.root.openDir(io, root, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => std.debug.panic("cannot scan {s}: {s}", .{ root, @errorName(err) }),
     };
     defer dir.close(io);
+    // Only register a directory once it has been opened successfully.
+    b.dependOnDirectoryContents(b.path(root));
     var it = dir.iterate();
     var found: std.ArrayList([]const u8) = .empty;
     while (it.next(io) catch |err| std.debug.panic("cannot enumerate {s}: {s}", .{ root, @errorName(err) })) |entry| {
