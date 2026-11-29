@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("pulse_abi");
+const MotionTrack = @import("win32_surface.zig").MotionTrack;
 
 pub const Event = *const fn (?*anyopaque, u32) callconv(.c) void;
 pub const Drop = *const fn (?*anyopaque, [*]const abi.StringView, usize) callconv(.c) c_int;
@@ -17,6 +18,8 @@ pub const Island = extern struct {
     selected: u32 = 0,
     expanded: u32 = 0,
     drop_ready: u32 = 0,
+    expansion: MotionTrack = .{},
+    opacity: MotionTrack = .{},
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

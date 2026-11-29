@@ -378,3 +378,5 @@ Zig/C/C++ sources are not implicit test roots. The dedicated discovered
 shelf fixture tests the registration convention. Native/link dependencies
 remain explicit. Smart Shelf Lua byte protocol tests enforce canonical LF
 on Windows and Linux, including CRLF source and embedded Ctrl-Z rejection.
+
+Zig 0.17.1 discovery uses Cache.Path.openDir and dependOnDirectoryContents, so the configure cache invalidates on directory entry changes. Native island fixture also checks finite track reversal and reduced-motion snap, then repeated open/expand/reverse/close. Installed host measurements remain separate.

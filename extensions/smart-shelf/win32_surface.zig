@@ -4,6 +4,14 @@ const builtin = @import("builtin");
 const std = @import("std");
 const dual = @import("pulse_shelf").geometry.dual;
 
+pub const MotionTrack = extern struct {
+    start_ms: u64 = 0,
+    from: f32 = 0,
+    current: f32 = 0,
+    target: f32 = 0,
+    active: u32 = 0,
+};
+
 pub const Metrics = extern struct {
     x: i32 = 0,
     y: i32 = 0,
@@ -49,6 +57,9 @@ pub const Surface = extern struct {
     frame: Frame = .{},
     hover: i32 = -1,
     pressed: i32 = -1,
+    hover_track: MotionTrack = .{},
+    hover_from: [dual.slot_count]f32 = @splat(0),
+    hover_weights: [dual.slot_count]f32 = @splat(0),
 
     pub fn metrics() ?Metrics {
         if (comptime builtin.os.tag != .windows) return null;

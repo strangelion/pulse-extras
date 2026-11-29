@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <wchar.h>
+#include "native_visuals.h"
 
 #define LIMIT 256u
 #define BYTES (512u*1024u)
@@ -18,6 +19,7 @@ typedef int (*Drop)(void *,const View *,size_t);
 typedef struct {
     HWND window; void *target,*user; Event event; Drop drop;
     uint32_t count,selected,expanded,drop_ready;
+    ShelfTrack expansion,opacity;
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -139,19 +141,20 @@ static void detach(Island *s,HWND w) {
     OleUninitialize();
 }
 static int scaled(HWND w,int dip) {
-    UINT dpi=GetDpiForWindow(w);
-    return MulDiv(dip,(int)(dpi?dpi:96),96);
+    return shelf_dpi_scale(w,dip);
 }
 static void resize(Island *s,HWND w) {
     RECT r;MONITORINFO mi={.cbSize=sizeof(mi)};
     if(!GetWindowRect(w,&r)||!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&mi)) return;
-    int width=scaled(w,s->expanded?360:220);
-    int height=scaled(w,s->expanded?140:42);
+    float p=shelf_unit(s->expansion.current);
+    int width=scaled(w,220+(int)(140.0f*p+0.5f));
+    int height=scaled(w,42+(int)(98.0f*p+0.5f));
     int aw=mi.rcWork.right-mi.rcWork.left,ah=mi.rcWork.bottom-mi.rcWork.top;
     if(width>aw) width=aw;
     if(height>ah) height=ah;
     int x=(int)(mi.rcWork.left+(aw-width)/2);
     int y=mi.rcWork.top;
+    if(r.left==x&&r.top==y&&r.right-r.left==width&&r.bottom-r.top==height&&GetWindowRgnBox(w,&r)!=ERROR) return;
     SetWindowPos(w,NULL,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
     HRGN region=CreateRoundRectRgn(0,0,width+1,height+1,scaled(w,24),scaled(w,24));
     if(region&&!SetWindowRgn(w,region,TRUE)) DeleteObject(region);
@@ -160,35 +163,51 @@ static void paint(Island *s,HWND w) {
     PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
     if(!dc) return;
     RECT rc;GetClientRect(w,&rc);
+    ShelfPaint buffer=shelf_begin_buffer(dc,rc.right,rc.bottom);
+    dc=buffer.dc;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
     HBRUSH bg=CreateSolidBrush(high?GetSysColor(COLOR_WINDOW):RGB(28,35,45));
     if(bg) { FillRect(dc,&rc,bg);DeleteObject(bg); }
     SetBkMode(dc,TRANSPARENT);
     SetTextColor(dc,high?GetSysColor(COLOR_WINDOWTEXT):RGB(240,244,250));
-    HGDIOBJ old=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+    HFONT font=shelf_font(w,14);
+    HGDIOBJ old=SelectObject(dc,font?(HGDIOBJ)font:GetStockObject(DEFAULT_GUI_FONT));
     WCHAR text[128];
     swprintf(text,128,L"Smart Shelf  |  %u items",s->count);
     RECT top=rc;top.bottom=scaled(w,42);
     DrawTextW(dc,text,-1,&top,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    if(s->expanded) {
+    if(s->expansion.current>0.0f) {
         swprintf(text,128,L"%u selected  |  %ls",s->selected,s->target&&s->drop_ready?L"Drop files to tray":L"Drop unavailable");
         RECT info=rc;info.top=scaled(w,42);info.bottom=scaled(w,84);
         DrawTextW(dc,text,-1,&info,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-        RECT actions=rc;actions.top=scaled(w,84);
-        DrawTextW(dc,L"Open wheel  |  Close",-1,&actions,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        if(rc.bottom>=scaled(w,112)) {
+            RECT actions=rc;actions.top=scaled(w,84);
+            DrawTextW(dc,L"Open wheel  |  Close",-1,&actions,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        }
     }
-    SelectObject(dc,old);EndPaint(w,&ps);
+    SelectObject(dc,old);if(font) DeleteObject(font);
+    shelf_end_buffer(&buffer);EndPaint(w,&ps);
 }
-static void fade(HWND w) {
-    BOOL enabled=FALSE;
-    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
-    BOOL high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
-    if(!high&&SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled) {
-        SetLayeredWindowAttributes(w,0,190,LWA_ALPHA);
-        if(SetTimer(w,island_timer,120,NULL)) return;
+static void animate(Island *s,HWND w) {
+    uint64_t now=GetTickCount64();
+    if(!shelf_motion_enabled()) {
+        shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
+        shelf_snap(&s->opacity,1.0f);
     }
-    SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);
+    (void)shelf_advance(&s->expansion,now,210);
+    (void)shelf_advance(&s->opacity,now,150);
+    resize(s,w);
+    SetLayeredWindowAttributes(w,0,(BYTE)(170.0f+85.0f*shelf_unit(s->opacity.current)),LWA_ALPHA);
+    InvalidateRect(w,NULL,FALSE);
+    if(!s->expansion.active&&!s->opacity.active) KillTimer(w,island_timer);
+}
+static void schedule(Island *s,HWND w) {
+    if((s->expansion.active||s->opacity.active)&&!SetTimer(w,island_timer,16,NULL)) {
+        shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
+        shelf_snap(&s->opacity,1.0f);
+    }
+    animate(s,w);
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
     Island *s=(Island *)data;
@@ -196,13 +215,15 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_PAINT:paint(s,w);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_TIMER:
-            if(wp==island_timer) {KillTimer(w,island_timer);SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);return 0;}
+            if(wp==island_timer) {animate(s,w);return 0;}
             break;
         case WM_LBUTTONUP: {
             int y=(short)HIWORD(lp);
             if(!s->expanded||y<scaled(w,42)) {
-                s->expanded=!s->expanded;resize(s,w);fade(w);InvalidateRect(w,NULL,FALSE);
-            } else if(y>=scaled(w,84)) {
+                s->expanded=!s->expanded;
+                shelf_retarget(&s->expansion,s->expanded?1.0f:0.0f,GetTickCount64(),210,shelf_motion_enabled());
+                schedule(s,w);
+            } else if(y>=scaled(w,84)&&!s->expansion.active) {
                 RECT rc;GetClientRect(w,&rc);
                 if((short)LOWORD(lp)>=rc.right/2) {DestroyWindow(w);return 0;}
                 if(s->event) {Event cb=s->event;void *user=s->user;cb(user,1);}
@@ -211,7 +232,8 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         }
         case WM_KEYDOWN:
             if(wp==VK_ESCAPE) {DestroyWindow(w);return 0;}break;
-        case WM_DPICHANGED:case WM_DISPLAYCHANGE:resize(s,w);InvalidateRect(w,NULL,FALSE);return 0;
+        case WM_DPICHANGED:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:
+            animate(s,w);return 0;
         case WM_CLOSE:DestroyWindow(w);return 0;
         case WM_NCDESTROY:
             KillTimer(w,island_timer);
@@ -227,6 +249,7 @@ int shelf_island_close(Island *s) {
     s->event=NULL;s->drop=NULL;s->drop_ready=0;
     if(!s->window) return 1;
     HWND w=s->window;
+    KillTimer(w,island_timer);
     detach(s,w);
     if(DestroyWindow(w)||!IsWindow(w)) {s->window=NULL;return 1;}
     retain_module();ShowWindow(w,SW_HIDE);return 0;
@@ -237,6 +260,7 @@ int shelf_island_open(Island *s) {
         WS_POPUP,0,0,220,42,NULL,NULL,NULL,NULL);
     if(!w) return 0;
     s->window=w;s->expanded=0;
+    shelf_snap(&s->expansion,0.0f);shelf_snap(&s->opacity,0.0f);
     if(!SetWindowSubclass(w,proc,subclass_id,(DWORD_PTR)s)) {
         DestroyWindow(w);s->window=NULL;return 0;
     }
@@ -244,7 +268,8 @@ int shelf_island_open(Island *s) {
     if(GetCursorPos(&cursor)) SetWindowPos(w,NULL,cursor.x,cursor.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
     resize(s,w);
     if(s->drop_ready) (void)attach(s,w);
-    fade(w);ShowWindow(w,SW_SHOWNOACTIVATE);UpdateWindow(w);
+    shelf_retarget(&s->opacity,1.0f,GetTickCount64(),150,shelf_motion_enabled());
+    schedule(s,w);ShowWindow(w,SW_SHOWNOACTIVATE);UpdateWindow(w);
     return s->window!=NULL;
 }
 void shelf_island_update(Island *s) {

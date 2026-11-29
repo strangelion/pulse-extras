@@ -21,3 +21,5 @@ user data. A CI artifact or mocked host does not count as installed acceptance.
 Keep measured results, log files and exact revision together in the ignored
 local acceptance workspace. Report unsupported behavior separately. No pass
 claim until the installed candidate is exercised.
+
+Animation acceptance: record a rapid expand/collapse reversal mid-transition, a wheel hover pass across consecutive sectors, press/cancel behavior, reduced-motion/high-contrast behavior, and verify no timer-driven repaint after settling. Compare GDI/USER object counts after repeated transitions. GPU acceleration is not assumed.

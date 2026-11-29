@@ -3,12 +3,14 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <psapi.h>
+#include "../../extensions/smart-shelf/native_visuals.h"
 
 typedef void (*Event)(void *,uint32_t);
 typedef int (*Drop)(void *,const void *,size_t);
 typedef struct {
     HWND window; void *target,*user; Event event; Drop drop;
     uint32_t count,selected,expanded,drop_ready;
+    ShelfTrack expansion,opacity;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -18,6 +20,16 @@ static int reject(void *ctx,const void *paths,size_t n) {
 }
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"FAIL line %d\n",__LINE__);return 1; } } while(0)
 int main(void) {
+    ShelfTrack track={0};
+    shelf_retarget(&track,1.0f,100,210,1);
+    CHECK(track.active&&track.current==0.0f);
+    CHECK(shelf_advance(&track,160,210)&&track.current>0.0f&&track.current<1.0f);
+    float before_reverse=track.current;
+    shelf_retarget(&track,0.0f,160,210,1);
+    CHECK(track.current==before_reverse&&track.active);
+    CHECK(shelf_advance(&track,370,210)&&!track.active&&track.current==0.0f);
+    shelf_retarget(&track,1.0f,400,210,0);
+    CHECK(!track.active&&track.current==1.0f);
     HDESK desktop=CreateDesktopW(L"PulseShelfNativeFixture",NULL,NULL,0,DESKTOP_CREATEWINDOW|DESKTOP_READOBJECTS|DESKTOP_WRITEOBJECTS|DESKTOP_SWITCHDESKTOP,NULL);
     CHECK(desktop!=NULL);
     CHECK(SetThreadDesktop(desktop));
@@ -28,6 +40,8 @@ int main(void) {
         s.count=5;shelf_island_update(&s);
         SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         CHECK(s.expanded==1);
+        SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        CHECK(s.expanded==0);
         CHECK(shelf_island_close(&s));
         CHECK(!s.window&&!s.target);
     }
