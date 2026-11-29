@@ -6,6 +6,7 @@ const builtin = @import("builtin");
 const abi = @import("pulse_abi");
 const host_mod = @import("pulse_host");
 const commands = @import("pulse_commands");
+const ui = @import("pulse_ui_model");
 const context = @import("pulse_context");
 const diag = @import("pulse_diagnostics");
 const async_host = @import("pulse_async_host");
@@ -37,7 +38,12 @@ const Instance = struct {
     tray: ?raw.PulseTrayV1 = null,
     tray_sub: raw.PulseTraySubscription = 0,
     tray_count: u32 = 0,
-    tray_hidden: bool = true,
+    tray_hidden: bool = false,
+    tray_status: abi.Status = abi.ok,
+    tray_snapshot_ready: bool = false,
+    pages: ?raw.PulseSettingsPagesV1 = null,
+    page: u64 = 0,
+    panel: ?ui.Panel = null,
     legacy: prefs.Legacy,
     task: ?async_host.Task = null,
     command_id: commands.CommandId = 0,
@@ -144,6 +150,114 @@ fn trayCommandDescriptor(self: *Instance, title: []const u8) commands.Descriptor
     return descriptor;
 }
 
+const settings_open = "share.settings.open";
+const settings_refresh = "share.settings.refresh";
+const settings_commands = [_]abi.StringView{ abi.view(settings_open), abi.view(settings_refresh) };
+
+const SettingsFrame = struct {
+    root: ui.Node = undefined,
+    nodes: [5]ui.Node = undefined,
+    tree: ui.Tree = undefined,
+    status: [256]u8 = undefined,
+
+    fn build(frame: *SettingsFrame, self: *const Instance) void {
+        const message = if (self.tray_status != abi.ok)
+            std.fmt.bufPrint(&frame.status, "Tray integration error / 暂存托盘接口错误: {d}", .{self.tray_status}) catch "Tray integration error"
+        else if (self.tray == null or self.tray_command_id == 0)
+            "Tray integration unavailable / 当前宿主不支持暂存托盘联动"
+        else if (!self.tray_snapshot_ready)
+            "Waiting for tray status / 等待暂存托盘状态"
+        else if (self.tray_count == 0)
+            "Tray empty; send command hidden / 暂存托盘为空，发送命令自动隐藏"
+        else
+            std.fmt.bufPrint(&frame.status, "Tray: {d} available / 暂存托盘可用项目：{d}", .{ self.tray_count, self.tray_count }) catch "Tray available";
+        frame.nodes = .{
+            ui.text("Pulse Share / 文件共享"),
+            ui.text("Pairing, network and transfer preferences are managed in Share. 配对、网络与传输设置由独立 Share 程序管理。"),
+            ui.text(message),
+            ui.button("Open Share / 打开 Share", settings_open),
+            ui.button("Refresh tray status / 刷新托盘状态", settings_refresh),
+        };
+        const ids = [_][]const u8{ "share.settings.heading", "share.settings.description", "share.settings.tray", settings_open, settings_refresh };
+        for (&frame.nodes, ids) |*node, id| node.id = abi.view(id);
+        frame.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
+        frame.nodes[3].kind = .{ .present = 1, .value = abi.view("primary") };
+        frame.nodes[4].enabled = .{ .present = 1, .value = @intFromBool(self.tray != null and self.tray_command_id != 0) };
+        frame.root = ui.node(ui.NodeKind.stack);
+        frame.root.id = abi.view("share.settings.root");
+        frame.root.gap = .{ .present = 1, .value = 12 };
+        ui.withChildren(&frame.root, &frame.nodes);
+        frame.tree = std.mem.zeroes(ui.Tree);
+        frame.tree.size = @sizeOf(ui.Tree);
+        frame.tree.root = &frame.root;
+        frame.tree.commands = &settings_commands;
+        frame.tree.command_count = settings_commands.len;
+    }
+};
+
+fn refreshSettings(self: *Instance) void {
+    if (!self.active or self.panel == null) return;
+    var frame: SettingsFrame = undefined;
+    frame.build(self);
+    self.panel.?.update(&frame.tree) catch |err| diag.status("share-settings-update", @intFromError(err));
+}
+
+fn onSettingsCommand(user: ?*anyopaque, page: u64, command: abi.StringView) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    if (!self.active or self.destroyed or page != self.page or self.panel == null) return;
+    const id = abi.slice(command) orelse return;
+    if (std.mem.eql(u8, id, settings_open)) {
+        // Explicit settings launch never implicitly stages current tray files.
+        launchWithSelection(self, .{});
+    } else if (std.mem.eql(u8, id, settings_refresh)) {
+        if (self.tray) |tray| {
+            const status = tray.snapshot.?(tray.context, &onTraySnapshot, self);
+            if (status != abi.ok) {
+                self.tray_status = status;
+                self.tray_snapshot_ready = false;
+                self.tray_count = 0;
+                diag.status("share-tray-snapshot", status);
+                syncTrayCommand(self);
+                refreshSettings(self);
+            }
+        }
+    }
+}
+
+fn closeSettings(self: *Instance) host_mod.Error!void {
+    if (self.page == 0) return;
+    const pages = self.pages orelse return error.State;
+    const remove = pages.remove orelse return error.Unavailable;
+    host_mod.mapStatus(remove(pages.context, self.page)) catch |err| if (err != error.State) return err;
+    self.page = 0;
+    self.panel = null;
+    self.pages = null;
+}
+
+fn openSettings(self: *Instance) host_mod.Error!void {
+    if (self.page != 0) try closeSettings(self);
+    const pages = (try self.host.queryOptional(raw.PulseSettingsPagesV1, raw.PULSE_SETTINGS_PAGES_INTERFACE_NAME, raw.PULSE_SETTINGS_PAGES_VERSION_1)) orelse return;
+    const create = pages.create orelse return error.Unavailable;
+    const query = pages.query orelse return error.Unavailable;
+    if (pages.remove == null) return error.Unavailable;
+    var frame: SettingsFrame = undefined;
+    frame.build(self);
+    var page: u64 = 0;
+    const status = create(pages.context, abi.view("Pulse Share"), &frame.tree, &page);
+    if (status != abi.ok) diag.status("share-settings-create", status);
+    try host_mod.mapStatus(status);
+    if (page == 0) return error.State;
+    self.pages = pages;
+    self.page = page;
+    errdefer closeSettings(self) catch |err| diag.status("share-settings-cleanup", @intFromError(err));
+    var model = std.mem.zeroes(ui.TableV1);
+    try host_mod.mapStatus(query(pages.context, page, abi.view(ui.interface_name), ui.version_1, &model, @sizeOf(ui.TableV1)));
+    if (model.size < @sizeOf(ui.TableV1) or model.version < ui.version_1) return error.Abi;
+    if (model.update == null or model.subscribe_command == null) return error.Unavailable;
+    self.panel = .{ .table = model, .id = page };
+    for (settings_commands) |command| _ = try self.panel.?.subscribeCommand(abi.slice(command).?, &onSettingsCommand, self);
+}
+
 fn syncTrayCommand(self: *Instance) void {
     const v2 = self.commands_v2 orelse return;
     if (self.tray_command_id == 0) return;
@@ -151,8 +265,12 @@ fn syncTrayCommand(self: *Instance) void {
     const update = v2.update_command orelse return;
     if (!self.active or self.tray_count == 0) {
         if (!self.tray_hidden) {
-            if (set_flags(v2.context, self.tray_command_id, raw.PULSE_COMMAND_HIDDEN) == abi.ok) {
+            const status = set_flags(v2.context, self.tray_command_id, raw.PULSE_COMMAND_HIDDEN);
+            if (status == abi.ok) {
                 self.tray_hidden = true;
+            } else {
+                self.tray_status = status;
+                diag.status("share-tray-hide", status);
             }
         }
         return;
@@ -160,19 +278,29 @@ fn syncTrayCommand(self: *Instance) void {
     var title_buf: [128]u8 = undefined;
     const title = std.fmt.bufPrint(&title_buf, "Pulse Share: 发送暂存托盘 ({d} 项)", .{self.tray_count}) catch tray_default_title;
     var desc = trayCommandDescriptor(self, title);
-    _ = update(v2.context, self.tray_command_id, &desc);
-    if (self.tray_hidden) {
-        if (set_flags(v2.context, self.tray_command_id, 0) == abi.ok) {
-            self.tray_hidden = false;
-        }
+    const status = update(v2.context, self.tray_command_id, &desc);
+    if (status != abi.ok) {
+        self.tray_status = status;
+        diag.status("share-tray-update", status);
+        return;
+    }
+    // V1-prefix update replaces the descriptor and clears its flags.
+    self.tray_hidden = false;
+    const shown = set_flags(v2.context, self.tray_command_id, 0);
+    if (shown != abi.ok) {
+        self.tray_status = shown;
+        diag.status("share-tray-show", shown);
     }
 }
 
 fn onTraySnapshot(user: ?*anyopaque, snapshot: [*c]const raw.PulseTraySnapshot) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.active) return;
+    self.tray_status = abi.ok;
+    self.tray_snapshot_ready = true;
     self.tray_count = countUsableTray(snapshot);
     syncTrayCommand(self);
+    refreshSettings(self);
 }
 
 fn result(ctx: *const raw.PulseTaskContext, text: []const u8) void {
@@ -271,11 +399,13 @@ fn unsubscribeTray(self: *Instance) host_mod.Error!void {
     };
     self.tray_sub = 0;
     self.tray_count = 0;
+    self.tray_snapshot_ready = false;
 }
 
 fn activate(raw_instance: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_instance orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
+    if (self.active) return abi.ok;
     self.active = true;
     self.legacy.open() catch |err| diag.status("share-legacy-preferences", @intFromError(err));
     if (self.tray == null) {
@@ -290,20 +420,24 @@ fn activate(raw_instance: ?*anyopaque) callconv(.c) abi.Status {
     if (self.tray) |tray| {
         if (self.tray_sub == 0) {
             var sub: raw.PulseTraySubscription = 0;
-            if (tray.subscribe.?(tray.context, &onTraySnapshot, self, &sub) == abi.ok and sub != 0) {
+            const status = tray.subscribe.?(tray.context, &onTraySnapshot, self, &sub);
+            if (status == abi.ok and sub != 0) {
                 self.tray_sub = sub;
             } else {
-                diag.event("share-tray-subscribe-failed");
+                self.tray_status = if (status == abi.ok) abi.error_state else status;
+                diag.status("share-tray-subscribe-failed", self.tray_status);
             }
         }
     }
     syncTrayCommand(self);
+    openSettings(self) catch |err| diag.status("share-settings-open", @intFromError(err));
     return abi.ok;
 }
 
 fn deactivate(raw_instance: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw_instance orelse return));
     self.active = false;
+    closeSettings(self) catch |err| diag.status("share-settings-remove", @intFromError(err));
     unsubscribeTray(self) catch |err| diag.status("share-tray-unsubscribe", @intFromError(err));
     syncTrayCommand(self);
     if (self.task) |*task| task.cancel() catch |err| diag.status("share-desktop-cancel", @intFromError(err));
@@ -315,6 +449,10 @@ fn destroy(raw_instance: ?*anyopaque) callconv(.c) void {
     self.active = false;
     self.destroyed = true;
     var retained = false;
+    closeSettings(self) catch |err| {
+        diag.status("share-settings-destroy", @intFromError(err));
+        retained = true;
+    };
 
     // Always attempt every independent teardown step so a failure in one
     // host handle never strands commands, preference requests, or tasks.
@@ -352,7 +490,7 @@ fn destroy(raw_instance: ?*anyopaque) callconv(.c) void {
         task.retireAtHostDestroy();
         self.task = null;
     }
-    if (retained or self.tray_sub != 0 or self.tray_command_id != 0 or self.command_id != 0 or self.legacy.hasPending()) {
+    if (retained or self.page != 0 or self.tray_sub != 0 or self.tray_command_id != 0 or self.command_id != 0 or self.legacy.hasPending()) {
         diag.event("share-destroy-retained-for-safety");
         return;
     }
@@ -394,8 +532,12 @@ export fn PulsePluginEntryV1(host_ptr: ?*const abi.HostV1, out_ptr: ?*abi.Plugin
                 if (table.register(&tray_desc)) |tray_id| {
                     if (tray_id != 0) {
                         self.tray_command_id = tray_id;
-                        _ = v2.set_command_flags.?(v2.context, tray_id, raw.PULSE_COMMAND_HIDDEN);
-                        self.tray_hidden = true;
+                        const status = v2.set_command_flags.?(v2.context, tray_id, raw.PULSE_COMMAND_HIDDEN);
+                        self.tray_hidden = status == abi.ok;
+                        if (status != abi.ok) {
+                            self.tray_status = status;
+                            diag.status("share-tray-initial-hide", status);
+                        }
                     }
                 } else |_| {}
             }
@@ -463,6 +605,13 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
         enable_v2: bool = true,
         enable_tray: bool = true,
         fail_tray_unsub: bool = false,
+        fail_update: bool = false,
+        page_created: usize = 0,
+        page_removed: usize = 0,
+        page_updated: usize = 0,
+        page_subscribed: usize = 0,
+        open_cb: ui.ClickFn = null,
+        open_user: ?*anyopaque = null,
         next_cmd: u64 = 100,
         registered: usize = 0,
         unregistered: usize = 0,
@@ -503,6 +652,7 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             if (id == 0 or desc == null) return abi.error_argument;
             self.updated += 1;
+            if (self.fail_update) return abi.error_permission;
             if (abi.slice(desc.?.title)) |t| {
                 const n = @min(t.len, self.last_title.len);
                 @memcpy(self.last_title[0..n], t[0..n]);
@@ -562,6 +712,57 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
         fn taskRelease(_: ?*anyopaque, _: raw.PulseTaskId) callconv(.c) abi.Status {
             return abi.ok;
         }
+        fn checkTree(tree: [*c]const ui.Tree) bool {
+            if (tree == null or tree.*.size != @sizeOf(ui.Tree) or tree.*.root == null or tree.*.command_count != 2) return false;
+            const root = tree.*.root.*;
+            if (root.children.present == 0 or root.children.count != 5 or root.children.data == null) return false;
+            const nodes = root.children.data[0..5];
+            return nodes[3].type == ui.NodeKind.button and nodes[3].kind.present == 1 and nodes[3].role.present == 0 and
+                std.mem.eql(u8, abi.slice(nodes[3].command.value) orelse "", settings_open) and
+                nodes[4].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[4].command.value) orelse "", settings_refresh);
+        }
+        fn pageCreate(ctx: ?*anyopaque, _: abi.StringView, tree: [*c]const ui.Tree, out: [*c]u64) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (out == null or !checkTree(tree)) return abi.error_argument;
+            self.page_created += 1;
+            out.* = 800;
+            return abi.ok;
+        }
+        fn pageUpdate(ctx: ?*anyopaque, page: u64, tree: [*c]const ui.Tree) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 800 or !checkTree(tree)) return abi.error_argument;
+            self.page_updated += 1;
+            return abi.ok;
+        }
+        fn pageSubscribe(ctx: ?*anyopaque, page: u64, command: abi.StringView, callback: ui.ClickFn, user: ?*anyopaque, out: [*c]u64) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 800 or out == null or callback == null) return abi.error_argument;
+            self.page_subscribed += 1;
+            if (std.mem.eql(u8, abi.slice(command) orelse "", settings_open)) {
+                self.open_cb = callback;
+                self.open_user = user;
+            }
+            out.* = @intCast(self.page_subscribed);
+            return abi.ok;
+        }
+        fn pageQuery(ctx: ?*anyopaque, page: u64, name: abi.StringView, version: u32, out: ?*anyopaque, size: u32) callconv(.c) abi.Status {
+            if (page != 800 or version != ui.version_1 or size < @sizeOf(ui.TableV1) or !std.mem.eql(u8, abi.slice(name) orelse "", ui.interface_name)) return abi.error_argument;
+            const dst: *ui.TableV1 = @ptrCast(@alignCast(out orelse return abi.error_argument));
+            dst.* = std.mem.zeroes(ui.TableV1);
+            dst.size = @sizeOf(ui.TableV1);
+            dst.version = ui.version_1;
+            dst.context = ctx;
+            dst.update = &pageUpdate;
+            dst.subscribe_command = &pageSubscribe;
+            return abi.ok;
+        }
+        fn pageRemove(ctx: ?*anyopaque, page: u64) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (page != 800) return abi.error_argument;
+            self.page_removed += 1;
+            self.open_cb = null;
+            return abi.ok;
+        }
         fn query(ctx: ?*anyopaque, name: abi.StringView, version: u32, out: ?*anyopaque, size: u32) callconv(.c) abi.Status {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             const n = abi.slice(name) orelse return abi.error_argument;
@@ -579,6 +780,13 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
                     dst.* = .{ .size = @sizeOf(raw.PulseCommandsV1), .version = 1, .context = self, .register_command = &regCmd, .unregister_command = &unregCmd };
                     return abi.ok;
                 }
+            }
+            if (std.mem.eql(u8, n, raw.PULSE_SETTINGS_PAGES_INTERFACE_NAME) and version == 1) {
+                if (!self.enable_v2) return abi.error_unavailable;
+                if (size < @sizeOf(raw.PulseSettingsPagesV1)) return abi.error_abi;
+                const dst: *raw.PulseSettingsPagesV1 = @ptrCast(@alignCast(out.?));
+                dst.* = .{ .size = @sizeOf(raw.PulseSettingsPagesV1), .version = 1, .context = self, .create = &pageCreate, .query = &pageQuery, .remove = &pageRemove };
+                return abi.ok;
             }
             if (std.mem.eql(u8, n, raw.PULSE_TRAY_INTERFACE_NAME) and version == 1) {
                 if (!self.enable_tray) return abi.error_unavailable;
@@ -621,6 +829,8 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     try std.testing.expectEqual(@as(u32, raw.PULSE_COMMAND_HIDDEN), mock.last_flags);
     try std.testing.expectEqual(abi.ok, out.activate.?(out.instance));
     try std.testing.expectEqual(@as(usize, 1), mock.tray_subscribed);
+    try std.testing.expectEqual(@as(usize, 1), mock.page_created);
+    try std.testing.expectEqual(@as(usize, 2), mock.page_subscribed);
 
     // Non-empty tray snapshot unhides command and updates title with item count.
     const entries = [_]raw.PulseTrayEntry{
@@ -628,8 +838,13 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
         .{ .item_id = 2, .batch_id = 1, .size_bytes = 24, .flags = 0, .reserved = 0, .path = abi.view("C:\\demo\\b.bin"), .name = abi.view("b.bin") },
     };
     const snap = raw.PulseTraySnapshot{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 2, .revision = 1, .total_bytes = 36, .entries = &entries };
+    mock.fail_update = true;
+    mock.tray_sub_cb.?(mock.tray_sub_user, &snap);
+    try std.testing.expectEqual(@as(u32, raw.PULSE_COMMAND_HIDDEN), mock.last_flags);
+    mock.fail_update = false;
     mock.tray_sub_cb.?(mock.tray_sub_user, &snap);
     try std.testing.expectEqual(@as(u32, 0), mock.last_flags);
+    try std.testing.expectEqual(@as(usize, 2), mock.page_updated);
     try std.testing.expect(std.mem.indexOf(u8, mock.last_title[0..mock.last_title_len], "2 项") != null);
 
     // Invoking tray command reads snapshot and encodes handoff payload cleanly.
@@ -640,6 +855,9 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     const decoded = try handoff.Selection.decode(inst.payload[0..inst.payload_len]);
     try std.testing.expectEqual(@as(u32, 2), decoded.count);
     try std.testing.expectEqualStrings("C:\\demo\\a.bin|C:\\demo\\b.bin", decoded.paths);
+    mock.open_cb.?(mock.open_user, 800, abi.view(settings_open));
+    try std.testing.expectEqual(@as(usize, 2), mock.task_started);
+    try std.testing.expectEqual(@as(u32, 0), (try handoff.Selection.decode(inst.payload[0..inst.payload_len])).count);
 
     // Empty tray hides command again.
     const empty_snap = raw.PulseTraySnapshot{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 0, .revision = 2, .total_bytes = 0, .entries = null };
@@ -651,6 +869,7 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     // until retry succeeds without double-unregistering already freed commands.
     mock.fail_tray_unsub = true;
     out.destroy.?(out.instance);
+    try std.testing.expectEqual(@as(usize, 1), mock.page_removed);
     try std.testing.expectEqual(@as(usize, 2), mock.unregistered);
     try std.testing.expect(inst.destroyed and inst.task == null);
     try std.testing.expectEqual(abi.error_state, out.activate.?(out.instance));

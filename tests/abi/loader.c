@@ -261,6 +261,9 @@ static int inspect_settings_node(const PulseUiModelNode *node, unsigned depth,
             !(equals(node->kind.value, "standard") || equals(node->kind.value, "primary") ||
               equals(node->kind.value, "danger") || equals(node->kind.value, "transparent"))) return 0;
     }
+    if (node->type == PULSE_UI_MODEL_EMPTY_STATE &&
+        (node->detail.present || !node->text.present || !node->message.present ||
+         !node->message.value.length)) return 0;
     if (node->type == PULSE_UI_MODEL_TEXT_INPUT &&
         (!node->text.present || !node->text.value.length || !node->state.present)) return 0;
     if (node->children.present) {

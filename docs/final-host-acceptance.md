@@ -62,3 +62,9 @@ preview release is pending.
 ### Reuse of accepted evidence
 
 Stable promotion can use an exact signed numeric or prerelease candidate from the release workflow. Only Markdown documentation differences under docs/ between its ancestor commit and the promotion checkout are automatically admitted. Keep the original tested SHA and package/signature hashes; prior unaffected individual host case evidence remains reusable, but code/SDK/dependency/workflow changes require a fresh candidate and affected-case retest. No full redundant manual matrix for unchanged functions; do not attest to unperformed cases.
+
+### 2026-11-29 targeted owner retest
+
+Run `46164665185` / `cbbbfa4d4c2afbe10186af106ab9c7aad8822888` passed CI/signing; owner reports VCS settings still cannot open and Share host context-menu tab cannot open. VCS empty project state used `detail`, which the pinned host rejects for `emptyState` (use `message`). Share host configuration tab is distinct from the desktop app and its actual file-menu command; status remains unresolved pending installed-host evidence. Screenshot showed unsigned local installation; exact installed package hashes and signature state not independently verified. Do not promote this run as fully accepted.
+
+Share follow-up: owner screenshot shows the host menu configuration under Common Settings and an intentionally hidden empty-tray command. Add a distinct native Share settings page so the host can expose both tabs, with a standalone launch button and tray state/diagnostics. Keep dynamic hiding. Targeted real-host verification remains pending.

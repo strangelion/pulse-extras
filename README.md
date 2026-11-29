@@ -1,8 +1,10 @@
 # Pulse Extras
 
+**English** | [简体中文](README-CN.md)
+
 Independent modular native extensions for [Pulse File Manager](https://github.com/jimmgreen/pulse).
 
-面向 Pulse 文件管理器的独立社区增强包集合，以 Zig 为主要语言，优先考虑轻量构建、C ABI 兼容、回归测试与宿主安全。
+Primarily written in Zig, with an emphasis on lightweight builds, C ABI compatibility, regression testing, and host safety.
 
 ## Status
 
