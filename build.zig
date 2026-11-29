@@ -1059,7 +1059,7 @@ fn isHexDigest(value: []const u8) bool {
 }
 
 fn addShelfNative(b: *std.Build, module: *std.Build.Module) void {
-    module.addCSourceFile(.{ .file = b.path("extensions/smart-shelf/win32_surface.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
+    module.addCSourceFiles(.{ .files = &.{ "extensions/smart-shelf/win32_surface.c", "extensions/smart-shelf/island_win32.c" }, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32", "ole32", "shell32", "uuid" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
     module.link_libc = true;
 }

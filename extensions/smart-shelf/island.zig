@@ -1,0 +1,39 @@
+//! Native island owns one HWND and one optional OLE drop target. The Zig
+//! provider callback is borrowed until synchronous close; no idle polling.
+const std = @import("std");
+const builtin = @import("builtin");
+const abi = @import("pulse_abi");
+
+pub const Event = *const fn (?*anyopaque, u32) callconv(.c) void;
+pub const Drop = *const fn (?*anyopaque, [*]const abi.StringView, usize) callconv(.c) c_int;
+
+pub const Island = extern struct {
+    window: ?*anyopaque = null,
+    target: ?*anyopaque = null,
+    user: ?*anyopaque = null,
+    event: ?Event = null,
+    drop: ?Drop = null,
+    count: u32 = 0,
+    selected: u32 = 0,
+    expanded: u32 = 0,
+    drop_ready: u32 = 0,
+
+    pub fn open(self: *Island) bool {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
+        return shelf_island_open(self) != 0;
+    }
+
+    pub fn close(self: *Island) bool {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return true;
+        return shelf_island_close(self) != 0;
+    }
+
+    pub fn update(self: *Island) void {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return;
+        shelf_island_update(self);
+    }
+};
+
+extern fn shelf_island_open(*Island) c_int;
+extern fn shelf_island_close(*Island) c_int;
+extern fn shelf_island_update(*Island) void;

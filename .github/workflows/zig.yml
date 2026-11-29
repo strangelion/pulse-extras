@@ -315,6 +315,15 @@ jobs:
       - name: Build isolated experimental Smart Shelf DLL
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
         run: zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
+      - name: Exercise Smart Shelf native island on isolated desktop
+        if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/island_win32.c tests/shelf/island_win32.c -luser32 -lgdi32 -lcomctl32 -lole32 -lshell32 -luuid -lpsapi -o zig-out/smart-shelf/island-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./zig-out/smart-shelf/island-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Inventory experimental Smart Shelf native stack frames
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         shell: bash

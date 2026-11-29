@@ -27,6 +27,8 @@ const shelf = @import("pulse_shelf");
 const native = @import("win32_surface.zig");
 const dual = shelf.geometry.dual;
 const profile = @import("profile.zig");
+const island_mod = @import("island.zig");
+const action_sdk = @import("action_sdk.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -45,6 +47,7 @@ const action_save_profile = "shelf.profile_save";
 const action_load_profile = "shelf.profile_load";
 const action_export_profile = "shelf.profile_export";
 const action_import_profile = "shelf.profile_import";
+const action_island = "shelf.island";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -62,6 +65,7 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_load_profile),
     abi.view(action_export_profile),
     abi.view(action_import_profile),
+    abi.view(action_island),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -70,7 +74,7 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [20]ui_model.Node = undefined,
+    nodes: [21]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     tree: ui_model.Tree = undefined,
@@ -165,6 +169,7 @@ const PanelFrame = struct {
         self.nodes[17] = ui_model.button("恢复已保存设置 / Load profile", action_load_profile);
         self.nodes[18] = ui_model.button("导出配置到剪贴板 / Export profile", action_export_profile);
         self.nodes[19] = ui_model.button("从剪贴板导入配置 / Import profile", action_import_profile);
+        self.nodes[20] = ui_model.button(if (inst.island.window == null) "打开灵动架 / Open island" else "关闭灵动架 / Close island", action_island);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -186,6 +191,7 @@ const PanelFrame = struct {
             action_load_profile,
             action_export_profile,
             action_import_profile,
+            action_island,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -240,6 +246,7 @@ pub const Instance = struct {
     wheel_layout: ?dual.Layout = null,
     wheel_ticket: shelf.model.SelectionTicket = .{},
     native_surface: native.Surface = .{},
+    island: island_mod.Island = .{},
     edit_slot: usize = 0,
 
     status_buf: [256]u8 = @splat(0),
@@ -297,6 +304,37 @@ pub const Instance = struct {
             else => return,
         }
         self.refreshPanel();
+    }
+
+    fn updateIsland(self: *Instance) void {
+        self.island.count = @intCast(self.tray_view.items.len);
+        self.island.selected = @intCast(self.selection.count);
+        self.island.drop_ready = @intFromBool(self.active and self.tray != null and self.tray.?.collect != null);
+        self.island.update();
+    }
+
+    fn toggleIsland(self: *Instance) void {
+        if (self.island.window != null) {
+            if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
+        } else {
+            self.island.user = self;
+            self.island.event = &onIslandEvent;
+            self.island.drop = &onIslandDrop;
+            self.updateIsland();
+            if (!self.island.open()) self.setStatus("原生灵动架不可用");
+        }
+        self.refreshPanel();
+    }
+
+    fn dispatchLocal(self: *Instance, id: []const u8) bool {
+        const action = action_sdk.Action.parse(id) orelse return false;
+        if (!self.active or self.destroyed or !self.evaluateAction(id).enabled) return false;
+        switch (action) {
+            .copy_path => self.executeCopyPath(),
+            .select_next => self.executeSelectNext(),
+            .refresh => self.executeRefresh(),
+        }
+        return true;
     }
 
     fn closeWheel(self: *Instance) void {
@@ -503,6 +541,7 @@ pub const Instance = struct {
 
     fn refreshPanel(self: *Instance) void {
         if (!self.active or self.destroyed) return;
+        self.updateIsland();
         const panel = &(self.panel orelse return);
         self.panel_frame.build(self);
         panel.update(&self.panel_frame.tree) catch |err| {
@@ -657,6 +696,7 @@ pub const Instance = struct {
 
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.closeWheel();
+        if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         var first_err: ?host_mod.Error = null;
         if (self.panel) |*panel| {
             for (&self.panel_subs) |*sub| {
@@ -763,6 +803,33 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
     };
 }
 
+fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    if (!self.active or self.destroyed or self.panel == null) return;
+    if (event == 1) self.openWheel();
+}
+
+fn onIslandDrop(user: ?*anyopaque, paths: [*]const abi.StringView, count: usize) callconv(.c) c_int {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return 0));
+    if (!self.active or self.destroyed or self.island.window == null or count == 0 or count > 256) return 0;
+    const tray = self.tray orelse return 0;
+    if (!action_sdk.validateDrop(paths[0..count])) {
+        self.setStatus("拒绝无效、网络或设备路径");
+        self.refreshPanel();
+        return 0;
+    }
+    // Explicit user drop is a reference-collection request only. The host
+    // owns admission and future transfer. Never open or move these files here.
+    tray_mod.collectCopy(tray, paths[0..count]) catch {
+        self.setStatus("宿主拒绝暂存请求");
+        self.refreshPanel();
+        return 0;
+    };
+    self.setStatus("已向宿主提交暂存请求");
+    self.refreshPanel();
+    return 1;
+}
+
 fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32 {
     const self: *Instance = @ptrCast(@alignCast(user orelse return -1));
     if (!self.active or self.destroyed or self.panel == null or self.reducer.surface == .hidden) return -1;
@@ -783,13 +850,8 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     if (std.mem.eql(u8, id, action_copy_path)) {
         _ = self.wheel_ticket.revalidateForSurface(self.owner_epoch, self.reducer.surface_generation, &self.tray_view) catch return -1;
         if (!std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
-        self.executeCopyPath();
-    } else if (std.mem.eql(u8, id, action_select_next)) {
-        self.executeSelectNext();
-    } else if (std.mem.eql(u8, id, action_refresh)) {
-        self.executeRefresh();
     }
-    return 0;
+    return if (self.dispatchLocal(id)) 0 else -1;
 }
 
 fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) callconv(.c) void {
@@ -804,6 +866,8 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.executeSelectNext();
     } else if (std.mem.eql(u8, id, action_refresh)) {
         self.executeRefresh();
+    } else if (std.mem.eql(u8, id, action_island)) {
+        self.toggleIsland();
     } else if (std.mem.eql(u8, id, action_wheel)) {
         self.openWheel();
     } else if (std.mem.eql(u8, id, action_inner)) {
@@ -835,7 +899,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
-    if (self.panel != null or self.native_surface.window != null or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -900,7 +964,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.panel != null or self.native_surface.window != null or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }
@@ -1370,4 +1434,8 @@ test "Smart Shelf dual-ring settings bind real actions and preserve hidden slots
     mock.clickPanelCommand(action_lines);
     try std.testing.expect(!inst.wheel_config.separators);
     try std.testing.expect(inst.native_surface.window == null);
+}
+
+test "Smart Shelf action SDK policy is included in adapter regression" {
+    std.testing.refAllDecls(action_sdk);
 }

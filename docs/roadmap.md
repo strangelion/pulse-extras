@@ -646,3 +646,5 @@ measurements remain one final acceptance round, not code CI evidence.
 ### Host integration hardening (cross-product, 2026-11-29)
 
 Owner-reported VCS real-host defects motivated common path classification and terminal polling primitives, plus explicit lifecycle rules in AGENTS.md. Share uses the common parser and retires its desktop worker only after capturing terminal state. VCS local repair is not yet verified against the remote source; integrate the shared interfaces after reconciling its exact commit. Required code CI on the combined revision and installed-host lifecycle acceptance remain open. See [host lifecycle](host-lifecycle.md).
+
+Smart Shelf: experimental dual-ring and profile persistence are in source; native island/OLE and typed owner-local dispatch added in the current slice. External SDK, isolated Lua runtime, complete motion integration and consolidated real-host acceptance are not complete. Quicker compatibility is deferred until those requirements are satisfied.
