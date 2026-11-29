@@ -266,3 +266,7 @@ simulates link interruption without destroying the fixture's interface addresses
 ## 2026-11-28 candidate smoke feedback
 
 Owner reports no Share problems in the performed real-host smoke checks for [run 46159476532](https://github.com/strangelion/pulse-extras/actions/runs/46159476532), source `857f9315af6552e3976c66d3445d39fee4dc5064`. Individual operations, installed archive/host identity and physical peer/network evidence were not supplied. Record this as limited positive smoke evidence, not a full two-device or protocol HOST PASS. No redundant retest of unchanged CI-covered cases; representative real-device transfers remain separately recorded.
+
+### Pulse adapter settings and tray menu
+
+The native settings page opens the standalone Share application without implicitly adding files, and shows tray availability, count or host error. The host's separate context-menu tab configures placement/visibility. Empty or unavailable tray intentionally hides the send-tray command; a nonempty usable tray updates its count. Check one ordinary file right-click, add one tray item, observe visibility/count, clear it and verify hidden again. No full network acceptance repeat required for this UI-only change. Settings page removal must invalidate callbacks before instance release.
