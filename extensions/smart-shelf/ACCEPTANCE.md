@@ -23,3 +23,5 @@ local acceptance workspace. Report unsupported behavior separately. No pass
 claim until the installed candidate is exercised.
 
 Animation acceptance: record a rapid expand/collapse reversal mid-transition, a wheel hover pass across consecutive sectors, press/cancel behavior, reduced-motion/high-contrast behavior, and verify no timer-driven repaint after settling. Compare GDI/USER object counts after repeated transitions. GPU acceleration is not assumed.
+
+S1 additions: visual editor clicks must never execute an action; legacy and V2 profile migration, picker cancel/failure/no-overwrite, local-only imported trigger, hotkey conflict and retirement, middle button scoped to island, keyboard navigation, motion/theme/opacity/icon changes, drag enter/leave/submission vs failure and clipboard result feedback. Confirm no callback remains after deactivation. Full UIA and outbound drag are separate incomplete gates.

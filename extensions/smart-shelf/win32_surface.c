@@ -23,6 +23,7 @@ typedef struct {
     HWND window; void *user; Callback callback; Frame frame; int32_t hover,pressed;
     ShelfTrack hover_track;
     float hover_from[33],hover_weights[33];
+    ShelfVisual visual;uint32_t edit_mode;
 } Surface;
 
 int shelf_native_metrics(Metrics *out) {
@@ -86,7 +87,7 @@ static void paint(Surface *s,HWND w) {
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)) high=(hc.dwFlags&HCF_HIGHCONTRASTON)!=0;
     COLORREF inner=high?GetSysColor(COLOR_WINDOW):RGB(63,116,155);
     COLORREF outer=high?GetSysColor(COLOR_WINDOW):RGB(65,75,92);
-    COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):RGB(92,140,186);
+    COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):shelf_accent(s->visual);
     COLORREF inactive=high?GetSysColor(COLOR_BTNFACE):RGB(49,55,66);
     RECT bounds={0,0,f->width,f->height};
     HBRUSH base_brush=CreateSolidBrush(outer);
@@ -146,7 +147,7 @@ static int hit(Surface *s,LPARAM lp) {
     return valid_slot(&s->frame,i) && s->frame.slots[i].enabled?i:-1;
 }
 static void sample_hover(Surface *s,uint64_t now) {
-    (void)shelf_advance(&s->hover_track,now,90);
+    (void)shelf_advance(&s->hover_track,now,shelf_duration(s->visual,90));
     float p=shelf_unit(s->hover_track.current);
     for(int j=0;j<=CENTER;j++) {
         float target=j==s->hover?1.0f:0.0f;
@@ -155,12 +156,13 @@ static void sample_hover(Surface *s,uint64_t now) {
 }
 static void hover(Surface *s,HWND w,int i) {
     if(s->hover==i) return;
+    if(i>=0&&i<=CENTER) SetWindowTextW(w,s->frame.slots[i].label);
     uint64_t now=GetTickCount64();
     sample_hover(s,now);
     for(int j=0;j<=CENTER;j++) s->hover_from[j]=s->hover_weights[j];
     s->hover=i;
     shelf_snap(&s->hover_track,0.0f);
-    shelf_retarget(&s->hover_track,1.0f,now,90,shelf_motion_enabled());
+    shelf_retarget(&s->hover_track,1.0f,now,shelf_duration(s->visual,90),shelf_visual_motion(s->visual));
     if(s->hover_track.active&&!SetTimer(w,WHEEL_TIMER,16,NULL)) shelf_snap(&s->hover_track,1.0f);
     sample_hover(s,now);InvalidateRect(w,NULL,FALSE);
 }
@@ -182,13 +184,13 @@ int shelf_native_animations(void) {
 }
 static void animate(Surface *s,HWND w) {
     int alpha=s->callback?s->callback(s->user,2,0,0):-1;
-    int enabled=shelf_motion_enabled();
+    int enabled=shelf_visual_motion(s->visual);
     if(!enabled) shelf_snap(&s->hover_track,1.0f);
     if(s->hover_track.active||!enabled) {
         sample_hover(s,GetTickCount64());InvalidateRect(w,NULL,FALSE);
     }
-    if(alpha<0||alpha>=255||!enabled) SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);
-    else SetLayeredWindowAttributes(w,0,(BYTE)(alpha<64?64:alpha),LWA_ALPHA);
+    if(alpha<0||alpha>=255||!enabled) SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,1.0f),LWA_ALPHA);
+    else SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,(float)(alpha<64?64:alpha)/255.0f),LWA_ALPHA);
     if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active) KillTimer(w,WHEEL_TIMER);
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
@@ -250,7 +252,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(s->window || !s->callback || s->frame.width<1 || s->frame.width>4096 ||
        s->frame.width!=s->frame.height || s->frame.inner_count<2 || s->frame.inner_count>N ||
        s->frame.outer_count<2 || s->frame.outer_count>N) return 0;
-    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",L"Smart Shelf",WS_POPUP,
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf",WS_POPUP,
         x,y,s->frame.width,s->frame.height,NULL,NULL,NULL,NULL);
     if(!w) return 0;
     s->window=w; s->hover=-1; s->pressed=-1;
@@ -264,8 +266,8 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(!SetWindowSubclass(w,proc,1,(DWORD_PTR)s)) {
         DestroyWindow(w); s->window=NULL; return 0;
     }
-    SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);
-    if(shelf_native_animations() && SetTimer(w,WHEEL_TIMER,16,NULL)) animate(s,w);
+    SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,1.0f),LWA_ALPHA);
+    if(shelf_visual_motion(s->visual) && SetTimer(w,WHEEL_TIMER,16,NULL)) animate(s,w);
     ShowWindow(w,SW_SHOW);
     SetForegroundWindow(w);
     SetFocus(w);
@@ -315,5 +317,52 @@ size_t shelf_profile_load(unsigned char *out,size_t cap,int clipboard) {
         }
     }
     CloseClipboard();
+    return result;
+}
+
+
+void shelf_native_repaint(Surface *s) {
+    if(s->window) InvalidateRect(s->window,NULL,FALSE);
+}
+
+/* Explicit picker result only. Refuse remote/device/reparse final targets,
+ * bound reads to 4 KiB, create a fresh export; never truncate existing files. */
+size_t shelf_profile_file(const unsigned char *path,size_t path_len,unsigned char *bytes,size_t n,int write_file) {
+    if(!path||!path_len||path_len>32768u||!bytes||!n||n>PROFILE_MAX) return 0;
+    WCHAR *wide=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,32768u*sizeof(WCHAR));
+    if(!wide) return 0;
+    int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)path,(int)path_len,wide,32700);
+    size_t result=0;
+    if(len<3||wide[1]!=L':'||wide[2]!=L'\\') goto done;
+    WCHAR root[4]={wide[0],L':',L'\\',0};
+    if(GetDriveTypeW(root)!=DRIVE_FIXED&&GetDriveTypeW(root)!=DRIVE_REMOVABLE) goto done;
+    /* Reject reparse components in the selected lexical path. This is not
+       a race-free directory sandbox; operate only on user-selected files. */
+    for(int j=3;j<=len;j++) if(wide[j]==L'\\'||j==len) {
+        WCHAR saved=wide[j];wide[j]=0;
+        DWORD attrs=GetFileAttributesW(wide);
+        wide[j]=saved;
+        if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)) goto done;
+        if((j<len||write_file)&&!(attrs&FILE_ATTRIBUTE_DIRECTORY)) goto done;
+    }
+    if(write_file) {
+        static const WCHAR name[]=L"\\SmartShelf.shelf-profile";
+        for(size_t j=0;j<sizeof(name)/sizeof(name[0]);j++) wide[len+j]=name[j];
+    }
+    HANDLE file=CreateFileW(wide,write_file?GENERIC_WRITE:GENERIC_READ,0,NULL,
+                           write_file?CREATE_NEW:OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if(file==INVALID_HANDLE_VALUE) goto done;
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD transferred=0;
+    if(GetFileType(file)==FILE_TYPE_DISK&&GetFileInformationByHandle(file,&info)&&
+       !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&info.nNumberOfLinks==1) {
+        if(write_file) {
+            if(WriteFile(file,bytes,(DWORD)n,&transferred,NULL)&&transferred==n&&FlushFileBuffers(file)) result=n;
+        } else if(info.nFileSizeHigh==0&&info.nFileSizeLow>0&&info.nFileSizeLow<=n&&
+                  ReadFile(file,bytes,info.nFileSizeLow,&transferred,NULL)&&transferred==info.nFileSizeLow) result=transferred;
+    }
+    CloseHandle(file);
+done:
+    HeapFree(GetProcessHeap(),0,wide);
     return result;
 }

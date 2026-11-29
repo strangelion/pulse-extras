@@ -30,6 +30,7 @@ const profile = @import("profile.zig");
 const island_mod = @import("island.zig");
 const action_sdk = @import("action_sdk.zig");
 const action_plan = @import("action_plan.zig");
+const pickers = @import("pulse_pickers_compat");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -50,6 +51,14 @@ const action_export_profile = "shelf.profile_export";
 const action_import_profile = "shelf.profile_import";
 const action_island = "shelf.island";
 const action_import_plan = "shelf.action_import";
+const action_file_import = "shelf.file_import";
+const action_file_export = "shelf.file_export";
+const action_editor = "shelf.editor";
+const action_motion = "shelf.motion";
+const action_theme = "shelf.theme";
+const action_opacity = "shelf.opacity";
+const action_trigger = "shelf.trigger";
+const action_icons = "shelf.icons";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -69,6 +78,14 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_import_profile),
     abi.view(action_island),
     abi.view(action_import_plan),
+    abi.view(action_file_import),
+    abi.view(action_file_export),
+    abi.view(action_editor),
+    abi.view(action_motion),
+    abi.view(action_theme),
+    abi.view(action_opacity),
+    abi.view(action_trigger),
+    abi.view(action_icons),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -77,7 +94,7 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [22]ui_model.Node = undefined,
+    nodes: [30]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     tree: ui_model.Tree = undefined,
@@ -174,6 +191,31 @@ const PanelFrame = struct {
         self.nodes[19] = ui_model.button("从剪贴板导入配置 / Import profile", action_import_profile);
         self.nodes[20] = ui_model.button(if (inst.island.window == null) "打开灵动架 / Open island" else "关闭灵动架 / Close island", action_island);
         self.nodes[21] = ui_model.button("导入 Lua 动作绑定 / Import action plan", action_import_plan);
+        self.nodes[22] = ui_model.button("从文件导入配置 / Import file", action_file_import);
+        self.nodes[23] = ui_model.button("导出新配置文件 / Export file", action_file_export);
+        self.nodes[24] = ui_model.button("可视化槽位编辑 / Edit wheel", action_editor);
+        self.nodes[25] = ui_model.button(switch (inst.visual.motion) {
+            0 => "动画：关闭",
+            2 => "动画：快速",
+            3 => "动画：舒缓",
+            else => "动画：标准",
+        }, action_motion);
+        self.nodes[26] = ui_model.button(switch (inst.visual.theme) {
+            1 => "配色：靛紫",
+            2 => "配色：青绿",
+            else => "配色：石蓝",
+        }, action_theme);
+        self.nodes[27] = ui_model.button(switch (inst.visual.opacity) {
+            180 => "不透明度：70%",
+            220 => "不透明度：86%",
+            else => "不透明度：100%",
+        }, action_opacity);
+        self.nodes[28] = ui_model.button(switch (inst.visual.trigger) {
+            1 => "触发：灵动架中键",
+            2 => "触发：中键与 Ctrl+Alt+Space",
+            else => "触发：仅显式按钮",
+        }, action_trigger);
+        self.nodes[29] = ui_model.button(if (inst.visual.icons != 0) "图标：开启" else "图标：关闭", action_icons);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -197,6 +239,14 @@ const PanelFrame = struct {
             action_import_profile,
             action_island,
             action_import_plan,
+            action_file_import,
+            action_file_export,
+            action_editor,
+            action_motion,
+            action_theme,
+            action_opacity,
+            action_trigger,
+            action_icons,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -248,6 +298,11 @@ pub const Instance = struct {
     wheel_config: dual.Config = .{},
     profile_buf: [profile.capacity]u8 = undefined,
     profile_loaded: bool = false,
+    visual: profile.Visual = .{},
+    editor_mode: bool = false,
+    picker: ?pickers.Table = null,
+    picker_request: u64 = 0,
+    picker_export: bool = false,
     wheel_layout: ?dual.Layout = null,
     wheel_ticket: shelf.model.SelectionTicket = .{},
     native_surface: native.Surface = .{},
@@ -283,7 +338,7 @@ pub const Instance = struct {
         self.closeWheel();
         switch (operation) {
             0, 2 => {
-                const encoded = profile.encode(&self.wheel_config, &self.profile_buf) catch {
+                const encoded = profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf) catch {
                     self.setStatus("配置无效，未保存");
                     self.refreshPanel();
                     return;
@@ -297,12 +352,15 @@ pub const Instance = struct {
                     self.refreshPanel();
                     return;
                 };
-                const cfg = profile.decode(self.profile_buf[0..len]) catch {
+                const cfg = profile.decodeFull(self.profile_buf[0..len]) catch {
                     self.setStatus("配置格式或动作不受支持，保留当前设置");
                     self.refreshPanel();
                     return;
                 };
-                self.wheel_config = cfg;
+                self.wheel_config = cfg.wheel;
+                self.visual = cfg.visual;
+                // Imported profiles cannot silently enable a global shortcut.
+                if (operation == 3) self.visual.trigger = @min(self.visual.trigger, 1);
                 self.edit_slot = 0;
                 self.setStatus("已载入配置");
             },
@@ -311,7 +369,53 @@ pub const Instance = struct {
         self.refreshPanel();
     }
 
+    fn chooseProfileFile(self: *Instance, exporting: bool) void {
+        if (self.picker_request != 0) return;
+        self.closeWheel();
+        const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse {
+            self.setStatus("当前宿主不支持文件选择器，请使用剪贴板");
+            self.refreshPanel();
+            return;
+        };
+        if (table.cancel == null) return;
+        var request_id: u64 = 0;
+        const status = if (exporting) blk: {
+            const pick = table.pick_folders orelse return;
+            const req = pickers.folderRequest("选择导出目录（新文件，不覆盖）", "导出");
+            break :blk pick(table.context, &req, onProfilePicked, self, &request_id);
+        } else blk: {
+            const pick = table.open_files orelse return;
+            const filters = [_]pickers.Filter{pickers.filter("Smart Shelf (*.shelf-profile)", "*.shelf-profile")};
+            const req = pickers.openFileRequest("选择 Smart Shelf 配置", "导入", &filters);
+            break :blk pick(table.context, &req, onProfilePicked, self, &request_id);
+        };
+        if (status != abi.ok or request_id == 0) {
+            self.setStatus("无法打开配置文件选择器");
+            self.refreshPanel();
+            return;
+        }
+        self.picker = table;
+        self.picker_request = request_id;
+        self.picker_export = exporting;
+    }
+
+    fn cancelPicker(self: *Instance) void {
+        if (self.picker_request == 0) return;
+        const table = self.picker orelse return;
+        const cancel = table.cancel orelse return;
+        host_mod.mapStatus(cancel(table.context, self.picker_request)) catch |err| switch (err) {
+            error.State => {},
+            else => {
+                diag.status("smart-shelf-picker-cancel", @intFromError(err));
+                return;
+            },
+        };
+        self.picker_request = 0;
+        self.picker = null;
+    }
+
     fn updateIsland(self: *Instance) void {
+        self.island.visual = self.visual;
         self.island.count = @intCast(self.tray_view.items.len);
         self.island.selected = @intCast(self.selection.count);
         self.island.drop_ready = @intFromBool(self.active and self.tray != null and self.tray.?.collect != null);
@@ -365,12 +469,18 @@ pub const Instance = struct {
 
     fn closeWheel(self: *Instance) void {
         self.wheel_layout = null;
+        self.editor_mode = false;
         self.scheduler.hideAllImmediate(self.owner_epoch, self.reducer.surface_generation);
         if (!self.native_surface.close()) diag.event("smart-shelf-native-close-retained");
     }
 
     fn openWheel(self: *Instance) void {
+        self.openWheelMode(false);
+    }
+
+    fn openWheelMode(self: *Instance, editing: bool) void {
         self.closeWheel();
+        self.editor_mode = editing;
         if (self.native_surface.window != null) return;
         const m = native.Surface.metrics() orelse {
             self.setStatus("原生轮盘不可用，使用普通面板");
@@ -411,18 +521,60 @@ pub const Instance = struct {
             s.sweep_deg = a.sweep_deg;
             s.center_deg = a.center_deg;
             const id = self.wheel_config.idAt(i);
-            s.set(if (self.registry.find(id)) |desc| desc.label else "空槽", id.len != 0 and self.evaluateAction(id).enabled);
+            s.set(self.slotLabel(id), editing or (id.len != 0 and self.evaluateAction(id).enabled));
         }
-        f.slots[dual.center_slot].set("设置", true);
+        f.slots[dual.center_slot].set(if (editing) "完成编辑" else "设置", true);
+        self.native_surface.visual = self.visual;
+        self.native_surface.edit_mode = @intFromBool(editing);
         self.native_surface.user = self;
         self.native_surface.callback = &onNativeWheel;
-        self.scheduler.updateSettings(.{ .system_reduced_motion = !native.animationsEnabled() });
+        self.scheduler.updateSettings(.{ .enabled = self.visual.motion != 0, .duration_scale = self.visual.durationScale(), .system_reduced_motion = !native.animationsEnabled() });
         self.scheduler.openWheel(native.nowMs(), self.owner_epoch, self.reducer.surface_generation);
         if (!self.native_surface.open(x, y)) {
             self.closeWheel();
             self.setStatus("无法打开原生轮盘，使用普通面板");
             self.refreshPanel();
         }
+    }
+
+    fn slotLabel(self: *const Instance, id: []const u8) []const u8 {
+        if (self.visual.icons != 0) {
+            if (std.mem.eql(u8, id, action_copy_path)) return "▣ 复制路径";
+            if (std.mem.eql(u8, id, action_select_next)) return "↻ 切换选择";
+            if (std.mem.eql(u8, id, action_refresh)) return "↺ 刷新";
+        }
+        return if (self.registry.find(id)) |desc| desc.label else "空槽";
+    }
+
+    fn editWheelSlot(self: *Instance, slot: usize) void {
+        const ring: dual.Ring = if (slot < dual.max_slots) .inner else .outer;
+        const current = self.wheel_config.idAt(slot);
+        var next: usize = 0;
+        for (profile.ids, 0..) |id, index| {
+            if (std.mem.eql(u8, id, current)) {
+                next = (index + 1) % profile.ids.len;
+                break;
+            }
+        }
+        if (!self.wheel_config.assign(ring, slot % dual.max_slots, profile.ids[next])) return;
+        self.edit_slot = slot;
+        self.native_surface.frame.slots[slot].set(self.slotLabel(profile.ids[next]), true);
+        native.repaint(&self.native_surface);
+        self.setStatus("已编辑槽位，完成后保存配置");
+    }
+
+    fn changeVisual(self: *Instance, id: []const u8) void {
+        self.closeWheel();
+        if (std.mem.eql(u8, id, action_motion)) self.visual.motion = (self.visual.motion + 1) % 4;
+        if (std.mem.eql(u8, id, action_theme)) self.visual.theme = (self.visual.theme + 1) % 3;
+        if (std.mem.eql(u8, id, action_opacity)) self.visual.opacity = switch (self.visual.opacity) {
+            255 => 220,
+            220 => 180,
+            else => 255,
+        };
+        if (std.mem.eql(u8, id, action_trigger)) self.visual.trigger = (self.visual.trigger + 1) % 3;
+        if (std.mem.eql(u8, id, action_icons)) self.visual.icons = 1 - self.visual.icons;
+        self.refreshPanel();
     }
 
     fn changeWheelCount(self: *Instance, ring: dual.Ring) void {
@@ -603,6 +755,7 @@ pub const Instance = struct {
         };
         const path = self.tray_view.pathOf(item.*);
         const ok = self.writeClipboard(path);
+        self.island.signal(if (ok) 2 else 3);
         if (ok) {
             _ = self.reducer.applyTerminal(shelf.action.ActionResult.withReason(inv_id, self.reducer.activity.generation, .completed, 1, ""));
             _ = self.reducer.applyControl(.mark_terminal_published, &self.tray_view, &self.selection, &self.registry, true);
@@ -638,6 +791,7 @@ pub const Instance = struct {
         else
             self.tray_view.items[0].item_id;
         self.syncSelectionFromTray();
+        self.island.signal(2);
         self.setStatus("Selection updated / 已切换选中项");
         self.refreshPanel();
     }
@@ -661,9 +815,11 @@ pub const Instance = struct {
             self.tray_view.deinit();
             self.tray_view = shelf.model.TrayView.initEmpty(self.alloc, self.owner_epoch);
             self.selection = .{};
+            self.island.signal(3);
             self.setStatus("Tray snapshot request failed / 读取暂存托盘快照失败");
             self.refreshPanel();
         } else if (!self.tray_error) {
+            self.island.signal(2);
             self.setStatus("Tray refreshed / 已刷新托盘状态");
             self.refreshPanel();
         }
@@ -683,8 +839,9 @@ pub const Instance = struct {
         if (!self.profile_loaded) {
             self.profile_loaded = true;
             if (native.loadProfile(&self.profile_buf, false)) |len| {
-                if (profile.decode(self.profile_buf[0..len])) |cfg| {
-                    self.wheel_config = cfg;
+                if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
+                    self.wheel_config = cfg.wheel;
+                    self.visual = cfg.visual;
                 } else |_| {
                     self.setStatus("已保存配置无效，保留默认值");
                 }
@@ -725,6 +882,7 @@ pub const Instance = struct {
 
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.closeWheel();
+        self.cancelPicker();
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         var first_err: ?host_mod.Error = null;
         if (self.panel) |*panel| {
@@ -832,10 +990,52 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
     };
 }
 
+fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
+    self.picker_request = 0;
+    self.picker = null;
+    if (!self.active or self.destroyed or self.panel == null) return;
+    if (result[0].outcome != pickers.accepted or result[0].path_count != 1 or result[0].paths == null) {
+        self.setStatus("文件选择取消或失败，配置未改变");
+        self.refreshPanel();
+        return;
+    }
+    const path = abi.slice(result[0].paths[0]) orelse return;
+    if (!action_sdk.validateDrop(&.{abi.view(path)})) {
+        self.setStatus("仅支持普通本地路径");
+        self.refreshPanel();
+        return;
+    }
+    if (self.picker_export) {
+        const bytes = profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf) catch return;
+        const ok = native.fileProfile(path, self.profile_buf[0..bytes.len], true) != null;
+        self.setStatus(if (ok) "已导出 SmartShelf.shelf-profile" else "导出失败：文件已存在或目录不可写");
+    } else {
+        const len = native.fileProfile(path, &self.profile_buf, false) orelse {
+            self.setStatus("读取配置文件失败");
+            self.refreshPanel();
+            return;
+        };
+        const cfg = profile.decodeFull(self.profile_buf[0..len]) catch {
+            self.setStatus("配置文件无效，保留原设置");
+            self.refreshPanel();
+            return;
+        };
+        self.wheel_config = cfg.wheel;
+        self.visual = cfg.visual;
+        self.visual.trigger = @min(self.visual.trigger, 1);
+        self.edit_slot = 0;
+        self.setStatus("已导入配置，保存后持久化");
+    }
+    self.refreshPanel();
+}
+
 fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.active or self.destroyed or self.panel == null) return;
     if (event == 1) self.openWheel();
+    if (event == 2) self.island.signal(4);
 }
 
 fn onIslandDrop(user: ?*anyopaque, paths: [*]const abi.StringView, count: usize) callconv(.c) c_int {
@@ -877,8 +1077,15 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     if (event != 1 or x < 0 or x > dual.center_slot) return -1;
     const slot: usize = @intCast(x);
     if (self.native_surface.frame.slots[slot].enabled == 0) return -1;
+    if (self.editor_mode and slot != dual.center_slot) {
+        self.editWheelSlot(slot);
+        return 0;
+    }
     self.closeWheel();
-    if (slot == dual.center_slot) return 0;
+    if (slot == dual.center_slot) {
+        self.refreshPanel();
+        return 0;
+    }
     const id = self.wheel_config.idAt(slot);
     if (!self.evaluateAction(id).enabled) return -1;
     if (std.mem.eql(u8, id, action_copy_path)) {
@@ -900,6 +1107,14 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.executeSelectNext();
     } else if (std.mem.eql(u8, id, action_refresh)) {
         self.executeRefresh();
+    } else if (std.mem.eql(u8, id, action_file_import)) {
+        self.chooseProfileFile(false);
+    } else if (std.mem.eql(u8, id, action_file_export)) {
+        self.chooseProfileFile(true);
+    } else if (std.mem.eql(u8, id, action_editor)) {
+        self.openWheelMode(true);
+    } else if (std.mem.eql(u8, id, action_motion) or std.mem.eql(u8, id, action_theme) or std.mem.eql(u8, id, action_opacity) or std.mem.eql(u8, id, action_trigger) or std.mem.eql(u8, id, action_icons)) {
+        self.changeVisual(id);
     } else if (std.mem.eql(u8, id, action_import_plan)) {
         self.importActionPlan();
     } else if (std.mem.eql(u8, id, action_island)) {
@@ -935,7 +1150,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -1000,7 +1215,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }

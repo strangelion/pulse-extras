@@ -76,3 +76,5 @@ an action in Pulse. Directory discovery is an authoring tool, not a live
 in-host script registry, and only reviewed Lua source should be compiled.
 The worker wire protocol uses binary stdin/stdout on Windows (LF output);
 the importer also accepts CRLF.
+
+Profile V2 wraps the V1 body with a first line PULSE-SHELF/2 and a comma-separated motion,theme,opacity,trigger,icons line. Use V1 for compatibility; the panel exports V2. Values: motion 0–3, theme 0–2, opacity 180–255, trigger 0–2, icons 0–1. A file/clipboard import cannot enable a global hotkey automatically. File export creates SmartShelf.shelf-profile in a chosen directory and refuses overwrite. No new script capabilities are granted.

@@ -11,6 +11,10 @@ typedef struct {
     uint32_t active;
 } ShelfTrack;
 
+typedef struct { uint32_t motion,theme,opacity,trigger,icons; } ShelfVisual;
+static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
+    return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
+}
 static inline float shelf_unit(float x) { return x<0?0:x>1?1:x; }
 static inline void shelf_snap(ShelfTrack *t,float value) {
     t->from=value;t->current=value;t->target=value;t->active=0;
@@ -34,6 +38,16 @@ static inline int shelf_motion_enabled(void) {
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)) return 0;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
+}
+static inline int shelf_visual_motion(ShelfVisual v) { return v.motion!=0&&shelf_motion_enabled(); }
+static inline BYTE shelf_alpha(ShelfVisual v,float opacity) {
+    uint32_t limit=v.opacity>=180&&v.opacity<=255?v.opacity:255;
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)) return 255;
+    return (BYTE)((float)limit*shelf_unit(opacity));
+}
+static inline COLORREF shelf_accent(ShelfVisual v) {
+    return v.theme==1?RGB(132,113,210):v.theme==2?RGB(51,166,137):RGB(92,140,186);
 }
 static inline int shelf_dpi_scale(HWND w,int dip) {
     UINT dpi=GetDpiForWindow(w);

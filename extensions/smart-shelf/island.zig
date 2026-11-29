@@ -20,6 +20,12 @@ pub const Island = extern struct {
     drop_ready: u32 = 0,
     expansion: MotionTrack = .{},
     opacity: MotionTrack = .{},
+    visual: @import("profile.zig").Visual = .{},
+    feedback: u32 = 0,
+    feedback_track: MotionTrack = .{},
+    hotkey_registered: u32 = 0,
+    drag_active: u32 = 0,
+    focus_part: u32 = 0,
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
@@ -31,6 +37,11 @@ pub const Island = extern struct {
         return shelf_island_close(self) != 0;
     }
 
+    pub fn signal(self: *Island, kind: u32) void {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return;
+        shelf_island_signal(self, kind);
+    }
+
     pub fn update(self: *Island) void {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return;
         shelf_island_update(self);
@@ -40,3 +51,5 @@ pub const Island = extern struct {
 extern fn shelf_island_open(*Island) c_int;
 extern fn shelf_island_close(*Island) c_int;
 extern fn shelf_island_update(*Island) void;
+
+extern fn shelf_island_signal(*Island, u32) void;

@@ -70,3 +70,63 @@ test "profile roundtrip preserves hidden bindings and rejects unknown IDs and tr
     cfg.outer[0] = "shell.run";
     try std.testing.expectError(error.InvalidProfile, encode(&cfg, &bytes));
 }
+
+pub const Visual = extern struct {
+    motion: u32 = 1, // 0 off, 1 normal, 2 fast, 3 relaxed
+    theme: u32 = 0, // 0 slate, 1 indigo, 2 jade
+    opacity: u32 = 255,
+    trigger: u32 = 0, // 0 explicit only, 1 middle button on island, 2 + Ctrl Alt Space
+    icons: u32 = 1,
+
+    pub fn valid(self: Visual) bool {
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 2 and self.icons <= 1;
+    }
+
+    pub fn durationScale(self: Visual) f32 {
+        return switch (self.motion) {
+            2 => 0.65,
+            3 => 1.5,
+            else => 1.0,
+        };
+    }
+};
+
+pub const Full = struct { wheel: dual.Config, visual: Visual = .{} };
+
+pub fn encodeFull(cfg: *const dual.Config, visual: Visual, out: []u8) ![]const u8 {
+    if (!visual.valid()) return error.InvalidProfile;
+    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/2\n{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons });
+    const body = try encode(cfg, out[prefix.len..]);
+    return out[0 .. prefix.len + body.len];
+}
+
+pub fn decodeFull(bytes: []const u8) !Full {
+    if (bytes.len > capacity) return error.InvalidProfile;
+    if (std.mem.startsWith(u8, bytes, "PULSE-SHELF/1")) return .{ .wheel = try decode(bytes) };
+    const first = std.mem.indexOfScalar(u8, bytes, '\n') orelse return error.InvalidProfile;
+    if (!std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
+    const rest = bytes[first + 1 ..];
+    const next = std.mem.indexOfScalar(u8, rest, '\n') orelse return error.InvalidProfile;
+    var values = std.mem.splitScalar(u8, trim(rest[0..next]), ',');
+    var v: Visual = .{};
+    v.motion = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    v.theme = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    v.opacity = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    v.trigger = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    v.icons = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    if (values.next() != null or !v.valid()) return error.InvalidProfile;
+    return .{ .wheel = try decode(rest[next + 1 ..]), .visual = v };
+}
+
+test "visual profile validates bounds and imports legacy without enabling shortcuts" {
+    var cfg: dual.Config = .{};
+    cfg.inner[15] = ids[1];
+    var bytes: [capacity]u8 = undefined;
+    const visual: Visual = .{ .motion = 3, .theme = 2, .opacity = 220, .trigger = 2, .icons = 0 };
+    const restored = try decodeFull(try encodeFull(&cfg, visual, &bytes));
+    try std.testing.expectEqualDeep(visual, restored.visual);
+    try std.testing.expectEqualStrings(ids[1], restored.wheel.inner[15]);
+    const legacy = try decodeFull(try encode(&cfg, &bytes));
+    try std.testing.expectEqual(@as(u32, 0), legacy.visual.trigger);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .opacity = 1 }, &bytes));
+}

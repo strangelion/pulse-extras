@@ -3,6 +3,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const dual = @import("pulse_shelf").geometry.dual;
+const Visual = @import("profile.zig").Visual;
 
 pub const MotionTrack = extern struct {
     start_ms: u64 = 0,
@@ -60,6 +61,8 @@ pub const Surface = extern struct {
     hover_track: MotionTrack = .{},
     hover_from: [dual.slot_count]f32 = @splat(0),
     hover_weights: [dual.slot_count]f32 = @splat(0),
+    visual: Visual = .{},
+    edit_mode: u32 = 0,
 
     pub fn metrics() ?Metrics {
         if (comptime builtin.os.tag != .windows) return null;
@@ -109,3 +112,17 @@ pub fn animationsEnabled() bool {
 
 extern fn shelf_native_now() u64;
 extern fn shelf_native_animations() c_int;
+
+pub fn fileProfile(path: []const u8, bytes: []u8, write: bool) ?usize {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+    const n = shelf_profile_file(path.ptr, path.len, bytes.ptr, bytes.len, @intFromBool(write));
+    return if (n == 0 or n > bytes.len) null else n;
+}
+
+pub fn repaint(surface: *Surface) void {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return;
+    shelf_native_repaint(surface);
+}
+
+extern fn shelf_profile_file([*]const u8, usize, [*]u8, usize, c_int) usize;
+extern fn shelf_native_repaint(*Surface) void;
