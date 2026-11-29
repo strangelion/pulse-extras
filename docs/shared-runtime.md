@@ -646,3 +646,7 @@ VCS panel (`shared/vcs/panel.zig`) and settings (`extensions/vcs-panel/settings.
 
 VCS worker paths (`shared/vcs/providers/jj.zig`, `hg.zig`, `svn.zig`, and `shared/vcs/git_index_transaction.zig`) also keep `DetailCommand` and large path staging buffers off aggregated stack frames via `noinline` query/parse helpers and bounded `BoundedAllocator` / heap allocations, dropping `git_index_transaction.applyPlan` (77 KiB) and `hg.detailImpl` (68 KiB) below 64 KiB and lowering `jj.summarizeImpl` from 104 KiB to ~89.7 KiB (bounded by by-value `Snapshot` returns on worker threads).
 
+
+### Common secret protection
+
+The shared Zig secret_protection module and the Go worker secretprotect package use current-user Windows DPAPI with UI forbidden, caller-owned bounded buffers and explicit purpose separation for new records. No shared vault, hardcoded encryption key, global service or non-Windows plaintext fallback. Existing VCS purposes and Share identity.dpapi format remain unchanged. New remote password persistence requires a separate explicit opt-in and scoped credential-store layer. See [Secret protection](secret-protection.md).

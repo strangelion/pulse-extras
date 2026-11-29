@@ -22,7 +22,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [45]std.Build.Module.Import = undefined,
+    all: [46]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -416,6 +416,11 @@ const Modules = struct {
                 .{ .name = "vcs_cli", .module = vcs_cli },
             },
         });
+        const secret_protection = b.createModule(.{
+            .root_source_file = b.path("shared/security/secret_protection.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
         const companion_library = b.createModule(.{
             .root_source_file = b.path("shared/companion_extension.zig"),
             .target = target,
@@ -432,6 +437,7 @@ const Modules = struct {
         var modules = Modules{ .raw = raw, .abi = abi, .host = host, .commands = commands, .context = context_mod, .ui_model = ui_model, .ui_mount = ui_mount, .diagnostics = diagnostics, .process = process_mod, .text = text_mod, .vcs_capabilities = vcs_capabilities, .vcs_identity = vcs_identity, .vcs_risk = vcs_risk, .vcs_detect = vcs_detect, .vcs_provider = vcs_provider, .vcs_cli = vcs_cli, .vcs_snapshot = vcs_snapshot, .vcs_git = vcs_git, .vcs_jj = vcs_jj, .vcs_svn = vcs_svn, .vcs_hg = vcs_hg };
         modules.all = .{
             .{ .name = "companion_library", .module = companion_library },
+            .{ .name = "secret_protection", .module = secret_protection },
             .{ .name = "companion_config", .module = companion_config },
             .{ .name = "pulse_raw", .module = raw },
             .{ .name = "pulse_abi", .module = abi },
@@ -821,6 +827,7 @@ pub fn build(b: *std.Build) void {
         "shared/share/transfer.zig",
         "extensions/vcs-panel/main.zig",
         "extensions/vcs-panel/default_source.zig",
+        "shared/security/secret_protection.zig",
         "extensions/companion/main.zig",
         "shared/diagnostics/probe_log.zig",
         "shared/process/run.zig",
@@ -917,7 +924,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
         if (std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/"))
             share_tests.dependOn(&run.step);
-        const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/");
+        const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/");
         if (runtime or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))
             companion_tests.dependOn(&run.step);
         if (runtime or std.mem.startsWith(u8, source, "shared/vcs/") or std.mem.startsWith(u8, source, "extensions/vcs-panel/"))

@@ -22,6 +22,7 @@ const svn_mod = @import("vcs_svn");
 const hg_mod = @import("vcs_hg");
 const host_query = @import("vcs_host_query");
 const capabilities = @import("vcs_capabilities");
+const secret_protection = @import("secret_protection");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const max_input: usize = 128 * 1024;
@@ -34,12 +35,8 @@ const value_name = std.unicode.utf8ToUtf16LeStringLiteral("Approval");
 const hkcu: usize = @bitCast(@as(isize, -2147483647));
 const allocator = std.heap.page_allocator;
 
-const Blob = extern struct { length: u32, data: ?[*]u8 };
 extern "advapi32" fn RegGetValueW(key: usize, sub: [*:0]const u16, value: [*:0]const u16, flags: u32, kind: ?*u32, data: ?*anyopaque, size: *u32) callconv(.winapi) i32;
 extern "advapi32" fn RegSetKeyValueW(key: usize, sub: [*:0]const u16, value: [*:0]const u16, kind: u32, data: *const anyopaque, size: u32) callconv(.winapi) i32;
-extern "crypt32" fn CryptProtectData(input: *const Blob, description: ?[*:0]const u16, entropy: ?*const Blob, reserved: ?*anyopaque, prompt: ?*anyopaque, flags: u32, output: *Blob) callconv(.winapi) i32;
-extern "crypt32" fn CryptUnprotectData(input: *const Blob, description: ?*?[*:0]u16, entropy: ?*const Blob, reserved: ?*anyopaque, prompt: ?*anyopaque, flags: u32, output: *Blob) callconv(.winapi) i32;
-extern "kernel32" fn LocalFree(memory: *anyopaque) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, value: [*]u16, capacity: u32) callconv(.winapi) u32;
 extern "kernel32" fn GetCurrentDirectoryW(capacity: u32, buffer: [*]u16) callconv(.winapi) u32;
 extern "kernel32" fn WideCharToMultiByte(codepage: u32, flags: u32, input: [*]const u16, input_len: i32, output: [*]u8, output_len: i32, default_char: ?*const u8, used_default: ?*i32) callconv(.winapi) i32;
@@ -56,29 +53,22 @@ fn hostError(err: Error) host.Error {
     };
 }
 
-fn blob(bytes: []const u8) Blob {
-    return .{ .length = @intCast(bytes.len), .data = @constCast(bytes.ptr) };
-}
-
 fn transform(bytes: []const u8, decrypt: bool) Error![]u8 {
     return transformWithEntropy(bytes, decrypt, "pulse-extras-vcs-test-user-approval-v1");
 }
 
 fn transformWithEntropy(bytes: []const u8, decrypt: bool, purpose: []const u8) Error![]u8 {
-    if (comptime builtin.os.tag != .windows) return error.Unsupported;
-    const input = blob(bytes);
-    const entropy = blob(purpose);
-    var output: Blob = .{ .length = 0, .data = null };
-    const ok = if (decrypt)
-        CryptUnprotectData(&input, null, &entropy, null, null, 1, &output)
+    const input_limit = if (decrypt) max_sealed else max_plain;
+    if (bytes.len > input_limit) return error.Permission;
+    const result = if (decrypt)
+        secret_protection.open(allocator, bytes, purpose, max_plain)
     else
-        CryptProtectData(&input, null, &entropy, null, null, 1, &output);
-    defer if (output.data) |ptr| {
-        _ = LocalFree(@ptrCast(ptr));
+        secret_protection.seal(allocator, bytes, purpose, max_sealed);
+    return result catch |err| switch (err) {
+        error.Unsupported => error.Unsupported,
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Permission,
     };
-    if (ok == 0 or output.length == 0 or output.length > (if (decrypt) max_plain else max_sealed)) return error.Permission;
-    const data = output.data orelse return error.Permission;
-    return allocator.dupe(u8, data[0..output.length]) catch return error.OutOfMemory;
 }
 
 /// Read one bounded registry value; an absent value or tombstone is no grant.

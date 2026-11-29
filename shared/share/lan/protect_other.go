@@ -2,7 +2,11 @@
 
 package main
 
-import "errors"
+import "pulse-extras/share-lan/secretprotect"
 
-func protectIdentity([]byte) ([]byte, error) { return nil, errors.New("persistent identity requires Windows DPAPI") }
-func unprotectIdentity([]byte) ([]byte, error) { return nil, errors.New("persistent identity requires Windows DPAPI") }
+func protectIdentity(input []byte) ([]byte, error) {
+	return secretprotect.LegacyUnscoped(input, storeLimit, false)
+}
+func unprotectIdentity(input []byte) ([]byte, error) {
+	return secretprotect.LegacyUnscoped(input, storeLimit, true)
+}
