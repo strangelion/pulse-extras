@@ -71,3 +71,17 @@ pub const Surface = extern struct {
 extern fn shelf_native_metrics(*Metrics) c_int;
 extern fn shelf_native_open(*Surface, i32, i32) c_int;
 extern fn shelf_native_close(*Surface) c_int;
+
+pub fn saveProfile(bytes: []const u8) bool {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
+    return shelf_profile_save(bytes.ptr, bytes.len) != 0;
+}
+
+pub fn loadProfile(out: []u8, clipboard: bool) ?usize {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+    const n = shelf_profile_load(out.ptr, out.len, @intFromBool(clipboard));
+    return if (n == 0 or n > out.len) null else n;
+}
+
+extern fn shelf_profile_save([*]const u8, usize) c_int;
+extern fn shelf_profile_load([*]u8, usize, c_int) usize;

@@ -26,6 +26,7 @@ const diag = @import("pulse_diagnostics");
 const shelf = @import("pulse_shelf");
 const native = @import("win32_surface.zig");
 const dual = shelf.geometry.dual;
+const profile = @import("profile.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -40,6 +41,10 @@ const action_outer = "shelf.outer_count";
 const action_slot = "shelf.edit_slot";
 const action_bind = "shelf.bind_slot";
 const action_lines = "shelf.separators";
+const action_save_profile = "shelf.profile_save";
+const action_load_profile = "shelf.profile_load";
+const action_export_profile = "shelf.profile_export";
+const action_import_profile = "shelf.profile_import";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -53,6 +58,10 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_slot),
     abi.view(action_bind),
     abi.view(action_lines),
+    abi.view(action_save_profile),
+    abi.view(action_load_profile),
+    abi.view(action_export_profile),
+    abi.view(action_import_profile),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -61,7 +70,7 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [16]ui_model.Node = undefined,
+    nodes: [20]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     tree: ui_model.Tree = undefined,
@@ -152,6 +161,10 @@ const PanelFrame = struct {
         self.nodes[13] = ui_model.button(binding, action_slot);
         self.nodes[14] = ui_model.button("切换当前槽位动作 / Assign", action_bind);
         self.nodes[15] = ui_model.button(if (inst.wheel_config.separators) "隐藏分隔线" else "显示分隔线", action_lines);
+        self.nodes[16] = ui_model.button("保存轮盘设置 / Save profile", action_save_profile);
+        self.nodes[17] = ui_model.button("恢复已保存设置 / Load profile", action_load_profile);
+        self.nodes[18] = ui_model.button("导出配置到剪贴板 / Export profile", action_export_profile);
+        self.nodes[19] = ui_model.button("从剪贴板导入配置 / Import profile", action_import_profile);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -169,6 +182,10 @@ const PanelFrame = struct {
             action_slot,
             action_bind,
             action_lines,
+            action_save_profile,
+            action_load_profile,
+            action_export_profile,
+            action_import_profile,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -218,6 +235,8 @@ pub const Instance = struct {
     scheduler: shelf.motion.Scheduler = .{},
     panel_frame: PanelFrame = .{},
     wheel_config: dual.Config = .{},
+    profile_buf: [profile.capacity]u8 = undefined,
+    profile_loaded: bool = false,
     wheel_layout: ?dual.Layout = null,
     wheel_ticket: shelf.model.SelectionTicket = .{},
     native_surface: native.Surface = .{},
@@ -246,6 +265,38 @@ pub const Instance = struct {
         _ = self.wheel_config.assign(.inner, 0, action_copy_path);
         _ = self.wheel_config.assign(.inner, 1, action_select_next);
         _ = self.wheel_config.assign(.outer, 0, action_refresh);
+    }
+
+    fn profileAction(self: *Instance, operation: u32) void {
+        self.closeWheel();
+        switch (operation) {
+            0, 2 => {
+                const encoded = profile.encode(&self.wheel_config, &self.profile_buf) catch {
+                    self.setStatus("配置无效，未保存");
+                    self.refreshPanel();
+                    return;
+                };
+                const ok = if (operation == 0) native.saveProfile(encoded) else self.writeClipboard(encoded);
+                self.setStatus(if (ok) "配置已保存或导出" else "无法保存或导出配置");
+            },
+            1, 3 => {
+                const len = native.loadProfile(&self.profile_buf, operation == 3) orelse {
+                    self.setStatus("没有可读取的有效配置");
+                    self.refreshPanel();
+                    return;
+                };
+                const cfg = profile.decode(self.profile_buf[0..len]) catch {
+                    self.setStatus("配置格式或动作不受支持，保留当前设置");
+                    self.refreshPanel();
+                    return;
+                };
+                self.wheel_config = cfg;
+                self.edit_slot = 0;
+                self.setStatus("已载入配置");
+            },
+            else => return,
+        }
+        self.refreshPanel();
     }
 
     fn closeWheel(self: *Instance) void {
@@ -561,6 +612,16 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         }
+        if (!self.profile_loaded) {
+            self.profile_loaded = true;
+            if (native.loadProfile(&self.profile_buf, false)) |len| {
+                if (profile.decode(self.profile_buf[0..len])) |cfg| {
+                    self.wheel_config = cfg;
+                } else |_| {
+                    self.setStatus("已保存配置无效，保留默认值");
+                }
+            }
+        }
         self.panel_frame.build(self);
         var panel = try ui_model.Panel.open(self.host, panel_title, &self.panel_frame.tree);
         var subs: [panel_commands.len]u64 = @splat(0);
@@ -757,6 +818,14 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.closeWheel();
         self.wheel_config.separators = !self.wheel_config.separators;
         self.refreshPanel();
+    } else if (std.mem.eql(u8, id, action_save_profile)) {
+        self.profileAction(0);
+    } else if (std.mem.eql(u8, id, action_load_profile)) {
+        self.profileAction(1);
+    } else if (std.mem.eql(u8, id, action_export_profile)) {
+        self.profileAction(2);
+    } else if (std.mem.eql(u8, id, action_import_profile)) {
+        self.profileAction(3);
     } else if (std.mem.eql(u8, id, action_close)) {
         self.closePanel() catch |err| diag.status("smart-shelf-close-btn", @intFromError(err));
     }
@@ -1275,6 +1344,10 @@ test "Smart Shelf rejects malformed tray snapshot and retains Instance if unregi
     // Manually clean up retained test instance so std.testing.allocator stays leak-free.
     inst.tray_view.deinit();
     std.testing.allocator.destroy(inst);
+}
+
+test "Smart Shelf profile codec is covered by the adapter test target" {
+    std.testing.refAllDecls(profile);
 }
 
 test "Smart Shelf dual-ring settings bind real actions and preserve hidden slots" {

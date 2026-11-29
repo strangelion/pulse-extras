@@ -217,3 +217,5 @@ configuration panel, arrow keys/wheel navigate, Enter or a matching click
 executes, and Escape/focus loss closes it. Settings are session-local in
 this slice. No automatic windows, global hooks, Lua execution or native
 island are enabled. The installed-host acceptance is still NOT RUN.
+
+The wheel settings can now be saved and restored explicitly; first panel open reads the saved profile. Export copies the versioned profile text to the clipboard; import validates that text without running any action. Save after importing to persist the imported configuration. This is clipboard-based import/export, not a file picker. Lua, native island, OLE drag-drop, motion integration and real Pulse host acceptance remain pending.

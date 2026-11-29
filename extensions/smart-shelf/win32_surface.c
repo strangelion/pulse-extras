@@ -218,3 +218,48 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     UpdateWindow(w);
     return s->window!=NULL;
 }
+
+/* Fixed private per-user preference value. No paths, executables, or other
+ * registry locations can be supplied by imported content. Single-value
+ * replacement; never delete the old value before writing the new one. */
+#define PROFILE_MAX 4096
+#define PROFILE_KEY L"Software\\PulseExtras\\SmartShelf"
+#define PROFILE_VALUE L"WheelProfileV1"
+int shelf_profile_save(const unsigned char *bytes,size_t n) {
+    if(!bytes||!n||n>PROFILE_MAX) return 0;
+    HKEY key=NULL;
+    if(RegCreateKeyExW(HKEY_CURRENT_USER,PROFILE_KEY,0,NULL,REG_OPTION_NON_VOLATILE,
+                      KEY_SET_VALUE,NULL,&key,NULL)!=ERROR_SUCCESS) return 0;
+    LSTATUS status=RegSetValueExW(key,PROFILE_VALUE,0,REG_BINARY,bytes,(DWORD)n);
+    RegCloseKey(key);
+    return status==ERROR_SUCCESS;
+}
+size_t shelf_profile_load(unsigned char *out,size_t cap,int clipboard) {
+    if(!out||!cap||cap>PROFILE_MAX) return 0;
+    if(!clipboard) {
+        DWORD n=(DWORD)cap;
+        LSTATUS status=RegGetValueW(HKEY_CURRENT_USER,PROFILE_KEY,PROFILE_VALUE,
+                                   RRF_RT_REG_BINARY|RRF_ZEROONFAILURE,NULL,out,&n);
+        return status==ERROR_SUCCESS&&n<=cap?n:0;
+    }
+    if(!OpenClipboard(NULL)) return 0;
+    HANDLE h=GetClipboardData(CF_UNICODETEXT);
+    size_t result=0;
+    if(h) {
+        SIZE_T bytes=GlobalSize(h);
+        if(bytes>=sizeof(WCHAR)&&bytes<=(cap+1)*sizeof(WCHAR)) {
+            const WCHAR *text=(const WCHAR *)GlobalLock(h);
+            if(text) {
+                size_t units=bytes/sizeof(WCHAR);
+                for(size_t i=0;i<units&&i<=cap;i++) {
+                    if(text[i]==0) { result=i; break; }
+                    if(i==cap||text[i]>127) break;
+                    out[i]=(unsigned char)text[i];
+                }
+                GlobalUnlock(h);
+            }
+        }
+    }
+    CloseClipboard();
+    return result;
+}
