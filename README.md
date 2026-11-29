@@ -30,7 +30,7 @@ Current stage order, actual blockers and exit criteria are in the
 | Compare | Recursive directory comparison | Planned |
 | Companion | Lightweight native desktop pets; OpenPets Classic V1/V2, Shimeji image sets, GIF and PNG imports | 1.0.0 unsigned preview; basic import/download reported working after local packaged install; new format conversion and lifecycle fixes are source candidates; full host lifecycle, stress and resource acceptance pending ([manager](docs/companion-manager.md), [measurements](docs/performance.md)) |
 | Share | Standalone native Windows sharing application and Pulse adapter; paired TCP/QUIC, batch transfer and opt-in content services | Source candidate; [scope and acceptance](docs/share/README.md) |
-| Smart Shelf | Context-sensitive tray actions, optional compact floating surface and radial menu | Follow-up design only; reuse existing Share tray adapter ([plan](docs/smart-shelf.md)) |
+| Smart Shelf | Context-sensitive tray actions, optional compact floating surface and radial menu | Foundation implemented in source (`shared/shelf/*`, opt-in `smart-shelf-dev` DLL, `zig build test-shelf`); Win32 wheel/island overlay and installed-host acceptance pending ([plan](docs/smart-shelf.md)) |
 | Forge | Reusable authoring components, bounded recipes and maintenance tooling | Design only; external Agents first, independent product conditional ([design](docs/forge-architecture.md)) |
 
 ## Build and test

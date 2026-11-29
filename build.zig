@@ -22,7 +22,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [49]std.Build.Module.Import = undefined,
+    all: [55]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -457,6 +457,61 @@ const Modules = struct {
                 .{ .name = "pulse_process", .module = process_mod },
             },
         });
+        const shelf_model = b.createModule(.{
+            .root_source_file = b.path("shared/shelf/model.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "pulse_abi", .module = abi },
+                .{ .name = "pulse_raw", .module = raw },
+                .{ .name = "pulse_tray", .module = tray },
+                .{ .name = "path_syntax", .module = path_syntax },
+            },
+        });
+        const shelf_action = b.createModule(.{
+            .root_source_file = b.path("shared/shelf/action.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "shelf_model", .module = shelf_model },
+            },
+        });
+        const shelf_geometry = b.createModule(.{
+            .root_source_file = b.path("shared/shelf/geometry.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const shelf_motion = b.createModule(.{
+            .root_source_file = b.path("shared/shelf/motion.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const shelf_reducer = b.createModule(.{
+            .root_source_file = b.path("shared/shelf/reducer.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "pulse_abi", .module = abi },
+                .{ .name = "pulse_raw", .module = raw },
+                .{ .name = "shelf_model", .module = shelf_model },
+                .{ .name = "shelf_action", .module = shelf_action },
+                .{ .name = "shelf_geometry", .module = shelf_geometry },
+            },
+        });
+        const pulse_shelf = b.createModule(.{
+            .root_source_file = b.path("shared/shelf/shelf.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "pulse_abi", .module = abi },
+                .{ .name = "pulse_raw", .module = raw },
+                .{ .name = "shelf_model", .module = shelf_model },
+                .{ .name = "shelf_action", .module = shelf_action },
+                .{ .name = "shelf_geometry", .module = shelf_geometry },
+                .{ .name = "shelf_motion", .module = shelf_motion },
+                .{ .name = "shelf_reducer", .module = shelf_reducer },
+            },
+        });
         var modules = Modules{ .raw = raw, .abi = abi, .host = host, .commands = commands, .context = context_mod, .ui_model = ui_model, .ui_mount = ui_mount, .diagnostics = diagnostics, .process = process_mod, .text = text_mod, .vcs_capabilities = vcs_capabilities, .vcs_identity = vcs_identity, .vcs_risk = vcs_risk, .vcs_detect = vcs_detect, .vcs_provider = vcs_provider, .vcs_cli = vcs_cli, .vcs_snapshot = vcs_snapshot, .vcs_git = vcs_git, .vcs_jj = vcs_jj, .vcs_svn = vcs_svn, .vcs_hg = vcs_hg };
         modules.all = .{
             .{ .name = "companion_library", .module = companion_library },
@@ -489,6 +544,12 @@ const Modules = struct {
             .{ .name = "process_trust", .module = process_trust },
             .{ .name = "pulse_process", .module = process_mod },
             .{ .name = "pulse_text", .module = text_mod },
+            .{ .name = "shelf_model", .module = shelf_model },
+            .{ .name = "shelf_action", .module = shelf_action },
+            .{ .name = "shelf_geometry", .module = shelf_geometry },
+            .{ .name = "shelf_motion", .module = shelf_motion },
+            .{ .name = "shelf_reducer", .module = shelf_reducer },
+            .{ .name = "pulse_shelf", .module = pulse_shelf },
             .{ .name = "vcs_capabilities", .module = vcs_capabilities },
             .{ .name = "vcs_identity", .module = vcs_identity },
             .{ .name = "vcs_risk", .module = vcs_risk },
@@ -630,6 +691,20 @@ pub fn build(b: *std.Build) void {
     const share_dev = b.step("share-dev", "Build the Share desktop application and Pulse adapter");
     share_dev.dependOn(&b.addInstallArtifact(desktop, .{}).step);
     share_dev.dependOn(&b.addInstallArtifact(share, .{}).step);
+
+    // Smart Shelf is provisional and intentionally absent from the default install.
+    const smart_shelf = b.addLibrary(.{
+        .name = "pulse_smart_shelf",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("extensions/smart-shelf/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = dll_modules.imports(),
+        }),
+    });
+    const smart_shelf_dev = b.step("smart-shelf-dev", "Build the provisional Smart Shelf Pulse extension DLL");
+    smart_shelf_dev.dependOn(&b.addInstallArtifact(smart_shelf, .{}).step);
 
     // Optional trusted provisioning implementation compiled into the DLL.
     // The default is always locked. Never load an arbitrary runtime source.
@@ -851,7 +926,14 @@ pub fn build(b: *std.Build) void {
         "extensions/abi-probe/main.zig",
         "extensions/hello-panel/main.zig",
         "extensions/share/main.zig",
+        "extensions/smart-shelf/main.zig",
         "shared/share/transfer.zig",
+        "shared/shelf/model.zig",
+        "shared/shelf/action.zig",
+        "shared/shelf/geometry.zig",
+        "shared/shelf/motion.zig",
+        "shared/shelf/reducer.zig",
+        "shared/shelf/shelf.zig",
         "extensions/vcs-panel/main.zig",
         "extensions/vcs-panel/default_source.zig",
         "shared/security/secret_protection.zig",
@@ -937,6 +1019,7 @@ pub fn build(b: *std.Build) void {
     const test_desktop_digest = b.addOptions();
     test_desktop_digest.addOption([]const u8, "sha256", "");
     const share_tests = b.step("test-share", "Run Share transfer and native UI foundation tests");
+    const shelf_tests = b.step("test-shelf", "Run Smart Shelf interaction core and provisional adapter tests");
     for (test_sources) |source| {
         const unit_tests = b.addTest(.{
             .root_module = b.createModule(.{
@@ -957,6 +1040,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
         if (std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig") or std.mem.eql(u8, source, "shared/pulse/tray.zig"))
             share_tests.dependOn(&run.step);
+        if (std.mem.startsWith(u8, source, "shared/shelf/") or std.mem.startsWith(u8, source, "extensions/smart-shelf/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/tray.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig"))
+            shelf_tests.dependOn(&run.step);
         const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig");
         if (runtime or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))
             companion_tests.dependOn(&run.step);

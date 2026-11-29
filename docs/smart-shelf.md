@@ -1,10 +1,12 @@
 # Smart Shelf / 智能暂存区与快捷轮盘
 
-Status: **design only**, independent follow-up after the current Share release acceptance.
-No new plugin ID, package, ABI, protocol or implementation is committed by this
-document. The pinned source SDK is Pulse 1.0.62 (Preview 3, revision
-`edaa34117f76188801e9a90c741924fea31804e3`). Installed-host behavior must be
-verified separately.
+Status: **foundation implemented in source** (`shared/shelf/` + opt-in provisional
+`extensions/smart-shelf/`, built via `zig build smart-shelf-dev` and tested via
+`zig build test-shelf`), independent follow-up after the current Share release
+acceptance. Excluded from the default production install; Win32 custom radial
+wheel/island rendering, OLE drag-drop target, packaging, and installed-host
+acceptance remain pending. The pinned source SDK is Pulse 1.0.62 (Preview 3,
+revision `edaa34117f76188801e9a90c741924fea31804e3`).
 
 ## 1. Product goal and boundaries
 
@@ -23,11 +25,13 @@ Do not delay the current Share candidate for new features.
 | --- | --- |
 | Share tray snapshot, subscription, count, command show/hide | Implemented in `extensions/share/main.zig`; owner observed command visibility |
 | Explicit send-tray handoff | Implemented; earlier installed handoff failure still requires H16 retest |
+| Shared pure-Zig interaction core (`shared/shelf/*`: model, action registry, DIP geometry, motion scheduler, orthogonal reducer) | Implemented and unit-tested (`zig build test-shelf`); renderer-independent |
+| Provisional opt-in Pulse adapter (`extensions/smart-shelf/main.zig`, `zig build smart-shelf-dev`) | Implemented with default-off lifecycle, optional `pulse.tray` V1 degradation, and owner-local actions (`shelf.copy_path`, `shelf.select_next`, `shelf.refresh`, `shelf.close`); mock-host tested only (NOT HOST PASS) |
 | SDK collect/remove/clear/release | Public `pulse.tray` V1 supports them; Share write not implemented |
-| Item-level selection and verified receive-to-tray | Planned; collect references already published ordinary files only |
+| Item-level selection and verified receive-to-tray | Core `SelectionTicket` implemented; verified receive-to-tray collect flow planned |
 | All named shelves / typed text, link, image / native renderer actions | Not exposed by the current tray contract; request upstream only if needed |
-| Unified task progress | Own-provider progress first; cross-plugin enumeration not assumed |
-| Compact floating surface, radial menu | Proposed, not implemented |
+| Unified task progress | Own-provider activity model implemented; cross-plugin enumeration not assumed |
+| Win32 custom floating island & radial wheel renderer + OLE drop target | Core geometry/motion/reducer ready; Win32 surface renderer and real-host smoke pending |
 
 Official contract: [tray.h](https://github.com/jimmgreen/pulse/blob/edaa34117f76188801e9a90c741924fea31804e3/sdk/native/include/pulse/tray.h).
 `pulse.staging` is the separate transactional publication API, not the visible
