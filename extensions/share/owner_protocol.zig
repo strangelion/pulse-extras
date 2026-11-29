@@ -58,7 +58,7 @@ pub const Web = struct {
 };
 
 test "owner ready only accepts numeric loopback and exact hexadecimal secret" {
-    const secret = "0123456789abcdef" ** 4;
+    const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const value = try Ready.parse("OWNERREADY 127.0.0.1:1234 " ++ secret);
     try std.testing.expectEqualStrings("127.0.0.1:1234", value.endpoint);
     try std.testing.expectEqualStrings(secret, value.secret);
