@@ -126,6 +126,18 @@ native window is a fallback, not a fake modification of the host UI.
 Any future native tray action registration or selection events require a
 documented versioned SDK extension.
 
+### Motion and transitions
+
+Wheel appearance, sector hover/switch, submenu/back, confirmation and
+dismissal use short interruptible transitions; the island shares the same
+motion tokens. Opening/highlight never delay input, closing immediately
+retires input ownership, and confirmation indicates accepted intent rather
+than completed work. The wheel's actionable geometry stays stationary
+while decorative fill/opacity animates. Reopen cancels a stale close using
+generation tickets. Respect system reduced motion and offer a disable switch.
+See [motion contract](smart-shelf-architecture.md#motion-contract-wheel-and-island-transitions)
+for exact durations, scheduling, geometry, lifecycle and tests.
+
 ## 6. Follow-up only if the first slice is useful
 
 - Remote shelf: opt-in per peer, share explicitly approved item references,

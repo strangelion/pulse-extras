@@ -189,6 +189,74 @@ motion. Stop animation timer when settled/hidden; separate bounded owner
 task tick exists only while required for lifecycle. Zero idle animation
 frames is an acceptance target, not a claim of zero total process CPU.
 
+### Motion contract: wheel and island transitions
+
+Reference Kando's [menu show/hide lifecycle](https://github.com/kando-menu/kando/blob/6df468a66695ac504afebfff2c581a42296511b4/src/menu-renderer/menu.ts), which cancels a pending hide on reopen; Ada's [spring targets and animation stop](https://github.com/Yemresalcan/ada-notch/blob/12e4819fec541c10c86103fff6c9e8aefe0d22a9/src/shell.rs); and DropSpace's [motion orchestrator](https://github.com/airanluo-dot/DropSpace/blob/7f71b7b378fc9430d61305d79ca6fcc212beb644/src/DropSpace.App/Services/OverlayMotionOrchestrator.cs) and pinned frame pacer above. Independently implement the bounded motion policy; do not copy their runtime, timer frequency, assets or feature dashboards.
+
+| Transition | Default duration (tunable) | Visual channel |
+| --- | --- | --- |
+| Wheel open | 120–180 ms (150 default) | alpha and decorative radial reveal from 0.86 to 1 |
+| Highlight / sector switch | 70–100 ms (80 default) | independent color, opacity, accent stroke; optional inner decorative scale <=1.04 |
+| Submenu / back | 120–160 ms (140 default) | content crossfade and inward/outward reveal; fixed geometry per current level |
+| Confirmation | 80–120 ms (100 default) | one subtle accent pulse; means intent accepted, not transfer success |
+| Cancel / close | 90–140 ms (110 default) | fade and decorative inward shrink; immediately non-interactive |
+| Compact / expanded island | 180–240 ms (210 default) | width, height, radius and content opacity; clamp to work area |
+| Provider terminal state | <=120 ms | change accent/status; publish actual terminal state immediately |
+
+**Logical state is authoritative.** Opening and highlighting do not wait for
+animation completion; the accepted wheel Layout (center, radii, gaps, slots)
+is committed atomically before accepting selection. Draw a stationary
+hit-boundary/sector guide immediately, even during opening. Animate only
+decorative fill, opacity, labels, and inner accent transforms; the actionable
+sector does not grow, move, or rotate. Hit-testing and accessible geometry
+continue to use that exact stationary Layout. Do not use visual scale to
+extend an executable hit region or allow a hidden/disabled sector to execute.
+If an alternative future animation physically moves an actionable region,
+derive paint and hit geometry from the same presented Layout on each frame.
+No pointer warp. A fresh intentional move/click is still required after
+open, screen-edge clamping or submenu transition. Confirmation occurs only
+once on explicit valid release/click/keyboard intent, never a frame callback.
+Close immediately retires gesture and capture; a fade-out window is click
+through and cannot process a second action. On fast reopen, cancel previous
+hide, assign a fresh generation and retarget from the current visual state.
+Old animation completion cannot hide the new surface or dispatch operations.
+
+Motion data belongs to the owner controller, not providers or the business
+reducer. Suggested pure Zig value types: MotionPreset (duration/easing),
+MotionTrack (start/current/target/time, epoch/generation), and MotionFrame
+(visual channels plus dirty/settled). One bounded scheduler coalesces
+invalidations and advances visible tracks using monotonic time. Default
+ease-out cubic for appearance/highlight, ease-in for closing; island size may
+use a critically damped spring with bounded delta and no work-area overshoot
+if a later measured UX warrants it. A retarget samples current visual values,
+then replaces the target; no accumulating animations or delayed jobs.
+Use the existing owner timer lifecycle; no new thread, busy wait, per-sector
+timer, 1 ms global timer or replay of missed frames. Clamp numeric values,
+guard non-finite parameters, cap visible rendering at 60 FPS, and terminate
+a transition at a finite deadline even after a long scheduling stall. Snap
+exactly to target on completion. Repaint only dirty visible surfaces;
+progress keeps its separate coalesced <=10 Hz update policy.
+
+Settings: independent Motion enabled toggle, System/Reduced/Off modes,
+optional duration scale bounded to 0.5–1.5. Reduced/Off snaps geometry and
+opacity immediately (no decorative pulse, no delay in input), respect
+system animation/high-contrast settings and do not change host-wide
+preferences. No motion blur, continuous glow, particles, backdrop capture,
+or always-on animation in first slice. Theme and animation tokens are
+shared across compact/list/wheel views. User custom themes remain deferred
+until a real need is established.
+
+Deterministic tests using fake monotonic time: opening and early release
+commit at most once; stationary boundaries and disabled slots at every
+sample; rapid sector A/B/A retarget without discontinuity; close/reopen
+before fade ends; stale end callback; rapid submenu/back; capture loss,
+Esc and unload during transition; reduced motion enabled mid-flight; DPI
+change invalidates layout and gesture; long stall settles without catch-up
+burst; no pending animation timer after idle/hide. Native acceptance:
+record first response and p50/p95 frame times, confirm ordinary scroll/click
+unaffected, no full-screen interception, stable idle resource plateau and
+no leaked GDI objects, timer or window after repeated open/close cycles.
+
 ## 6. Drop, output and lifecycle safety
 
 OLE/COM registration only on the existing owner apartment/thread; no
