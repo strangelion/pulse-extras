@@ -1,0 +1,270 @@
+# Smart Shelf — implementation architecture / 源码参考与实现框架
+
+Status: design, not implementation or a release gate for the current Share
+candidate. Companion and Share retain their independent product/runtime
+boundaries. This document refines [the product scope](smart-shelf.md).
+Review date: 2026-11-29. Source revisions below are immutable research pins;
+no source, dependency, binary, artwork or theme has been imported.
+
+## 1. Source review: concrete mechanisms and decisions
+
+| Project / exact source | Observed mechanism | Adaptation |
+| --- | --- | --- |
+| CursorPie MIT — [geometry.rs](https://github.com/sebastvnd/cursorpie/blob/0157f1ad8ae6af01b442ed8b5bca1114fa76b96c/src/geometry.rs) | Pure OS-independent logical-point geometry shared by input and drawing; inner dead zone and common slice layout | Single deterministic geometry model for hit testing, draw paths and keyboard sectors |
+| CursorPie — [gesture.rs](https://github.com/sebastvnd/cursorpie/blob/0157f1ad8ae6af01b442ed8b5bca1114fa76b96c/src/tap/gesture.rs), [pie_clicks.rs](https://github.com/sebastvnd/cursorpie/blob/0157f1ad8ae6af01b442ed8b5bca1114fa76b96c/src/tap/pie_clicks.rs), [windows.rs](https://github.com/sebastvnd/cursorpie/blob/0157f1ad8ae6af01b442ed8b5bca1114fa76b96c/src/tap/windows.rs) | Explicit gesture states; matched down/up suppression even after pie closes; tests for lost releases; Windows hook watchdog | Explicit input ownership and paired-event ledger; owner-local input first, no always-on global hook/watchdog |
+| Kando — [math/index.ts](https://github.com/kando-menu/kando/blob/6df468a66695ac504afebfff2c581a42296511b4/src/common/math/index.ts), [gesture-detector.ts](https://github.com/kando-menu/kando/blob/6df468a66695ac504afebfff2c581a42296511b4/src/menu-renderer/input-methods/gesture-detector.ts) | Circular angle normalization, fixed angles, dead zone, minimum motion/jitter, direction change and pause detection | Stable slots and hysteresis. Marking/submenu shortcuts can be optional later; a pause or corner never executes an action by itself |
+| Kando — [menu.ts](https://github.com/kando-menu/kando/blob/6df468a66695ac504afebfff2c581a42296511b4/src/menu-renderer/menu.ts), [action-type-registry.ts](https://github.com/kando-menu/kando/blob/6df468a66695ac504afebfff2c581a42296511b4/src/common/action-type-registry.ts) | Menu/input/theme/action concerns separated, clamped submenu center | Typed descriptors + renderer-independent action model; no Electron/JS runtime, macro execution or remote command actions |
+| StarPie MIT — [GestureController.cs](https://github.com/Star-Pie/StarPie/blob/b759736f20afdea7742eeacad755c71dd012790b/WinPieGestures/GestureController.cs), [FixedRingGeometry.cs](https://github.com/Star-Pie/StarPie/blob/b759736f20afdea7742eeacad755c71dd012790b/WinPieGestures/FixedRingGeometry.cs) | Generation guards for long-press/release callbacks, coalesced highlights; cached outline geometry | Generation-ticketed timers and coalescing; avoid a multi-thousand-line controller, deep rings and unconstrained caches |
+| Ada Apache-2.0 — [shell.rs](https://github.com/Yemresalcan/ada-notch/blob/12e4819fec541c10c86103fff6c9e8aefe0d22a9/src/shell.rs), [droptarget.rs](https://github.com/Yemresalcan/ada-notch/blob/12e4819fec541c10c86103fff6c9e8aefe0d22a9/src/droptarget.rs) | Separate target geometry/spring state; animation timer stops after settling; native message loop and OLE drop target | Event-driven native surface, bounded time step, teardown on owner thread. Ada also arms separate periodic feature timers; do not copy those timers or claim zero CPU based on its README |
+| DropSpace Apache-2.0 — [ItemActionRegistry.cs](https://github.com/airanluo-dot/DropSpace/blob/7f71b7b378fc9430d61305d79ca6fcc212beb644/src/DropSpace.Infrastructure/Actions/ItemActionRegistry.cs) | Stable action IDs, selection-dependent capability, active execution admission, shutdown drains through output registration | Typed capability evaluator and active-job ledger; reject duplicate IDs instead of choosing an arbitrary provider; retain terminal results until published |
+| DropSpace — [OverlayFramePacer.cs](https://github.com/airanluo-dot/DropSpace/blob/7f71b7b378fc9430d61305d79ca6fcc212beb644/src/DropSpace.Core/Overlay/OverlayFramePacer.cs), [OverlayWindow.xaml.cs](https://github.com/airanluo-dot/DropSpace/blob/7f71b7b378fc9430d61305d79ca6fcc212beb644/src/DropSpace.App/OverlayWindow.xaml.cs) | Monotonic frame epoch, skips missed deadlines instead of replaying frames, separate motion/region/lifetime collaborators | A single dirty-surface scheduler; no continuous idle rendering, no animation catch-up burst |
+| DropSpace — [OleDragDropService.cs](https://github.com/airanluo-dot/DropSpace/blob/7f71b7b378fc9430d61305d79ca6fcc212beb644/src/DropSpace.App/Services/OleDragDropService.cs) | Drag classification, reject stale callback generations, owner-thread registration/disposal, actual drop acceptance | Admit only ordinary file/folder drop; drag hover is not authorization, revalidate actual Drop payload, reject reentrant retired generations |
+
+Kando's repository license metadata reports NOASSERTION; this is not a license
+conclusion. Only independent architectural ideas are used. Any actual code reuse
+requires checking exact file-level license, notices and compatibility with
+AGPL-3.0-only before incorporation. The reviewed projects' stated performance
+is not our measurement. No WPF/WinUI/Electron/egui/Rust runtime dependency
+is introduced by this design.
+
+## 2. Existing Pulse boundaries (verified, not guessed)
+
+Reuse `shared/pulse/owner_timer.zig` for bounded owner ticks and safe
+retirement, `async_host.zig` for retained task IDs and terminal/release,
+`task_progress.zig` for progress, `ui_mount.zig` for supported panel
+placement and `shared/fs/path_syntax.zig` for lexical path admission.
+`extensions/share/main.zig` already implements the native tray subscription
+and path handoff; extract the working parts and retain its mock host tests.
+
+The pinned `PulseCommandsV2` table only registers/unregisters/updates commands
+and flags; it does not discover or invoke arbitrary other extensions' commands.
+`PulseTasksV1` creates/cancels/gets/releases an identified task, not a global
+task enumeration or subscription. Never treat an ID from another extension
+as owned. Tray V1 has no selection callbacks or native renderer slots.
+A cross-DLL function pointer registry or shared global state is not provided.
+
+Accordingly build the pure interaction core as source shared by products,
+first wire the real Share-owned handoff/progress in its own adapter. A distinct
+Smart Shelf extension may own native tray actions and the optional surface;
+cross-plugin actions must be hidden unless an actual supported command
+handoff or separately reviewed versioned provider bridge exists. No fake
+Share/VCS buttons, invocation via window messages, private memory inspection,
+generic execution endpoint, compulsory service or dependency on another DLL.
+VCS provider integration is conditional on this bridge, not a promise that
+current commands can be remotely invoked. Do not invent a host ABI.
+
+## 3. Proposed module layout and data flow
+
+Names are design targets; use existing runtime primitives instead of creating
+duplicate modules for small helpers. Move to shared only when a real second
+consumer exists.
+
+```text
+shared/pulse/tray.zig              # extracted optional SDK wrapper
+shared/shelf/
+  model.zig                        # owned selection, revision, bounded views
+  action.zig                       # descriptor, capability, request, result
+  reducer.zig                      # deterministic interaction transitions
+  geometry.zig                     # wheel, panel, hit regions, monitor placement
+  motion.zig                       # bounded monotonic animation/frame policy
+  tests/                           # headless traces/property cases
+extensions/smart-shelf/            # provisional package; not registered yet
+  main.zig                        # optional interfaces, command/lifecycle
+  controller.zig                  # owner event queue and surface orchestration
+  win32_surface.zig               # window/input/DPI/paint/drop adapter
+  providers.zig                   # only available owned or reviewed providers
+```
+
+```text
+Tray callback / explicit input / provider progress
+       -> owned bounded event + generation
+       -> owner reducer
+       -> immutable ViewModel + shared Layout
+       -> panel / wheel / compact island (same action descriptors)
+       -> explicit selection intent (once)
+       -> revalidate current selection/capability + provider policy
+       -> existing approved task/Share owner
+       -> terminal result + optional approved tray collect
+```
+
+Separate selection/model, input, layout, renderer and operation admission.
+No renderer callback starts a worker directly. No file I/O in hit-test,
+draw, hook, SDK subscription or drag-hover callback. Heavy path/identity/hash
+checks run with existing bounded task and worker contracts. The owner UI
+thread owns state and all SDK/Win32 calls requiring affinity. Worker receives
+only copied immutable request; it returns bounded redacted result and ticket.
+Use existing owner dispatch as hint and retained terminal polling until
+published; wake failure is not lost completion.
+
+### Data contract (internal, no ABI commitment)
+
+| Value | Required fields and ownership |
+| --- | --- |
+| TrayView | host epoch, revision, item ID, batch ID, flags, size, owned path/name; copied in callback, immutable until replaced |
+| SelectionTicket | owner epoch, surface generation, snapshot revision, selected IDs and approved source identities; no raw host pointers |
+| ActionDescriptor | stable namespaced ID, label/icon key, fixed slot, supported selection types, required capability/risk class |
+| Capability | enabled or disabled reason; pure cached decision, not permission or final validation |
+| ActionRequest | ticket + typed action ID + explicit selection scope + invocation ID; provider-owned validation |
+| Activity | own task/transaction ID, generation, phase, verified bytes, total known/unknown, cancellable flag, redacted failure |
+| ActionResult | completed / partial / uncertain / failed / cancelled, verified published paths only when relevant; cancellation is not rollback |
+
+Use stable action IDs, never menu index as a business identity. Reject
+duplicate registration; preserve wheel slots on capability changes rather
+than sliding actions around during a gesture. Re-evaluate provider and
+selection at commit, not just when rendering. No authorization from a
+button's enabled state; existing Share peer/grant checks remain authoritative.
+Copy path uses only the explicitly selected path; never silently overwrites
+clipboard or exposes tray to browser/peer.
+
+## 4. Deterministic interaction machine
+
+Keep orthogonal state (lifecycle, gesture, presentation, task activity);
+do not enumerate all their Cartesian combinations.
+
+| Machine | States / transition |
+| --- | --- |
+| Lifecycle | inactive -> active -> stopping -> drained; no new intents while stopping |
+| Gesture | idle -> armed -> wheel-open -> highlighted -> committing/cancelled -> idle |
+| Surface | hidden -> compact -> expanded; drag-target is a temporary mode, not a new window per event |
+| Task | admitted -> running -> cancelling -> terminal -> published/released |
+
+An invocation latches one input token and one selection ticket. Each new
+gesture increments generation; delayed timer and async update must match
+both owner epoch and gesture generation. Allow at most one commit for a
+token; duplicate release, repeated WM messages, timer after cancel, lost
+capture and stale callback produce no action. Keyboard/click fallback is
+explicit. Trigger release in dead zone cancels. Esc, WM_CANCELMODE, capture
+loss, deactivation, monitor/session change and shutdown retire the gesture.
+A swallowed down requires its corresponding up to be handled by the
+same input owner (including after wheel close). Never swallow an unmatched
+release, synthesize clicks into another process or replay an unrelated event.
+Initially restrict capture to the owned window/explicit shortcut; a global
+mouse hook is NOT part of the first slice. Ordinary scrolling is passed
+through when wheel is closed. If wheel is open, scrolling only navigates
+pages, without executing. Optional middle-click hold inside the owned
+surface must preserve normal short clicks; if conflict cannot be resolved
+without interception, disable that trigger. No input on fullscreen by default.
+
+## 5. Layout and rendering rules
+
+One Layout value computed in monitor-local DIPs from validated work area
+and DPI; same center, sector boundaries, gaps and visible shapes consumed by
+paint, hit test and accessibility. Convert screen pixels exactly once.
+Reject invalid/non-finite geometry and unreasonable DPI, clamp to monitor
+work area (including negative-origin monitors); if a ring cannot fit,
+show ordinary action list. Do not warp pointer or change other apps' DPI
+awareness. Clamp window center first, then derive hit-test center from the
+actual rendered geometry; if invocation point falls outside the inner
+zone due to clamping, do not preselect a sector on opening. Require fresh
+intentional movement or click. No target outside drawn sector. Initial wheel
+uses up to six fixed slots: Send, Queue, Reveal, Copy path, Verify, More.
+Unavailable slots remain stable/disabled; list may omit unavailable actions.
+
+Initial geometry proposal: 120 DIP outer radius, 36 DIP dead zone,
+small visual gaps, 4 DIP radial and 4-degree angular hysteresis for active
+highlight only. Use half-open angular intervals and a deterministic boundary
+rule; no commit in center, gap, disabled slot or outside the outer radius.
+Hysteresis must not turn an invalid hit into an executable action. Mouse
+and keyboard share the same action IDs. Accessibility fallback uses normal
+focusable controls, explicit labels and Escape; no icon-only actions.
+At most eight sectors and two levels; More opens a list. No automatic
+marking activation; assess Kando-style directional submenu navigation later
+only if usability evidence justifies it.
+
+Use native Win32 window/paint with existing proven native UI primitives
+first; Direct2D/DirectWrite optional if an actual rendering need is measured.
+Use one immutable theme/token set for light, dark, system and high contrast.
+No continuous blur/screen sampling; composition only if resource evidence
+supports it. Hit region follows the same presented layout; never leave a
+transparent full-screen intercepting window. On DPI/display change rebuild
+layout and generation; on device loss discard device resources and recover
+or fall back to ordinary panel. Do not change process-wide host settings.
+
+Frame scheduling: dirty on state/model/layout change; request at most one
+pending repaint per surface; animate only while visible and unsettled.
+Use monotonic time; cap delta at 33 ms, skip missed frames, no catch-up loop.
+60 FPS maximum for initial animation, progress visual updates at most 10 Hz
+with immediate terminal/error publication; disable animations for reduced
+motion. Stop animation timer when settled/hidden; separate bounded owner
+task tick exists only while required for lifecycle. Zero idle animation
+frames is an acceptance target, not a claim of zero total process CPU.
+
+## 6. Drop, output and lifecycle safety
+
+OLE/COM registration only on the existing owner apartment/thread; no
+process-wide COM changes, balanced own initialization and cleanup. Classify
+supported payload cheaply on DragEnter, keep generation; DragOver only
+updates effect/highlight. Drop revalidates actual bounded CF_HDROP payload,
+copies ordinary paths before return; reparse points, unsupported virtual
+files and stale selections fail explicitly. Copy intent only. Show success
+only after real collect/operation result; do not acknowledge a Move or
+delete source data. No private Pulse snippet folder scan. DragLeave and
+reentrant disposal clear only matching generation. Never block host callback
+waiting for network/file copy; unsupported async materialization is deferred.
+
+Receive to tray: publish via verified durable existing Share destination,
+check exact published identities and grant, request explicit collect on
+owner thread, re-read snapshot to establish visible outcome if available.
+If collect fails, retain verified file and show "saved, not collected";
+no destructive rollback. For later optional per-item removal revalidate
+item ID, batch, path and state; never clear unrelated user items.
+
+Shutdown: stop admission and hide surfaces, invalidate epochs/tickets,
+cancel gestures/timers/drop registrations, unsubscribe callbacks and
+retire windows on owner, request cancellation of owned jobs, retain
+references until providers drain and terminal outcome is published/released;
+only then free buffers and unload. If cleanup fails, use existing host
+retirement rules, never free uncertain callback userdata. No force terminate
+host or unload module with live callback; no independent competing Share
+engine or bypass of the 32-lane owner.
+
+## 7. Initial budgets (proposed, measure before release)
+
+| Resource | Ceiling / target |
+| --- | --- |
+| Owned tray snapshot | 256 items, 512 KiB combined copied strings; explicit overflow result, no partial send |
+| Wheel | 8 sectors, depth 2, one active gesture, one active surface per controller |
+| Action descriptors | 32 static typed descriptors; no dynamic arbitrary code loading |
+| Owner events | 32 bounded control events; latest-only slots for pointer/progress; never drop terminal or cancel; on overflow refuse new intents and recover via retained result |
+| Visible preview cache | optional, <=16 images and <=8 MiB requested bytes; off in first slice if host preview suffices |
+| Core allocation | proposed <=2 MiB requested owned model/events excluding existing provider work and optional cache; use checked allocation, heap large buffers |
+| Progress / paint | 10 Hz progress, <=60 FPS visible animation, 0 continuous idle animation frames |
+| Owner callbacks | reuse repository 512 KiB fixture and ordinary <=16 KiB fixed-frame design; no new baseline exemptions |
+| Task admission | initially one owned interactive action at once; Share queue/owner retains existing limits |
+
+Limits are engineering proposals, not measurements or new global limits on
+Pulse's actual tray. The snapshot may exceed our UI capacity; report count
+and explicit overflow and offer a smaller valid selection, never send a
+silent subset. Control cancellation and terminal state are retained out of
+band if event queue is full. Limit memory by bytes as well as item count.
+
+## 8. Validation and delivery
+
+Pure geometry: angle wrap, gaps, center/boundary, hysteresis, all sectors,
+negative screen origins, 96/144/192 DPI and tiny work area, randomized finite
+inputs; assert every executable hit corresponds to displayed enabled region.
+Reducer: table-driven input traces, down/up ordering, duplicate/lost
+release, no hover commit, Escape/timeout/capture loss, stale generation,
+overflow, provider absence, selection change, drop failure, unload during
+task. Use fake monotonic clock; no sleep-based gesture tests. Frame pacing:
+settled/hidden stops timer, long stall produces one repaint, no burst,
+reduced motion instant state, DPI/renderer recreation.
+
+SDK/C harness: table size/version, borrowed strings invalid after callback,
+malformed entry count/flags, missing and in-flight paths, unsubscribe failure,
+repeated activate/deactivate, SDK absent, exact handoff and collect failure.
+Test provider-level reauthorization and verified publication separately.
+Native smoke: DPI/multi-monitor edges, normal middle-click/scroll/keyboard,
+drag-copy with unsupported payload, high contrast/reduced motion, focus
+return, no fullscreen obstruction, task cancellation and safe unload.
+Measure first-open p50/p95 latency, active frame times, idle CPU and private
+bytes, handles/GDI objects/threads, repeated 100 open/close cycles and
+long-run plateau with Share/VCS/Companion; capture actual host/version/hash.
+No numerical performance success claim until measured.
+
+Delivery: one coherent first useful slice (existing adapter extraction,
+context wheel + compact view, real provider action, safe lifecycle, tests,
+docs); capability absence degrades to normal host commands, not dummy
+features. If cross-plugin dispatch is blocked, document exact SDK gap and
+retain a working Share-owned surface; do not fabricate integration.
+No release packaging or host tests are completed by this document.

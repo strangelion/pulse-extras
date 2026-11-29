@@ -170,7 +170,11 @@ Research leads only; repository metadata and stated licenses were checked on
 Use original UI implementation and assets; check license and pinned revision
 before any code reuse. No third-party dependency is selected.
 
-## 9. Exit criteria and evidence
+## 9. Concrete source-reviewed implementation framework
+
+See [implementation architecture](smart-shelf-architecture.md) for pinned source-level review of CursorPie, Kando, StarPie, Ada and DropSpace; module boundaries, input state machine, shared hit-test/render geometry, action/provider contract, bounded owner events, animation scheduling, drop lifetime, resource budgets and deterministic fixtures. The pinned CommandsV2/TasksV1 APIs do not allow arbitrary cross-plugin invocation or global task enumeration; only working providers are exposed.
+
+## 10. Exit criteria and evidence
 
 One consolidated vertical slice, not separate placeholder milestones.
 Unit/ABI fixtures: optional/older host, borrowed data copying, malformed
