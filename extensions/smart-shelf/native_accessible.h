@@ -6,6 +6,7 @@
 #include <oleauto.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #define SHELF_A11Y_INVOKE (WM_APP+0x312)
 #define SHELF_A11Y_FOCUS (WM_APP+0x313)
 #define SHELF_A11Y_NOTIFY (WM_APP+0x314)

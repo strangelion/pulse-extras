@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <stddef.h>
+#include <string.h>
 typedef struct { IDataObject iface; LONG refs; HGLOBAL payload; } ShelfData;
 typedef struct { IDropSource iface; LONG refs; HWND window; } ShelfSource;
 _Static_assert(offsetof(ShelfData,iface)==0&&offsetof(ShelfSource,iface)==0,"COM initial member");
