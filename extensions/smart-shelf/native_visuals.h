@@ -1,15 +1,20 @@
 /* Shared native presentation helpers. Original implementation: finite,
- * reversible cubic motion, bounded temporary GDI buffers, no idle loop. */
+ * reversible analytic damped spring and cubic motion, bounded GDI buffers. */
 #ifndef PULSE_SHELF_NATIVE_VISUALS_H
 #define PULSE_SHELF_NATIVE_VISUALS_H
 #include <windows.h>
 #include <stdint.h>
+#include <math.h>
+#include <stddef.h>
 
 typedef struct {
     uint64_t start_ms;
     float from,current,target;
     uint32_t active;
+    float velocity,initial_velocity; /* progress per millisecond */
+    uint32_t spring,duration_ms;
 } ShelfTrack;
+_Static_assert(sizeof(ShelfTrack)==40 && offsetof(ShelfTrack,velocity)==24,"motion ABI");
 
 typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect; } ShelfVisual;
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
@@ -21,26 +26,54 @@ static inline int shelf_valid_chord(uint32_t key,uint32_t mods) {
 static inline float shelf_unit(float x) { return x<0?0:x>1?1:x; }
 static inline void shelf_snap(ShelfTrack *t,float value) {
     t->from=value;t->current=value;t->target=value;t->active=0;
+    t->velocity=0;t->initial_velocity=0;t->spring=0;t->duration_ms=0;
 }
+/* Solve x'' + 2*zeta*omega*x' + omega^2*(x-target)=0.
+ * Closed form uses monotonic wall time, not accumulated frame integration.
+ * zeta=.66, omega*duration=10: underdamped, ~6.3% nominal overshoot.
+ * Clamp visual travel to [-.08,1.08], with a hard deadline and exact settle.
+ * The derivative is retained on interruption, including rapid reversal. */
 static inline int shelf_advance(ShelfTrack *t,uint64_t now,uint32_t duration) {
     if(!t->active) return 0;
+    uint32_t ms=t->duration_ms?t->duration_ms:duration;
     uint64_t elapsed=now>=t->start_ms?now-t->start_ms:0;
-    if(!duration||elapsed>=duration) {shelf_snap(t,t->target);return 1;}
-    float p=(float)elapsed/(float)duration, inv=1.0f-p;
-    float eased=1.0f-inv*inv*inv;
-    t->current=t->from+(t->target-t->from)*eased;
+    if(!ms||elapsed>=ms) {shelf_snap(t,t->target);return 1;}
+    float dt=(float)elapsed;
+    if(t->spring) {
+        const float omega=10.0f/(float)ms, damping=.66f*omega;
+        const float wd=.7512656f*omega;
+        float a=t->from-t->target;
+        float b=(t->initial_velocity+damping*a)/wd;
+        float sinv=sinf(wd*dt),cosv=cosf(wd*dt),decay=expf(-damping*dt);
+        float x=a*cosv+b*sinv;
+        float value=t->target+decay*x;
+        t->velocity=decay*(-damping*x+wd*(-a*sinv+b*cosv));
+        if(value>1.08f||value<-.08f) {
+            value=value>1.08f?1.08f:-.08f;
+            t->velocity=0;
+        }
+        t->current=value;
+    } else {
+        float p=dt/(float)ms, inv=1.0f-p;
+        t->current=t->from+(t->target-t->from)*(1.0f-inv*inv*inv);
+        t->velocity=(t->target-t->from)*3.0f*inv*inv/(float)ms;
+    }
     return 1;
 }
-/* Bounded visual-only spring: no overshoot in the authoritative geometry.
- * A damped bump affects decorative glow/corner radius, not hit targets. */
 static inline float shelf_spring_glow(float p) {
-    p=shelf_unit(p);
-    return 4.0f*p*(1.0f-p);
+    return shelf_unit(fabsf(p-shelf_unit(p))*12.5f);
+}
+static inline void shelf_retarget_mode(ShelfTrack *t,float target,uint64_t now,uint32_t duration,int enabled,int spring) {
+    (void)shelf_advance(t,now,duration);
+    if(!enabled||!duration||(t->current==target&&fabsf(t->velocity)<.00001f)) {shelf_snap(t,target);return;}
+    float v=t->velocity;
+    if(v>.02f)v=.02f;
+    if(v<-.02f)v=-.02f;
+    t->from=t->current;t->target=target;t->start_ms=now;t->active=1;
+    t->initial_velocity=v;t->spring=spring!=0;t->duration_ms=duration;
 }
 static inline void shelf_retarget(ShelfTrack *t,float target,uint64_t now,uint32_t duration,int enabled) {
-    (void)shelf_advance(t,now,duration);
-    if(!enabled||t->current==target) {shelf_snap(t,target);return;}
-    t->from=t->current;t->target=target;t->start_ms=now;t->active=1;
+    shelf_retarget_mode(t,target,now,duration,enabled,0);
 }
 static inline int shelf_motion_enabled(void) {
     BOOL enabled=FALSE;

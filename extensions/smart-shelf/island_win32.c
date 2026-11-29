@@ -12,6 +12,7 @@
 #include "native_visuals.h"
 #include "native_drag.h"
 #include "native_accessible.h"
+#include "native_uia.h"
 
 #define LIMIT 256u
 #define BYTES (512u*1024u)
@@ -169,7 +170,8 @@ static int scaled(HWND w,int dip) {
 static void resize(Island *s,HWND w) {
     RECT r;MONITORINFO mi={.cbSize=sizeof(mi)};
     if(!GetWindowRect(w,&r)||!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&mi)) return;
-    float p=shelf_unit(s->expansion.current);
+    // Window geometry follows the bounded spring; controls admit actions only at rest.
+    float p=s->expansion.current<0?0:s->expansion.current;
     int width=scaled(w,220+(int)(140.0f*p+0.5f));
     int height=scaled(w,42+(int)(98.0f*p+0.5f));
     int aw=mi.rcWork.right-mi.rcWork.left,ah=mi.rcWork.bottom-mi.rcWork.top;
@@ -179,7 +181,7 @@ static void resize(Island *s,HWND w) {
     int y=mi.rcWork.top;
     if(r.left==x&&r.top==y&&r.right-r.left==width&&r.bottom-r.top==height&&GetWindowRgnBox(w,&r)!=ERROR) return;
     SetWindowPos(w,NULL,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
-    int roundness=24+(s->visual.effect?(int)(8.0f*shelf_spring_glow(p)):0);
+    int roundness=24+(s->visual.effect?(int)(8.0f*shelf_spring_glow(s->expansion.current)):0);
     HRGN region=CreateRoundRectRgn(0,0,width+1,height+1,scaled(w,roundness),scaled(w,roundness));
     if(region&&!SetWindowRgn(w,region,TRUE)) DeleteObject(region);
 }
@@ -222,6 +224,15 @@ static void paint(Island *s,HWND w) {
     swprintf(text,128,L"%ls  |  %u items",status,s->count);
     RECT top=rc;top.bottom=scaled(w,42);
     DrawTextW(dc,text,-1,&top,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    if(!high&&s->visual.effect&&s->expansion.active) {
+        HPEN glow=CreatePen(PS_SOLID,scaled(w,2),shelf_blend(background,accent,.25f+.75f*shelf_spring_glow(s->expansion.current)));
+        if(glow) {
+            HGDIOBJ pen=SelectObject(dc,glow),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            int inset=scaled(w,3),roundness=scaled(w,24);
+            RoundRect(dc,inset,inset,rc.right-inset,rc.bottom-inset,roundness,roundness);
+            SelectObject(dc,brush);SelectObject(dc,pen);DeleteObject(glow);
+        }
+    }
     if(!high&&(s->drag_active||s->feedback||s->task_active)) {
         COLORREF color=s->feedback==3?RGB(230,111,110):s->feedback==2?RGB(82,201,145):accent;
         RECT line={scaled(w,18),scaled(w,37),rc.right-scaled(w,18),scaled(w,40)};
@@ -251,7 +262,7 @@ static void animate(Island *s,HWND w) {
         shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
         shelf_snap(&s->opacity,s->closing?0.0f:1.0f);
     }
-    (void)shelf_advance(&s->expansion,now,shelf_duration(s->visual,210));
+    (void)shelf_advance(&s->expansion,now,shelf_duration(s->visual,s->visual.effect?320:210));
     (void)shelf_advance(&s->opacity,now,shelf_duration(s->visual,150));
     (void)shelf_advance(&s->feedback_track,now,700);
     if(s->task_active&&shelf_visual_motion(s->visual)) {
@@ -299,8 +310,9 @@ static void invoke_wheel(Island *s) {
 }
 static void toggle_expansion(Island *s,HWND w) {
     s->expanded=!s->expanded;s->focus_part=0;
-    shelf_retarget(&s->expansion,s->expanded?1.0f:0.0f,GetTickCount64(),shelf_duration(s->visual,210),shelf_visual_motion(s->visual));
+    shelf_retarget_mode(&s->expansion,s->expanded?1.0f:0.0f,GetTickCount64(),shelf_duration(s->visual,s->visual.effect?320:210),shelf_visual_motion(s->visual),s->visual.effect!=0);
     schedule(s,w);
+    if(s->window==w) publish_access(s,w);
 }
 static void begin_close(Island *s,HWND w) {
     if(s->closing) return;
@@ -332,17 +344,23 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(wp==island_timer) {animate(s,w);return 0;}
             break;
         case WM_GETOBJECT:
-            if((LONG)lp==OBJID_CLIENT&&!s->closing) {
+            if(((LONG)lp==OBJID_CLIENT||(LONG)lp==SHELF_UIA_ROOT_OBJECT)&&!s->closing) {
                 if(!s->access)s->access=shelf_access_create(w);
-                publish_access(s,w);return shelf_access_result(s->access,wp);
+                publish_access(s,w);
+                if((LONG)lp==SHELF_UIA_ROOT_OBJECT) return shelf_uia_result(s->access,w,wp,lp);
+                return shelf_access_result(s->access,wp);
             }
             break;
+        case SHELF_A11Y_NOTIFY:shelf_uia_notify(s->access);return 0;
         case SHELF_A11Y_FOCUS:
+            publish_access(s,w);
+            if(!s->closing&&lp==-1&&shelf_access_valid(s->access,wp)) {SetFocus(w);publish_access(s,w);return 0;}
             if(shelf_access_valid(s->access,wp)&&lp>=0&&lp<=2&&!s->recording&&(!lp||(s->expanded&&!s->expansion.active))) {
                 s->focus_part=(uint32_t)lp;SetFocus(w);InvalidateRect(w,NULL,FALSE);
             }
             return 0;
         case SHELF_A11Y_INVOKE:
+            publish_access(s,w);
             if(shelf_access_valid(s->access,wp)&&!s->recording) {
                 if(lp==0)toggle_expansion(s,w);
                 else if(s->expanded&&!s->expansion.active&&lp==1)invoke_wheel(s);
@@ -416,7 +434,9 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             break;
         case WM_DPICHANGED:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:
             animate(s,w);return 0;
+        case WM_SETFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_KILLFOCUS:
+            InvalidateRect(w,NULL,FALSE);
             if(s->recording) {s->recording=0;hotkey(s,w);InvalidateRect(w,NULL,FALSE);}break;
         case WM_CLOSE:begin_close(s,w);return 0;
         case WM_NCDESTROY:

@@ -11,7 +11,15 @@ pub const MotionTrack = extern struct {
     current: f32 = 0,
     target: f32 = 0,
     active: u32 = 0,
+    velocity: f32 = 0,
+    initial_velocity: f32 = 0,
+    spring: u32 = 0,
+    duration_ms: u32 = 0,
 };
+
+comptime {
+    if (@sizeOf(MotionTrack) != 40 or @offsetOf(MotionTrack, "velocity") != 24) @compileError("native motion ABI mismatch");
+}
 
 pub const Metrics = extern struct {
     x: i32 = 0,

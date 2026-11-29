@@ -8,6 +8,7 @@
 #include <math.h>
 #include "native_visuals.h"
 #include "native_accessible.h"
+#include "native_uia.h"
 
 #define N 16
 #define CENTER 32
@@ -124,6 +125,11 @@ static void paint(Surface *s,HWND w) {
         COLORREF col=!slot->enabled?inactive:high?(s->hover==i?selected:normal):shelf_blend(normal,selected,s->hover_weights[i]);
         if(!high&&s->pressed==i&&slot->enabled) col=shelf_blend(col,RGB(24,43,64),0.22f);
         sector(dc,c,r0,r1,slot,col);
+        // Decorative highlight breathes with the spring; sector hit geometry is unchanged.
+        if(!high&&s->visual.effect&&s->hover==i&&slot->enabled&&s->hover_track.active) {
+            float inset=fminf((r1-r0)*0.22f,(float)shelf_dpi_scale(w,5));
+            sector(dc,c,r0+inset,r1-inset,slot,shelf_blend(col,RGB(210,230,255),shelf_spring_glow(s->hover_track.current)*.38f));
+        }
     }
     COLORREF center=high?GetSysColor(COLOR_BTNFACE):RGB(34,43,56);
     disk(dc,c,f->center_radius,high?(s->hover==CENTER?selected:center):shelf_blend(center,selected,s->hover_weights[CENTER]));
@@ -170,7 +176,7 @@ static int hit(Surface *s,LPARAM lp) {
 }
 static void sample_hover(Surface *s,uint64_t now) {
     (void)shelf_advance(&s->hover_track,now,shelf_duration(s->visual,90));
-    float p=shelf_unit(s->hover_track.current);
+    float p=s->hover_track.current;
     for(int j=0;j<=CENTER;j++) {
         float target=j==s->hover?1.0f:0.0f;
         s->hover_weights[j]=s->hover_from[j]+(target-s->hover_from[j])*p;
@@ -184,7 +190,7 @@ static void hover(Surface *s,HWND w,int i) {
     for(int j=0;j<=CENTER;j++) s->hover_from[j]=s->hover_weights[j];
     s->hover=i;
     shelf_snap(&s->hover_track,0.0f);
-    shelf_retarget(&s->hover_track,1.0f,now,shelf_duration(s->visual,90),shelf_visual_motion(s->visual));
+    shelf_retarget_mode(&s->hover_track,1.0f,now,shelf_duration(s->visual,s->visual.effect?200:90),shelf_visual_motion(s->visual),s->visual.effect!=0);
     if(s->hover_track.active&&!SetTimer(w,WHEEL_TIMER,16,NULL)) shelf_snap(&s->hover_track,1.0f);
     sample_hover(s,now);InvalidateRect(w,NULL,FALSE);
 }
@@ -238,17 +244,23 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_TIMER: if(wp==WHEEL_TIMER) { animate(s,w);return 0; } break;
         case WM_ERASEBKGND: return 1;
         case WM_GETOBJECT:
-            if((LONG)lp==OBJID_CLIENT&&!s->closing) {
+            if(((LONG)lp==OBJID_CLIENT||(LONG)lp==SHELF_UIA_ROOT_OBJECT)&&!s->closing) {
                 if(!s->access)s->access=shelf_access_create(w);
-                publish_access(s,w);return shelf_access_result(s->access,wp);
+                publish_access(s,w);
+                if((LONG)lp==SHELF_UIA_ROOT_OBJECT) return shelf_uia_result(s->access,w,wp,lp);
+                return shelf_access_result(s->access,wp);
             }
             break;
+        case SHELF_A11Y_NOTIFY:shelf_uia_notify(s->access);return 0;
         case SHELF_A11Y_FOCUS:
+            publish_access(s,w);
+            if(!s->closing&&lp==-1&&shelf_access_valid(s->access,wp)) {SetFocus(w);publish_access(s,w);return 0;}
             if(!s->closing&&shelf_access_valid(s->access,wp)&&lp>=0&&lp<=CENTER&&valid_slot(&s->frame,(int)lp)&&s->frame.slots[lp].enabled) {
                 SetFocus(w);hover(s,w,(int)lp);
             }
             return 0;
         case SHELF_A11Y_INVOKE:
+            publish_access(s,w);
             if(!s->closing&&shelf_access_valid(s->access,wp)&&lp>=0&&lp<=CENTER) commit(s,(int)lp);
             return 0;
         case WM_MOUSEMOVE: {
@@ -272,6 +284,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(wp==VK_RIGHT||wp==VK_DOWN||wp==VK_TAB) { cycle(s,w,1); return 0; }
             if((wp==VK_RETURN||wp==VK_SPACE)&&!(lp&(1L<<30))) { commit(s,s->hover); return 0; }
             break;
+        case WM_SETFOCUS:case WM_KILLFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_CANCELMODE: s->pressed=-1; DestroyWindow(w); return 0;
         case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE) { DestroyWindow(w); return 0; } break;
         case WM_SETTINGCHANGE: animate(s,w); InvalidateRect(w,NULL,FALSE); return 0;
@@ -376,7 +389,7 @@ size_t shelf_profile_load(unsigned char *out,size_t cap,int clipboard) {
 
 
 void shelf_native_repaint(Surface *s) {
-    if(s->window) InvalidateRect(s->window,NULL,FALSE);
+    if(s->window) {publish_access(s,s->window);InvalidateRect(s->window,NULL,FALSE);}
 }
 
 /* Explicit picker result only. Refuse remote/device/reparse final targets,

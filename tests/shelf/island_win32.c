@@ -8,6 +8,7 @@
 #include "../../extensions/smart-shelf/native_visuals.h"
 #include "../../extensions/smart-shelf/native_drag.h"
 #include "../../extensions/smart-shelf/native_accessible.h"
+#include "../../extensions/smart-shelf/native_uia.h"
 
 typedef void (*Event)(void *,uint32_t);
 typedef int (*Drop)(void *,const void *,size_t);
@@ -41,6 +42,26 @@ int main(void) {
     CHECK(shelf_advance(&track,370,210)&&!track.active&&track.current==0.0f);
     shelf_retarget(&track,1.0f,400,210,0);
     CHECK(!track.active&&track.current==1.0f);
+    ShelfTrack spring={0};
+    shelf_retarget_mode(&spring,1.0f,1000,320,1,1);
+    CHECK(spring.active&&spring.spring);
+    float peak=0;
+    for(uint64_t ms=1000;ms<1320;ms+=4) {
+        shelf_advance(&spring,ms,320);
+        CHECK(spring.current>=-.08f&&spring.current<=1.08f);
+        if(spring.current>peak)peak=spring.current;
+    }
+    CHECK(peak>1.02f&&peak<=1.08f);
+    shelf_advance(&spring,1320,320);
+    CHECK(!spring.active&&spring.current==1.0f&&spring.velocity==0);
+    shelf_retarget_mode(&spring,0.0f,1400,320,1,1);
+    shelf_advance(&spring,1440,320);
+    float position=spring.current,velocity=spring.velocity;
+    shelf_retarget_mode(&spring,1.0f,1440,320,1,1);
+    shelf_advance(&spring,1440,320);
+    CHECK(fabsf(spring.current-position)<.00001f&&fabsf(spring.velocity-velocity)<.00001f);
+    shelf_retarget_mode(&spring,0.0f,1450,320,0,1);
+    CHECK(!spring.active&&spring.current==0.0f);
     HDESK desktop=CreateDesktopW(L"PulseShelfNativeFixture",NULL,NULL,0,DESKTOP_CREATEWINDOW|DESKTOP_READOBJECTS|DESKTOP_WRITEOBJECTS|DESKTOP_SWITCHDESKTOP,NULL);
     CHECK(desktop!=NULL);
     CHECK(SetThreadDesktop(desktop));
@@ -70,6 +91,43 @@ int main(void) {
         BSTR name=NULL;
         CHECK(IAccessible_get_accName(accessible,child,&name)==S_OK&&name!=NULL);
         SysFreeString(name);IAccessible_Release(accessible);
+        CHECK(s.access!=NULL);
+        ShelfUia *root=shelf_uia_root(s.access);
+        CHECK(root!=NULL);
+        IRawElementProviderFragmentRoot *fragment_root=NULL;
+        CHECK(root->simple.lpVtbl->QueryInterface(&root->simple,&su_root_id,(void **)&fragment_root)==S_OK);
+        IRawElementProviderFragment *first=NULL;
+        CHECK(root->fragment.lpVtbl->Navigate(&root->fragment,NavigateDirection_FirstChild,&first)==S_OK&&first!=NULL);
+        IRawElementProviderSimple *simple=NULL;
+        CHECK(first->lpVtbl->QueryInterface(first,&su_simple_id,(void **)&simple)==S_OK);
+        VARIANT property;
+        CHECK(simple->lpVtbl->GetPropertyValue(simple,SU_NAME,&property)==S_OK&&V_VT(&property)==VT_BSTR&&V_BSTR(&property)!=NULL);
+        VariantClear(&property);
+        CHECK(simple->lpVtbl->GetPropertyValue(simple,SU_TYPE,&property)==S_OK&&V_I4(&property)==SU_BUTTON);
+        VariantClear(&property);
+        struct UiaRect bounds;
+        CHECK(first->lpVtbl->get_BoundingRectangle(first,&bounds)==S_OK&&bounds.width>0&&bounds.height>0);
+        SAFEARRAY *rid=NULL;
+        CHECK(first->lpVtbl->GetRuntimeId(first,&rid)==S_OK&&rid!=NULL);
+        SafeArrayDestroy(rid);
+        IUnknown *pattern=NULL;
+        CHECK(simple->lpVtbl->GetPatternProvider(simple,SU_INVOKE,&pattern)==S_OK&&pattern!=NULL);
+        IInvokeProvider *invoker=NULL;
+        CHECK(pattern->lpVtbl->QueryInterface(pattern,&su_invoke_id,(void **)&invoker)==S_OK);
+        pattern->lpVtbl->Release(pattern);
+        CHECK(invoker->lpVtbl->Invoke(invoker)==S_OK);
+        MSG posted;
+        CHECK(PeekMessageW(&posted,s.window,SHELF_A11Y_INVOKE,SHELF_A11Y_INVOKE,PM_REMOVE));
+        DispatchMessageW(&posted);
+        CHECK(s.expanded==1);
+        /* The old action binding must not invoke a different target after morph. */
+        CHECK(invoker->lpVtbl->Invoke(invoker)==SU_UNAVAILABLE);
+        SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        CHECK(s.expanded==0);
+        invoker->lpVtbl->Release(invoker);
+        simple->lpVtbl->Release(simple);
+        first->lpVtbl->Release(first);
+        fragment_root->lpVtbl->Release(fragment_root);
         IDropTarget *drop=(IDropTarget *)s.target;
         void *queried=NULL;
         CHECK(IDropTarget_QueryInterface(drop,&IID_IDropTarget,&queried)==S_OK&&queried==drop);
@@ -81,6 +139,8 @@ int main(void) {
         CHECK(s.expanded==0);
         CHECK(shelf_island_close(&s));
         CHECK(!s.window&&!s.target);
+        CHECK(root->simple.lpVtbl->GetPropertyValue(&root->simple,SU_NAME,&property)==SU_UNAVAILABLE);
+        su_release(root);
     }
     DWORD after=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     printf("island repeated open/expand/close: GDI before=%lu after=%lu\n",(unsigned long)before,(unsigned long)after);

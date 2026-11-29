@@ -664,3 +664,5 @@ Common standalone Zig test-root discovery and user-selected Lua authoring-direct
 S1 follow-up source: configurable recorded shortcut and optional host-local command chord, async profile file tasks, real task state display, exit fade and bounded decorative morph. Outbound drag, full UIA and comprehensive host acceptance remain incomplete; exact-SHA CI required.
 
 S1 outbound drag source and native MSAA/UIA-bridge action tree are implemented in source; exact-SHA regression and real Explorer/screen-reader acceptance are required. Native direct UIA fragment patterns, advanced physics spring and cross-plugin task progress are not claimed; cross-plugin progress depends on S2 provider contracts.
+
+S1 advanced follow-up: analytic underdamped spring with velocity-preserving retarget and bounded overshoot; direct native UIA fragment root, children, Invoke and focus/structure support alongside MSAA fallback. Source submitted; exact-SHA regression and S4 installed-client tests required. No extra render runtime or custom accessibility bridge dependency.

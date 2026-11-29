@@ -1,13 +1,14 @@
-/* Real MSAA simple-child action tree, exposed to UI Automation clients
- * through the system LegacyIAccessible bridge. COM retains snapshots, never
- * native instance pointers. UI actions are posted to the owner and rechecked. */
+/* MSAA compatibility and shared snapshot backing the direct UIA provider.
+ * COM retains snapshots, never native instance pointers. Owner validates tokens. */
 #ifndef PULSE_SHELF_ACCESSIBLE_H
 #define PULSE_SHELF_ACCESSIBLE_H
 #include <oleacc.h>
 #include <oleauto.h>
 #include <stddef.h>
+#include <stdint.h>
 #define SHELF_A11Y_INVOKE (WM_APP+0x312)
 #define SHELF_A11Y_FOCUS (WM_APP+0x313)
+#define SHELF_A11Y_NOTIFY (WM_APP+0x314)
 #define SHELF_A11Y_MAX 33
 typedef struct { WCHAR name[64]; RECT rect; LONG action; BOOL enabled,focused; } ShelfChild;
 typedef struct {
@@ -19,6 +20,10 @@ typedef struct {
     RECT rect;
     WCHAR name[64];
     LONG count;
+    BOOL focused;
+    HMODULE uia;
+    LONG uia_nodes;
+    uint32_t pending_events;
     ShelfChild child[SHELF_A11Y_MAX];
 } ShelfAccess;
 _Static_assert(offsetof(ShelfAccess,iface)==0,"accessible initial member");
@@ -32,7 +37,7 @@ static HRESULT STDMETHODCALLTYPE sa_qi(IAccessible *p,REFIID iid,void **out) {
     *out=p;IAccessible_AddRef(p);return S_OK;
 }
 static ULONG STDMETHODCALLTYPE sa_add(IAccessible *p) {return (ULONG)InterlockedIncrement(&sa_self(p)->refs);}
-static ULONG STDMETHODCALLTYPE sa_release(IAccessible *p) {ShelfAccess *a=sa_self(p);LONG n=InterlockedDecrement(&a->refs);if(!n)HeapFree(GetProcessHeap(),0,a);return (ULONG)n;}
+static ULONG STDMETHODCALLTYPE sa_release(IAccessible *p) {ShelfAccess *a=sa_self(p);LONG n=InterlockedDecrement(&a->refs);if(!n){if(a->uia)FreeLibrary(a->uia);HeapFree(GetProcessHeap(),0,a);}return (ULONG)n;}
 static HRESULT STDMETHODCALLTYPE sa_tic(IAccessible *p,UINT *out) {(void)p;if(!out)return E_POINTER;*out=0;return S_OK;}
 static HRESULT STDMETHODCALLTYPE sa_ti(IAccessible *p,UINT i,LCID l,ITypeInfo **out) {(void)p;(void)i;(void)l;if(out)*out=NULL;return E_NOTIMPL;}
 static HRESULT STDMETHODCALLTYPE sa_names(IAccessible *p,REFIID r,LPOLESTR *n,UINT c,LCID l,DISPID *out) {(void)p;(void)r;(void)n;(void)c;(void)l;(void)out;return DISP_E_UNKNOWNNAME;}
@@ -115,17 +120,32 @@ static inline void shelf_access_publish(ShelfAccess *a,HWND window,const WCHAR *
     if(!a||count<0||count>SHELF_A11Y_MAX)return;
     RECT rect={0};GetWindowRect(window,&rect);
     AcquireSRWLockExclusive(&a->lock);
-    a->rect=rect;a->count=count;lstrcpynW(a->name,name,64);
+    BOOL focused=GetFocus()==window;
+    BOOL structure=a->count!=count||lstrcmpW(a->name,name)!=0;
+    BOOL focus_changed=a->focused!=focused;
+    for(LONG j=0;j<count;j++) {
+        if(j>=a->count||a->child[j].action!=children[j].action||
+           a->child[j].enabled!=children[j].enabled||lstrcmpW(a->child[j].name,children[j].name)!=0) structure=TRUE;
+        if(j>=a->count||a->child[j].focused!=children[j].focused) focus_changed=TRUE;
+    }
+    if(structure)a->token=(UINT_PTR)InterlockedIncrement64(&sa_serial);
+    a->rect=rect;a->count=count;a->focused=focused;lstrcpynW(a->name,name,64);
     if(count)memcpy(a->child,children,(size_t)count*sizeof(*children));
+    uint32_t previous=a->pending_events;
+    if(a->uia) a->pending_events|=(structure?1u:0u)|(focus_changed?2u:0u);
+    if(!previous&&a->pending_events&&!PostMessageW(window,SHELF_A11Y_NOTIFY,0,0))a->pending_events=0;
     ReleaseSRWLockExclusive(&a->lock);
 }
 static inline LRESULT shelf_access_result(ShelfAccess *a,WPARAM wp) {
     return a?LresultFromObject(&IID_IAccessible,wp,(IUnknown *)&a->iface):0;
 }
-static inline int shelf_access_valid(ShelfAccess *a,WPARAM wp) {return a&&wp==a->token;}
+static inline int shelf_access_valid(ShelfAccess *a,WPARAM wp) {
+    if(!a)return 0;
+    AcquireSRWLockShared(&a->lock);int valid=a->window&&wp==a->token;ReleaseSRWLockShared(&a->lock);return valid;
+}
 static inline void shelf_access_close(ShelfAccess **slot) {
     ShelfAccess *a=*slot;if(!a)return;*slot=NULL;
-    AcquireSRWLockExclusive(&a->lock);a->window=NULL;a->count=0;ReleaseSRWLockExclusive(&a->lock);
+    AcquireSRWLockExclusive(&a->lock);a->window=NULL;a->count=0;a->pending_events=0;ReleaseSRWLockExclusive(&a->lock);
     if(InterlockedCompareExchange(&a->refs,0,0)>1) {
         HMODULE h=NULL;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,(LPCWSTR)(uintptr_t)&sa_release,&h);
     }
