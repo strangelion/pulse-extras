@@ -11,6 +11,15 @@ class ScopeTests(unittest.TestCase):
     def test_docs_only(self):
         self.assertEqual(classify(["README.md", "docs/roadmap.md", "docs/nested/notes.md"]), "docs")
 
+    def test_shelf_scope(self):
+        paths = ["extensions/smart-shelf/main.zig", "shared/shelf/geometry.zig",
+                 "tests/shelf/native_surface_test.c", "docs/smart-shelf.md"]
+        self.assertEqual(classify(paths), "shelf")
+        self.assertEqual(event_scope(paths, "push", "refs/heads/main"), "shelf")
+        for path in ("build.zig", "shared/pulse/tray.zig", "scripts/ci_scope.py",
+                     ".github/workflows/zig.yml", "extensions/share/main.zig"):
+            self.assertEqual(classify(paths + [path]), "full")
+
     def test_share_only(self):
         for path in (
             "extensions/share/main.zig", "extensions/share/manifest.dev.json",

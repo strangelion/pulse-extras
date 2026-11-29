@@ -24,6 +24,8 @@ const ui_mount = @import("pulse_ui_mount");
 const owner_timer = @import("pulse_owner_timer");
 const diag = @import("pulse_diagnostics");
 const shelf = @import("pulse_shelf");
+const native = @import("win32_surface.zig");
+const dual = shelf.geometry.dual;
 
 const default_allocator = std.heap.page_allocator;
 
@@ -32,6 +34,12 @@ pub const action_copy_path = "shelf.copy_path";
 pub const action_refresh = "shelf.refresh";
 pub const action_select_next = "shelf.select_next";
 pub const action_close = "shelf.close";
+const action_wheel = "shelf.wheel";
+const action_inner = "shelf.inner_count";
+const action_outer = "shelf.outer_count";
+const action_slot = "shelf.edit_slot";
+const action_bind = "shelf.bind_slot";
+const action_lines = "shelf.separators";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -39,6 +47,12 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_select_next),
     abi.view(action_refresh),
     abi.view(action_close),
+    abi.view(action_wheel),
+    abi.view(action_inner),
+    abi.view(action_outer),
+    abi.view(action_slot),
+    abi.view(action_bind),
+    abi.view(action_lines),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -47,7 +61,9 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [9]ui_model.Node = undefined,
+    nodes: [16]ui_model.Node = undefined,
+    wheel_buf: [128]u8 = @splat(0),
+    binding_buf: [160]u8 = @splat(0),
     tree: ui_model.Tree = undefined,
     summary_buf: [256]u8 = @splat(0),
     selection_buf: [320]u8 = @splat(0),
@@ -109,7 +125,7 @@ const PanelFrame = struct {
         };
 
         const status_text = if (inst.status_len == 0)
-            "Ready (owner-local actions only; custom wheel renderer pending) / 就绪"
+            "Ready (owner-local actions only) / 就绪"
         else
             inst.status_buf[0..inst.status_len];
 
@@ -126,6 +142,16 @@ const PanelFrame = struct {
         self.nodes[6] = ui_model.button("Cycle selection / 切换选中项", action_select_next);
         self.nodes[7] = ui_model.button("Refresh tray / 刷新托盘", action_refresh);
         self.nodes[8] = ui_model.button("Close / 关闭", action_close);
+        const wheel_text = std.fmt.bufPrint(&self.wheel_buf, "双环：内圈 {d} · 外圈 {d}", .{ inst.wheel_config.inner_count, inst.wheel_config.outer_count }) catch "双环";
+        const slot_id = inst.wheel_config.idAt(inst.edit_slot);
+        const binding = std.fmt.bufPrint(&self.binding_buf, "{s} {d}: {s}", .{ if (inst.edit_slot < dual.max_slots) "内圈" else "外圈", inst.edit_slot % dual.max_slots + 1, if (slot_id.len == 0) "空槽" else slot_id }) catch "槽位";
+        self.nodes[9] = ui_model.text(wheel_text);
+        self.nodes[10] = ui_model.button("打开双环轮盘 / Open wheel", action_wheel);
+        self.nodes[11] = ui_model.button("内圈数量 + / 循环", action_inner);
+        self.nodes[12] = ui_model.button("外圈数量 + / 循环", action_outer);
+        self.nodes[13] = ui_model.button(binding, action_slot);
+        self.nodes[14] = ui_model.button("切换当前槽位动作 / Assign", action_bind);
+        self.nodes[15] = ui_model.button(if (inst.wheel_config.separators) "隐藏分隔线" else "显示分隔线", action_lines);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -136,6 +162,13 @@ const PanelFrame = struct {
             action_select_next,
             action_refresh,
             action_close,
+            "shelf.wheel-config",
+            action_wheel,
+            action_inner,
+            action_outer,
+            action_slot,
+            action_bind,
+            action_lines,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -184,6 +217,11 @@ pub const Instance = struct {
     reducer: shelf.reducer.Reducer = .{},
     scheduler: shelf.motion.Scheduler = .{},
     panel_frame: PanelFrame = .{},
+    wheel_config: dual.Config = .{},
+    wheel_layout: ?dual.Layout = null,
+    wheel_ticket: shelf.model.SelectionTicket = .{},
+    native_surface: native.Surface = .{},
+    edit_slot: usize = 0,
 
     status_buf: [256]u8 = @splat(0),
     status_len: usize = 0,
@@ -205,6 +243,98 @@ pub const Instance = struct {
         };
         self.reducer.init(.{ .sector_count = 6 });
         try self.registerLocalActions();
+        _ = self.wheel_config.assign(.inner, 0, action_copy_path);
+        _ = self.wheel_config.assign(.inner, 1, action_select_next);
+        _ = self.wheel_config.assign(.outer, 0, action_refresh);
+    }
+
+    fn closeWheel(self: *Instance) void {
+        self.wheel_layout = null;
+        if (!self.native_surface.close()) diag.event("smart-shelf-native-close-retained");
+    }
+
+    fn openWheel(self: *Instance) void {
+        self.closeWheel();
+        if (self.native_surface.window != null) return;
+        const m = native.Surface.metrics() orelse {
+            self.setStatus("原生轮盘不可用，使用普通面板");
+            self.refreshPanel();
+            return;
+        };
+        if (m.dpi < 48 or m.dpi > 960 or m.right <= m.left or m.bottom <= m.top) return;
+        const scale = @as(f32, @floatFromInt(m.dpi)) / 96.0;
+        const available = @as(f32, @floatFromInt(@min(m.right - m.left, m.bottom - m.top))) / scale;
+        const layout = dual.Layout.compute(&self.wheel_config, available) orelse {
+            self.setStatus("当前工作区太小，使用普通面板");
+            self.refreshPanel();
+            return;
+        };
+        const size: i32 = @intFromFloat(@ceil(layout.outer_radius * 2.0 * scale));
+        if (size < 1 or size > 4096 or size > m.right - m.left or size > m.bottom - m.top) return;
+        const x = std.math.clamp(m.x - @divTrunc(size, 2), m.left, m.right - size);
+        const y = std.math.clamp(m.y - @divTrunc(size, 2), m.top, m.bottom - size);
+        self.wheel_layout = layout;
+        self.wheel_ticket = self.selection;
+        const f = &self.native_surface.frame;
+        f.width = size;
+        f.height = size;
+        f.outer_radius = @as(f32, @floatFromInt(size)) * 0.5;
+        const px_scale = f.outer_radius / layout.outer_radius;
+        f.center_radius = layout.center_radius * px_scale;
+        f.split_radius = layout.split_radius * px_scale;
+        f.inner_count = layout.inner_count;
+        f.outer_count = layout.outer_count;
+        f.separators = @intFromBool(self.wheel_config.separators);
+        for (0..dual.center_slot) |i| {
+            const ring: dual.Ring = if (i < dual.max_slots) .inner else .outer;
+            const index = i % dual.max_slots;
+            if (index >= self.wheel_config.count(ring)) continue;
+            const a = dual.arc(self.wheel_config.count(ring), index);
+            const s = &f.slots[i];
+            s.start_deg = a.start_deg;
+            s.sweep_deg = a.sweep_deg;
+            s.center_deg = a.center_deg;
+            const id = self.wheel_config.idAt(i);
+            s.set(if (self.registry.find(id)) |desc| desc.label else "空槽", id.len != 0 and self.evaluateAction(id).enabled);
+        }
+        f.slots[dual.center_slot].set("设置", true);
+        self.native_surface.user = self;
+        self.native_surface.callback = &onNativeWheel;
+        if (!self.native_surface.open(x, y)) {
+            self.closeWheel();
+            self.setStatus("无法打开原生轮盘，使用普通面板");
+            self.refreshPanel();
+        }
+    }
+
+    fn changeWheelCount(self: *Instance, ring: dual.Ring) void {
+        self.closeWheel();
+        const current = self.wheel_config.count(ring);
+        _ = self.wheel_config.setCount(ring, @intCast(if (current == dual.max_slots) 2 else current + 1));
+        if (self.edit_slot % dual.max_slots >= self.wheel_config.count(if (self.edit_slot < dual.max_slots) .inner else .outer)) self.edit_slot = 0;
+        self.refreshPanel();
+    }
+
+    fn nextEditSlot(self: *Instance) void {
+        const ring: dual.Ring = if (self.edit_slot < dual.max_slots) .inner else .outer;
+        const next = self.edit_slot % dual.max_slots + 1;
+        self.edit_slot = if (next < self.wheel_config.count(ring)) self.edit_slot + 1 else if (ring == .inner) dual.max_slots else 0;
+        self.refreshPanel();
+    }
+
+    fn cycleBinding(self: *Instance) void {
+        self.closeWheel();
+        const ids = [_][]const u8{ "", action_copy_path, action_select_next, action_refresh };
+        var next: usize = 0;
+        for (ids, 0..) |id, i| {
+            if (std.mem.eql(u8, id, self.wheel_config.idAt(self.edit_slot))) {
+                next = (i + 1) % ids.len;
+                break;
+            }
+        }
+        const ring: dual.Ring = if (self.edit_slot < dual.max_slots) .inner else .outer;
+        _ = self.wheel_config.assign(ring, self.edit_slot % dual.max_slots, ids[next]);
+        self.refreshPanel();
     }
 
     fn registerLocalActions(self: *Instance) !void {
@@ -291,6 +421,7 @@ pub const Instance = struct {
 
     fn applyTraySnapshot(self: *Instance, snapshot: [*c]const raw.PulseTraySnapshot) void {
         if (!self.active or self.destroyed) return;
+        self.closeWheel();
         const next_view = shelf.model.TrayView.fromRaw(self.alloc, self.owner_epoch, snapshot) catch |err| {
             self.tray_error = true;
             self.tray_snapshot_ready = false;
@@ -366,6 +497,7 @@ pub const Instance = struct {
     }
 
     fn executeSelectNext(self: *Instance) void {
+        self.closeWheel();
         if (self.tray_view.items.len == 0) {
             self.setStatus("Tray has no usable items / 暂存托盘暂无可用项目");
             self.refreshPanel();
@@ -392,6 +524,7 @@ pub const Instance = struct {
     }
 
     fn executeRefresh(self: *Instance) void {
+        self.closeWheel();
         const tray = self.tray orelse {
             self.setStatus("StagingTray unavailable on this host / 当前宿主不支持暂存托盘接口");
             self.refreshPanel();
@@ -462,6 +595,7 @@ pub const Instance = struct {
     }
 
     fn closePanel(self: *Instance) host_mod.Error!void {
+        self.closeWheel();
         var first_err: ?host_mod.Error = null;
         if (self.panel) |*panel| {
             for (&self.panel_subs) |*sub| {
@@ -568,6 +702,35 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
     };
 }
 
+fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32 {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return -1));
+    if (!self.active or self.destroyed or self.panel == null or self.reducer.surface == .hidden) return -1;
+    const layout = self.wheel_layout orelse return -1;
+    if (event == 0) {
+        const radius = self.native_surface.frame.outer_radius;
+        const scale = layout.outer_radius / radius;
+        const hit = layout.hit((@as(f32, @floatFromInt(x)) - radius) * scale, (@as(f32, @floatFromInt(y)) - radius) * scale) orelse return -1;
+        return @intCast(hit);
+    }
+    if (event != 1 or x < 0 or x > dual.center_slot) return -1;
+    const slot: usize = @intCast(x);
+    if (self.native_surface.frame.slots[slot].enabled == 0) return -1;
+    self.closeWheel();
+    if (slot == dual.center_slot) return 0;
+    const id = self.wheel_config.idAt(slot);
+    if (!self.evaluateAction(id).enabled) return -1;
+    if (std.mem.eql(u8, id, action_copy_path)) {
+        _ = self.wheel_ticket.revalidateForSurface(self.owner_epoch, self.reducer.surface_generation, &self.tray_view) catch return -1;
+        if (!std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
+        self.executeCopyPath();
+    } else if (std.mem.eql(u8, id, action_select_next)) {
+        self.executeSelectNext();
+    } else if (std.mem.eql(u8, id, action_refresh)) {
+        self.executeRefresh();
+    }
+    return 0;
+}
+
 fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.active or self.destroyed or self.reducer.surface == .hidden) return;
@@ -580,6 +743,20 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.executeSelectNext();
     } else if (std.mem.eql(u8, id, action_refresh)) {
         self.executeRefresh();
+    } else if (std.mem.eql(u8, id, action_wheel)) {
+        self.openWheel();
+    } else if (std.mem.eql(u8, id, action_inner)) {
+        self.changeWheelCount(.inner);
+    } else if (std.mem.eql(u8, id, action_outer)) {
+        self.changeWheelCount(.outer);
+    } else if (std.mem.eql(u8, id, action_slot)) {
+        self.nextEditSlot();
+    } else if (std.mem.eql(u8, id, action_bind)) {
+        self.cycleBinding();
+    } else if (std.mem.eql(u8, id, action_lines)) {
+        self.closeWheel();
+        self.wheel_config.separators = !self.wheel_config.separators;
+        self.refreshPanel();
     } else if (std.mem.eql(u8, id, action_close)) {
         self.closePanel() catch |err| diag.status("smart-shelf-close-btn", @intFromError(err));
     }
@@ -589,7 +766,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
-    if (self.panel != null or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.panel != null or self.native_surface.window != null or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -654,7 +831,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.panel != null or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
+    if (self.panel != null or self.native_surface.window != null or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }
@@ -791,9 +968,9 @@ const MockHost = struct {
     panel_opens: u32 = 0,
     panel_updates: u32 = 0,
     panel_closes: u32 = 0,
-    cmd_cbs: [8]ui_model.ClickFn = @splat(null),
-    cmd_users: [8]?*anyopaque = @splat(null),
-    cmd_names: [8][]const u8 = @splat(""),
+    cmd_cbs: [panel_commands.len]ui_model.ClickFn = @splat(null),
+    cmd_users: [panel_commands.len]?*anyopaque = @splat(null),
+    cmd_names: [panel_commands.len][]const u8 = @splat(""),
     cmd_count: usize = 0,
 
     copied_buf: [256]u8 = @splat(0),
@@ -1098,4 +1275,26 @@ test "Smart Shelf rejects malformed tray snapshot and retains Instance if unregi
     // Manually clean up retained test instance so std.testing.allocator stays leak-free.
     inst.tray_view.deinit();
     std.testing.allocator.destroy(inst);
+}
+
+test "Smart Shelf dual-ring settings bind real actions and preserve hidden slots" {
+    var mock: MockHost = .{ .provide_tray = false };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+    mock.clickPanelCommand(action_inner);
+    mock.clickPanelCommand(action_outer);
+    try std.testing.expectEqual(@as(u8, 7), inst.wheel_config.inner_count);
+    try std.testing.expectEqual(@as(u8, 11), inst.wheel_config.outer_count);
+    mock.clickPanelCommand(action_bind);
+    try std.testing.expectEqualStrings(action_select_next, inst.wheel_config.idAt(0));
+    mock.clickPanelCommand(action_slot);
+    try std.testing.expectEqual(@as(usize, 1), inst.edit_slot);
+    mock.clickPanelCommand(action_lines);
+    try std.testing.expect(!inst.wheel_config.separators);
+    try std.testing.expect(inst.native_surface.window == null);
 }

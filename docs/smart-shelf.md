@@ -206,3 +206,14 @@ coexistence with Share, VCS and Companion. No idle continuous frame loop.
 Report exact installed SDK/host, package hash and matching CI. New features
 remain NOT RUN until implemented and tested; H16 retest for the current
 candidate is separate.
+
+### Experimental native wheel
+
+Open Smart Shelf from the host command, then choose Open wheel. Inner and
+outer counts can be independently cycled from 2 to 16, choose a slot and
+cycle its real local action, and toggle separator lines. Unbound slots are
+disabled. The wheel uses contiguous annuli, the center returns to the
+configuration panel, arrow keys/wheel navigate, Enter or a matching click
+executes, and Escape/focus loss closes it. Settings are session-local in
+this slice. No automatic windows, global hooks, Lua execution or native
+island are enabled. The installed-host acceptance is still NOT RUN.

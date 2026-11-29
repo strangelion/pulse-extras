@@ -1,0 +1,73 @@
+//! Owner-thread Win32 surface ABI, with no host callback or process-wide
+//! hooks. Native code borrows the frame until the window is destroyed.
+const builtin = @import("builtin");
+const std = @import("std");
+const dual = @import("pulse_shelf").geometry.dual;
+
+pub const Metrics = extern struct {
+    x: i32 = 0,
+    y: i32 = 0,
+    left: i32 = 0,
+    top: i32 = 0,
+    right: i32 = 0,
+    bottom: i32 = 0,
+    dpi: u32 = 96,
+};
+
+pub const Slot = extern struct {
+    start_deg: f32 = 0,
+    sweep_deg: f32 = 0,
+    center_deg: f32 = 0,
+    enabled: u32 = 0,
+    label: [32]u16 = @splat(0),
+
+    pub fn set(self: *Slot, text: []const u8, enabled: bool) void {
+        @memset(&self.label, 0);
+        _ = std.unicode.utf8ToUtf16Le(self.label[0..31], text) catch 0;
+        self.enabled = @intFromBool(enabled);
+    }
+};
+
+pub const Frame = extern struct {
+    width: i32 = 0,
+    height: i32 = 0,
+    center_radius: f32 = 0,
+    split_radius: f32 = 0,
+    outer_radius: f32 = 0,
+    inner_count: u32 = 0,
+    outer_count: u32 = 0,
+    separators: u32 = 1,
+    slots: [dual.slot_count]Slot = @splat(.{}),
+};
+
+pub const Callback = *const fn (?*anyopaque, u32, i32, i32) callconv(.c) i32;
+
+pub const Surface = extern struct {
+    window: ?*anyopaque = null,
+    user: ?*anyopaque = null,
+    callback: ?Callback = null,
+    frame: Frame = .{},
+    hover: i32 = -1,
+    pressed: i32 = -1,
+
+    pub fn metrics() ?Metrics {
+        if (comptime builtin.os.tag != .windows) return null;
+        var out: Metrics = .{};
+        if (shelf_native_metrics(&out) == 0) return null;
+        return out;
+    }
+
+    pub fn open(self: *Surface, x: i32, y: i32) bool {
+        if (comptime builtin.os.tag != .windows) return false;
+        return shelf_native_open(self, x, y) != 0;
+    }
+
+    pub fn close(self: *Surface) bool {
+        if (comptime builtin.os.tag != .windows) return true;
+        return shelf_native_close(self) != 0;
+    }
+};
+
+extern fn shelf_native_metrics(*Metrics) c_int;
+extern fn shelf_native_open(*Surface, i32, i32) c_int;
+extern fn shelf_native_close(*Surface) c_int;

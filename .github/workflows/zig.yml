@@ -224,11 +224,11 @@ jobs:
             zig-out/bin/pulse-share-go-notices.txt
             zig-out/bin/pulse_share.dll
       - name: Fast ZIP admission and extraction regression
-        if: needs.scope.outputs.level != 'vcs' && needs.scope.outputs.level != 'share'
+        if: needs.scope.outputs.level != 'vcs' && needs.scope.outputs.level != 'share' && needs.scope.outputs.level != 'shelf'
         timeout-minutes: 4
         run: zig test shared/companion/pet_zip.zig
       - name: Isolated Windows Job Object tests (phase diagnostics)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.scope.outputs.level != 'shelf'
         timeout-minutes: 4
         shell: pwsh
         run: |
@@ -240,7 +240,7 @@ jobs:
             if ($status -ne 0) { exit $status }
           }
       - name: Shared Windows native primitives and isolated crash fixtures
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.scope.outputs.level != 'shelf'
         shell: pwsh
         timeout-minutes: 6
         run: |
@@ -297,6 +297,7 @@ jobs:
             companion|companion-host) zig build test-companion --summary all ;;
             vcs) zig build test-vcs --summary all ;;
             share) zig build test-share --summary all ;;
+            shelf) zig build test-shelf --summary all ;;
             full) zig build test --summary all ;;
             *) exit 1 ;;
           esac
@@ -309,17 +310,17 @@ jobs:
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/pulse-vcs-ci-no-global-config
       - name: Build production extensions
-        if: needs.scope.outputs.level != 'companion' && needs.scope.outputs.level != 'share'
+        if: needs.scope.outputs.level != 'companion' && needs.scope.outputs.level != 'share' && needs.scope.outputs.level != 'shelf'
         run: zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --summary all
       - name: Build isolated experimental Smart Shelf DLL
-        if: needs.scope.outputs.level == 'full'
+        if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
         run: zig build smart-shelf-dev -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
       - name: Inventory experimental Smart Shelf native stack frames
-        if: runner.os == 'Windows' && needs.scope.outputs.level == 'full'
+        if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         shell: bash
         run: python scripts/stack_audit.py zig-out/smart-shelf/bin --output zig-out/smart-shelf-stack-audit.json --baseline scripts/stack-baseline.json --require pulse_smart_shelf.dll
       - name: Preserve experimental Smart Shelf stack inventory
-        if: always() && runner.os == 'Windows' && needs.scope.outputs.level == 'full'
+        if: always() && runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         uses: actions/upload-artifact@v6
         with:
           name: smart-shelf-stack-inventory
@@ -327,7 +328,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Inspect existing native stack frames
-        if: runner.os == 'Windows' && needs.scope.outputs.level != 'companion'
+        if: runner.os == 'Windows' && needs.scope.outputs.level != 'companion' && needs.scope.outputs.level != 'shelf'
         shell: bash
         env:
           CI_LEVEL: ${{ needs.scope.outputs.level }}
@@ -339,7 +340,7 @@ jobs:
             *) exit 1 ;;
           esac
       - name: Preserve native stack inventory
-        if: always() && runner.os == 'Windows' && needs.scope.outputs.level != 'companion'
+        if: always() && runner.os == 'Windows' && needs.scope.outputs.level != 'companion' && needs.scope.outputs.level != 'shelf'
         uses: actions/upload-artifact@v6
         with:
           name: native-stack-inventory
@@ -679,7 +680,7 @@ jobs:
             docs:skipped:skipped)
               echo "Documentation-only change; code checks not run."
               ;;
-            vcs:success:skipped|share:success:skipped|companion:success:success|companion-host:success:success|full:success:success)
+            vcs:success:skipped|share:success:skipped|shelf:success:skipped|companion:success:success|companion-host:success:success|full:success:success)
               echo "Required $LEVEL regression checks passed."
               ;;
             *)

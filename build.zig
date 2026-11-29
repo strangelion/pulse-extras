@@ -703,6 +703,7 @@ pub fn build(b: *std.Build) void {
             .imports = dll_modules.imports(),
         }),
     });
+    if (target.result.os.tag == .windows) addShelfNative(b, smart_shelf.root_module);
     const smart_shelf_dev = b.step("smart-shelf-dev", "Build the provisional Smart Shelf Pulse extension DLL");
     smart_shelf_dev.dependOn(&b.addInstallArtifact(smart_shelf, .{}).step);
 
@@ -1029,6 +1030,7 @@ pub fn build(b: *std.Build) void {
                 .imports = host_modules.imports(),
             }),
         });
+        if (std.mem.eql(u8, source, "extensions/smart-shelf/main.zig") and b.graph.host.result.os.tag == .windows) addShelfNative(b, unit_tests.root_module);
         if (std.mem.eql(u8, source, "extensions/share/main.zig")) {
             unit_tests.root_module.addImport("share_config", share_config);
             unit_tests.root_module.addOptions("share_desktop_digest", test_desktop_digest);
@@ -1054,4 +1056,10 @@ pub fn build(b: *std.Build) void {
 fn isHexDigest(value: []const u8) bool {
     for (value) |c| if (!std.ascii.isHex(c)) return false;
     return true;
+}
+
+fn addShelfNative(b: *std.Build, module: *std.Build.Module) void {
+    module.addCSourceFile(.{ .file = b.path("extensions/smart-shelf/win32_surface.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    for ([_][]const u8{ "user32", "gdi32", "comctl32" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
+    module.link_libc = true;
 }

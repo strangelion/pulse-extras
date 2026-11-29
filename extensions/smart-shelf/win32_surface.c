@@ -1,0 +1,220 @@
+/* Original owner-thread GDI wheel; no global hooks, polling, or worker.
+ * Frame geometry is supplied by Zig; native callbacks use the same hit model. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commctrl.h>
+#include <stdint.h>
+#include <math.h>
+
+#define N 16
+#define CENTER 32
+typedef struct { int32_t x,y,left,top,right,bottom; uint32_t dpi; } Metrics;
+typedef struct { float start_deg,sweep_deg,center_deg; uint32_t enabled; WCHAR label[32]; } Slot;
+typedef struct {
+    int32_t width,height;
+    float center_radius,split_radius,outer_radius;
+    uint32_t inner_count,outer_count,separators;
+    Slot slots[33];
+} Frame;
+typedef int32_t (*Callback)(void *,uint32_t,int32_t,int32_t);
+typedef struct {
+    HWND window; void *user; Callback callback; Frame frame; int32_t hover,pressed;
+} Surface;
+
+int shelf_native_metrics(Metrics *out) {
+    POINT p;
+    MONITORINFO mi = { .cbSize = sizeof(mi) };
+    if (!GetCursorPos(&p) || !GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi)) return 0;
+    UINT dpi = 96, y = 96;
+    HMODULE sh = LoadLibraryExW(L"shcore.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (sh) {
+        typedef HRESULT (WINAPI *GetDpi)(HMONITOR,int,UINT *,UINT *);
+        GetDpi query = (GetDpi)(void *)GetProcAddress(sh,"GetDpiForMonitor");
+        if (query && FAILED(query(MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST),0,&dpi,&y))) dpi = 96;
+        FreeLibrary(sh);
+    }
+    *out=(Metrics){p.x,p.y,mi.rcWork.left,mi.rcWork.top,mi.rcWork.right,mi.rcWork.bottom,dpi};
+    return 1;
+}
+
+static POINT point_at(float c,float r,float deg) {
+    const double rad=(double)deg*0.017453292519943295;
+    return (POINT){(LONG)lround(c+r*cos(rad)),(LONG)lround(c+r*sin(rad))};
+}
+static void disk(HDC dc,float c,float r,COLORREF color) {
+    HBRUSH brush=CreateSolidBrush(color);
+    if (!brush) return;
+    HGDIOBJ old=SelectObject(dc,brush);
+    HGDIOBJ pen=SelectObject(dc,GetStockObject(NULL_PEN));
+    Ellipse(dc,(int)(c-r),(int)(c-r),(int)ceilf(c+r),(int)ceilf(c+r));
+    SelectObject(dc,pen); SelectObject(dc,old); DeleteObject(brush);
+}
+static void sector(HDC dc,float c,float r0,float r1,const Slot *s,COLORREF color) {
+    POINT pts[130];
+    unsigned n=(unsigned)ceilf(s->sweep_deg/3.0f);
+    if (n<1 || n>64) return;
+    for(unsigned i=0;i<=n;i++) pts[i]=point_at(c,r1,s->start_deg+s->sweep_deg*(float)i/(float)n);
+    for(unsigned i=0;i<=n;i++) pts[n+1+i]=point_at(c,r0,s->start_deg+s->sweep_deg*(float)(n-i)/(float)n);
+    HBRUSH brush=CreateSolidBrush(color);
+    if(!brush) return;
+    HGDIOBJ old=SelectObject(dc,brush), pen=SelectObject(dc,GetStockObject(NULL_PEN));
+    Polygon(dc,pts,(int)(2*n+2));
+    SelectObject(dc,pen); SelectObject(dc,old); DeleteObject(brush);
+}
+static int valid_slot(const Frame *f,int i) {
+    return i==CENTER || (i>=0 && (uint32_t)i<f->inner_count) ||
+        (i>=N && (uint32_t)(i-N)<f->outer_count);
+}
+static void label(HDC dc,float c,float radius,const Slot *s,int active) {
+    POINT p=point_at(c,radius,s->center_deg);
+    RECT box={p.x-42,p.y-16,p.x+42,p.y+16};
+    SetTextColor(dc,active?RGB(245,248,255):RGB(155,161,171));
+    DrawTextW(dc,s->label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
+static void paint(Surface *s,HWND w) {
+    PAINTSTRUCT ps; HDC dc=BeginPaint(w,&ps);
+    if(!dc) return;
+    const Frame *f=&s->frame;
+    float c=f->width*0.5f;
+    BOOL high=FALSE; HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)) high=(hc.dwFlags&HCF_HIGHCONTRASTON)!=0;
+    COLORREF inner=high?GetSysColor(COLOR_WINDOW):RGB(63,116,155);
+    COLORREF outer=high?GetSysColor(COLOR_WINDOW):RGB(65,75,92);
+    COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):RGB(92,140,186);
+    COLORREF inactive=high?GetSysColor(COLOR_BTNFACE):RGB(49,55,66);
+    disk(dc,c,f->outer_radius,outer); disk(dc,c,f->split_radius,inner);
+    for(int i=0;i<CENTER;i++) {
+        if(!valid_slot(f,i)) continue;
+        const Slot *slot=&f->slots[i];
+        float r0=i<N?f->center_radius:f->split_radius;
+        float r1=i<N?f->split_radius:f->outer_radius;
+        COLORREF col=!slot->enabled?inactive:s->hover==i?selected:i<N?inner:outer;
+        sector(dc,c,r0,r1,slot,col);
+    }
+    disk(dc,c,f->center_radius,s->hover==CENTER?selected:high?GetSysColor(COLOR_BTNFACE):RGB(34,43,56));
+    if(f->separators) {
+        HPEN pen=CreatePen(PS_SOLID,1,high?GetSysColor(COLOR_WINDOWTEXT):RGB(132,151,170));
+        if(pen) {
+            HGDIOBJ old=SelectObject(dc,pen),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            for(int i=0;i<CENTER;i++) {
+                if(!valid_slot(f,i)) continue;
+                float r0=i<N?f->center_radius:f->split_radius,r1=i<N?f->split_radius:f->outer_radius;
+                POINT a=point_at(c,r0,f->slots[i].start_deg),b=point_at(c,r1,f->slots[i].start_deg);
+                MoveToEx(dc,a.x,a.y,NULL); LineTo(dc,b.x,b.y);
+            }
+            Ellipse(dc,(int)(c-f->split_radius),(int)(c-f->split_radius),(int)ceilf(c+f->split_radius),(int)ceilf(c+f->split_radius));
+            Ellipse(dc,(int)(c-f->center_radius),(int)(c-f->center_radius),(int)ceilf(c+f->center_radius),(int)ceilf(c+f->center_radius));
+            SelectObject(dc,brush); SelectObject(dc,old); DeleteObject(pen);
+        }
+    }
+    SetBkMode(dc,TRANSPARENT);
+    HGDIOBJ font=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+    for(int i=0;i<CENTER;i++) if(valid_slot(f,i)) {
+        float r=i<N?(f->center_radius+f->split_radius)*0.5f:(f->split_radius+f->outer_radius)*0.5f;
+        if(high) {
+            POINT p=point_at(c,r,f->slots[i].center_deg);
+            RECT box={p.x-42,p.y-16,p.x+42,p.y+16};
+            SetTextColor(dc,GetSysColor(s->hover==i?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT));
+            DrawTextW(dc,f->slots[i].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+        } else label(dc,c,r,&f->slots[i],f->slots[i].enabled!=0);
+    }
+    if(high) {
+        RECT box={(LONG)(c-f->center_radius),(LONG)(c-f->center_radius),(LONG)(c+f->center_radius),(LONG)(c+f->center_radius)};
+        SetTextColor(dc,GetSysColor(s->hover==CENTER?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT));
+        DrawTextW(dc,f->slots[CENTER].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    } else label(dc,c,0,&f->slots[CENTER],1);
+    SelectObject(dc,font); EndPaint(w,&ps);
+}
+
+static int hit(Surface *s,LPARAM lp) {
+    if(!s->callback) return -1;
+    int i=s->callback(s->user,0,(int)(short)LOWORD(lp),(int)(short)HIWORD(lp));
+    return valid_slot(&s->frame,i) && s->frame.slots[i].enabled?i:-1;
+}
+static void hover(Surface *s,HWND w,int i) {
+    if(s->hover!=i) { s->hover=i; InvalidateRect(w,NULL,FALSE); }
+}
+static void cycle(Surface *s,HWND w,int delta) {
+    int i=s->hover;
+    if(i<0) i=delta>0?CENTER:0;
+    for(int n=0;n<=CENTER;n++) {
+        i=(i+delta+CENTER+1)%(CENTER+1);
+        if(valid_slot(&s->frame,i)&&s->frame.slots[i].enabled) { hover(s,w,i); return; }
+    }
+}
+static void commit(Surface *s,int i) {
+    Callback cb=s->callback; void *user=s->user;
+    if(cb && valid_slot(&s->frame,i) && s->frame.slots[i].enabled) (void)cb(user,1,i,0);
+}
+static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
+    Surface *s=(Surface *)data;
+    switch(msg) {
+        case WM_PAINT: paint(s,w); return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
+            TrackMouseEvent(&t); hover(s,w,hit(s,lp)); return 0;
+        }
+        case WM_MOUSELEAVE: hover(s,w,-1); return 0;
+        case WM_LBUTTONDOWN: s->pressed=hit(s,lp); if(s->pressed>=0) SetCapture(w); return 0;
+        case WM_LBUTTONUP: {
+            int i=hit(s,lp),p=s->pressed; s->pressed=-1;
+            if(GetCapture()==w) ReleaseCapture();
+            if(i>=0&&i==p) commit(s,i);
+            return 0;
+        }
+        case WM_CAPTURECHANGED: s->pressed=-1; return 0;
+        case WM_MOUSEWHEEL: cycle(s,w,(short)HIWORD(wp)>0?-1:1); return 0;
+        case WM_KEYDOWN:
+            if(wp==VK_ESCAPE) { DestroyWindow(w); return 0; }
+            if(wp==VK_LEFT||wp==VK_UP) { cycle(s,w,-1); return 0; }
+            if(wp==VK_RIGHT||wp==VK_DOWN||wp==VK_TAB) { cycle(s,w,1); return 0; }
+            if((wp==VK_RETURN||wp==VK_SPACE)&&!(lp&(1L<<30))) { commit(s,s->hover); return 0; }
+            break;
+        case WM_CANCELMODE: s->pressed=-1; DestroyWindow(w); return 0;
+        case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE) { DestroyWindow(w); return 0; } break;
+        case WM_DPICHANGED: case WM_DISPLAYCHANGE: DestroyWindow(w); return 0;
+        case WM_CLOSE: DestroyWindow(w); return 0;
+        case WM_NCDESTROY:
+            s->window=NULL; s->hover=-1; s->pressed=-1;
+            RemoveWindowSubclass(w,proc,id); break;
+        default: break;
+    }
+    return DefSubclassProc(w,msg,wp,lp);
+}
+
+int shelf_native_close(Surface *s) {
+    if(!s->window) return 1;
+    s->pressed=-1; s->callback=NULL;
+    if(DestroyWindow(s->window)) return 1;
+    if(!IsWindow(s->window)) { s->window=NULL; return 1; }
+    /* A live callback must never execute unmapped DLL code. Retain both the
+       instance and this module only on failed native teardown. */
+    HMODULE retained=NULL;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       (LPCWSTR)(uintptr_t)&proc,&retained);
+    ShowWindow(s->window,SW_HIDE);
+    return 0;
+}
+int shelf_native_open(Surface *s,int32_t x,int32_t y) {
+    if(s->window || !s->callback || s->frame.width<1 || s->frame.width>4096 ||
+       s->frame.width!=s->frame.height || s->frame.inner_count<2 || s->frame.inner_count>N ||
+       s->frame.outer_count<2 || s->frame.outer_count>N) return 0;
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,L"STATIC",L"Smart Shelf",WS_POPUP,
+        x,y,s->frame.width,s->frame.height,NULL,NULL,NULL,NULL);
+    if(!w) return 0;
+    s->window=w; s->hover=-1; s->pressed=-1;
+    HRGN region=CreateEllipticRgn(0,0,s->frame.width+1,s->frame.height+1);
+    if(!region || !SetWindowRgn(w,region,FALSE)) {
+        if(region) DeleteObject(region);
+        DestroyWindow(w); s->window=NULL; return 0;
+    }
+    if(!SetWindowSubclass(w,proc,1,(DWORD_PTR)s)) {
+        DestroyWindow(w); s->window=NULL; return 0;
+    }
+    ShowWindow(w,SW_SHOW);
+    SetForegroundWindow(w);
+    SetFocus(w);
+    UpdateWindow(w);
+    return s->window!=NULL;
+}

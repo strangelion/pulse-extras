@@ -45,12 +45,18 @@ def is_share(path: str) -> bool:
     )
 
 
+def is_shelf(path: str) -> bool:
+    return path.startswith(("extensions/smart-shelf/", "shared/shelf/", "tests/shelf/"))
+
+
 def classify(paths: list[str]) -> str:
     # An empty/unavailable diff must not silently skip required checks.
     if not paths:
         return "full"
     if all(is_doc(path) for path in paths):
         return "docs"
+    if all(is_doc(path) or is_shelf(path) for path in paths):
+        return "shelf"
     if all(is_doc(path) or is_share(path) for path in paths):
         return "share"
     if all(is_doc(path) or (path.startswith("shared/vcs/") and path.endswith(".zig"))
@@ -116,6 +122,8 @@ def main() -> None:
             out.write(f"## CI scope: {scope}\n\n{reason}.\n")
             if scope == "docs":
                 out.write("Documentation-only change; no Zig build, ABI or VCS integration tests run.\n")
+            elif scope == "shelf":
+                out.write("Smart Shelf unit tests, isolated native DLL build and stack inventory; unrelated product integrations omitted.\n")
             elif scope == "share":
                 out.write("Share Zig, Go, CPace and native file-transfer regression; unrelated Companion and VCS integration omitted.\n")
             elif scope == "vcs":

@@ -11,6 +11,10 @@ pub const min_dpi: f32 = 48.0;
 pub const max_dpi: f32 = 960.0;
 pub const max_sectors: usize = 8;
 
+// Separate dual-ring layout; the legacy single-ring gesture fixtures retain
+// their existing gap and cancellation contract.
+pub const dual = @import("dual_wheel.zig");
+
 pub const Point = struct {
     x: f32,
     y: f32,

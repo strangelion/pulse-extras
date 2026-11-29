@@ -347,3 +347,25 @@ Implementation checkpoint:
 ### Foundation hardening
 
 Explicit selection is preserved by stable item ID across tray reordering; a vanished item leaves the selection empty until the user cycles it. Duplicate actionable IDs fail snapshot admission, and stale owner/surface/revision tickets cannot dispatch an action. Panel command callbacks must match the currently mounted panel ID; deactivation stops admission before unregistering. Clipboard copy uses a temporary message-only owner window rather than OpenClipboard(NULL). The adapter initializes its heap-resident instance from a static template and populates native UI nodes individually. The mock-host selection lifecycle runs on a 512 KiB owner thread; full CI builds the experimental DLL in a separate prefix and collects its initial native stack inventory without changing production stack baselines. The provisional inventory checks oversized exports but does not establish a per-symbol baseline until the first measured report is reviewed. Actual installed-host rendering, native clipboard acceptance and independent C ABI lifecycle coverage remain pending.
+
+### Native dual-ring wheel slice
+
+The experimental panel now exposes an explicit native wheel command and
+session-local inner/outer count (2–16 each), slot binding to real registered
+actions, and separator toggle. Both rings cover the full annulus with
+half-open boundaries, a shared radial split, and no dead gaps. The center is
+an explicit settings/return target, never a release-at-invocation action.
+The default configuration is six inner and ten outer slots; empty slots
+are disabled. The shared layout sizes the wheel to the current monitor work
+area in DIPs; too-small areas retain the host panel. The GDI surface receives
+the same angles/radii and uses the Zig hit model; click requires matching
+down/up, keyboard and scroll only navigate enabled slots until explicit
+confirmation. Escape, focus loss, display/DPI changes and deactivation
+retire the native surface. No global hooks or idle frame loop. Native
+rendering is experimental; no installed-host performance or DPI evidence yet.
+
+Lua and a provider SDK remain a separate implementation obligation: slot
+bindings reference stable action IDs, not executable text or raw ABI pointers.
+No unimplemented Share/VCS/script action is exposed. Configuration is
+session-local; persistence/import/export, a native island, OLE, animations
+and the restricted Lua worker remain pending.
