@@ -34,10 +34,26 @@ func acquireTransferOwner()(func(),error){
 	return func(){syscall.CloseHandle(syscall.Handle(h))},nil
 }
 func auditBatchSource(path string)error{
-	if !filepath.IsAbs(path){return errors.New("absolute local source required")}
+	dos,err:=sourceDOSPath(path);if err!=nil{return err}
+	// Keep the original path for file operations; prove that an extended
+	// spelling refers to the same object as its validated DOS spelling.
 	info,err:=os.Lstat(path);if err!=nil{return err}
+	raw,ok:=info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok||raw.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT!=0||(!info.IsDir()&&!info.Mode().IsRegular()){
+		return errors.New("unsupported source entry")
+	}
+	if dos!=path{
+		alias,err:=os.Lstat(dos);if err!=nil{return err}
+		if !os.SameFile(info,alias){return errors.New("extended source identity mismatch")}
+	}
 	parent:=filepath.Dir(path);if info.IsDir(){parent=path}
-	_,err=plainDirectoryPath(parent);return err
+	if _,err=auditPlainDirectory(parent,true);err!=nil{return err}
+	after,err:=os.Lstat(path);if err!=nil{return err}
+	afterRaw,ok:=after.Sys().(*syscall.Win32FileAttributeData)
+	if !ok||afterRaw.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT!=0||!os.SameFile(info,after){
+		return errors.New("source identity changed during admission")
+	}
+	return nil
 }
 func moveBatchNoReplace(from,to string)error{
 	a,err:=syscall.UTF16PtrFromString(from);if err!=nil{return err}

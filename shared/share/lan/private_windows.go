@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -24,32 +27,82 @@ type securityAttributes struct {
 	inherit uint32
 }
 
+// Recognize only ordinary absolute drive paths and the exact extended
+// local drive spelling produced by Pulse. Validate extended components
+// before deriving a DOS spelling, since Win32 otherwise interprets dot
+// segments, trailing dots/spaces and device names differently.
+func sourceDOSPath(path string)(string,error){
+	dos:=path
+	extended:=strings.HasPrefix(path,"\\\\?\\")
+	if extended{dos=path[4:]}
+	if len(dos)<3 || !((dos[0]>='A'&&dos[0]<='Z')||(dos[0]>='a'&&dos[0]<='z')) || dos[1]!=':' || (dos[2]!='\\'&&(!extended&&dos[2]!='/')) || !filepath.IsAbs(dos) || len(filepath.VolumeName(dos))!=2{
+		return "",errors.New("expected absolute local drive path")
+	}
+	if extended&&dos[2]!='\\'{return "",errors.New("invalid extended drive root")}
+	if !utf8.ValidString(dos)||strings.ContainsRune(dos[2:],':'){return "",errors.New("invalid local source path")}
+	if extended&&len(dos)>3{
+		tail:=strings.TrimSuffix(dos[3:],"\\")
+		for _,part:=range strings.Split(tail,"\\"){
+			if part==""||part=="."||part==".."||strings.HasSuffix(part,".")||strings.HasSuffix(part," ")||strings.ContainsAny(part,"/:*?\"<>|")||!filepath.IsLocal(part){
+				return "",errors.New("ambiguous extended local path component")
+			}
+			for _,c:=range part{if unicode.IsControl(c){return "",errors.New("invalid extended local path component")}}
+		}
+	}
+	return dos,nil
+}
+
 // Windows may expand an 8.3 DOS alias or normalize case when resolving
 // an ordinary directory. A string difference is not evidence of a junction.
 // Check every existing component explicitly before and after normalization;
 // require the same directory identity and a fixed local drive. This is an
 // admission check, not an atomic path lock against same-user mutations.
 func plainDirectoryPath(path string) (string,error) {
-	if !filepath.IsAbs(path) || len(filepath.VolumeName(path))!=2 || filepath.VolumeName(path)[1]!=':' {
-		return "",errors.New("expected absolute local DOS directory")
-	}
-	path=filepath.Clean(path)
-	check:=func(candidate string)error{
+	return auditPlainDirectory(path,false)
+}
+
+// Only explicit source admission opts in to extended drive spelling.
+// Private directory creation and audit retain the existing DOS-only policy.
+func auditPlainDirectory(path string,extendedSource bool) (string,error) {
+	volumeOf:=func(candidate string)(string,error){
+		if extendedSource{
+			dos,err:=sourceDOSPath(candidate)
+			if err!=nil{return "",err}
+			return filepath.VolumeName(dos),nil
+		}
 		volume:=filepath.VolumeName(candidate)
 		if len(volume)!=2 || volume[1]!=':' || !filepath.IsAbs(candidate){
-			return errors.New("expected absolute local DOS directory")
+			return "",errors.New("expected absolute local DOS directory")
 		}
+		return volume,nil
+	}
+	originalVolume,err:=volumeOf(path)
+	if err!=nil{return "",err}
+	path=filepath.Clean(path)
+	check:=func(candidate string)error{
+		volume,err:=volumeOf(candidate)
+		if err!=nil{return err}
 		drive,err:=syscall.UTF16PtrFromString(volume+"\\")
 		if err!=nil{return err}
 		kind,_,_:=driveTypeW.Call(uintptr(unsafe.Pointer(drive)))
 		if kind!=3{return errors.New("private directory requires a fixed local drive")}
 		for current:=candidate;;current=filepath.Dir(current){
-			w,err:=syscall.UTF16PtrFromString(current)
-			if err!=nil{return err}
-			attrs,_,err:=attrsW.Call(uintptr(unsafe.Pointer(w)))
-			if uint32(attrs)==^uint32(0){return err}
-			if attrs&0x10==0{return errors.New("expected an existing directory component")}
-			if attrs&0x400!=0{return errors.New("reparse directory component not supported")}
+			if extendedSource{
+				// Go's Lstat supports long local paths and returns raw Win32
+				// attributes without following directory reparse points.
+				info,err:=os.Lstat(current)
+				if err!=nil{return err}
+				raw,ok:=info.Sys().(*syscall.Win32FileAttributeData)
+				if !ok||!info.IsDir(){return errors.New("expected an existing directory component")}
+				if raw.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT!=0{return errors.New("reparse directory component not supported")}
+			}else{
+				w,err:=syscall.UTF16PtrFromString(current)
+				if err!=nil{return err}
+				attrs,_,err:=attrsW.Call(uintptr(unsafe.Pointer(w)))
+				if uint32(attrs)==^uint32(0){return err}
+				if attrs&0x10==0{return errors.New("expected an existing directory component")}
+				if attrs&0x400!=0{return errors.New("reparse directory component not supported")}
+			}
 			if filepath.Dir(current)==current{break}
 		}
 		return nil
@@ -57,10 +110,19 @@ func plainDirectoryPath(path string) (string,error) {
 	if err:=check(path);err!=nil{return "",err}
 	before,err:=os.Stat(path)
 	if err!=nil{return "",err}
-	canonical,err:=filepath.EvalSymlinks(path)
+	canonicalInput:=path
+	if extendedSource&&len(filepath.VolumeName(path))==2{
+		// EvalSymlinks uses Win32 name lookup internally. Use the extended
+		// spelling only when the ordinary spelling has unambiguous components.
+		candidate:="\\\\?\\"+path
+		if _,err:=sourceDOSPath(candidate);err==nil{canonicalInput=candidate}
+	}
+	canonical,err:=filepath.EvalSymlinks(canonicalInput)
 	if err!=nil{return "",err}
 	canonical=filepath.Clean(canonical)
-	if !equalLocalPath(filepath.VolumeName(path),filepath.VolumeName(canonical)){
+	canonicalVolume,err:=volumeOf(canonical)
+	if err!=nil{return "",err}
+	if !equalLocalPath(originalVolume,canonicalVolume){
 		return "",errors.New("directory resolved to a different volume")
 	}
 	if err:=check(canonical);err!=nil{return "",err}

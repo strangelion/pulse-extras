@@ -186,6 +186,7 @@ func sender(ctx context.Context,c console,args []string) error {
 	}
 	if *batch{return sendBatchCLI(ctx,c,b,addr,*store,*paired,*source,*sources,*clip,*browse,*useQUIC,*channels)}
 	if *sources!=""||*clip!=""||*browse{return errors.New("content options require --batch")}
+	if err:=auditBatchSource(*source);err!=nil{return err}
 	file,err:=openSource(*source)
 	if err!=nil{return err}
 	defer file.Close()
