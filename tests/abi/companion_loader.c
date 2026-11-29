@@ -138,6 +138,33 @@ static int same(PulseStringView s, const char *text) {
     return s.data && s.length == n && memcmp(s.data, text, n) == 0;
 }
 
+/* Verify the actual local source without assuming the runner's username or
+ * mistaking this C model fixture for a Pulse renderer. */
+static int valid_preview_file(PulseStringView source) {
+    if (!source.data || source.length < 12 || source.length > 4096 ||
+        memcmp(source.data, "file:", 5) != 0 ||
+        source.data[6] != ':' || source.data[7] != '\\' ||
+        memcmp(source.data + source.length - 4, ".png", 4) != 0) return 0;
+    wchar_t path[4096];
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+        source.data + 5, (int)source.length - 5, path, 4095);
+    if (len <= 0) return 0;
+    path[len] = 0;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    unsigned char header[24];
+    static const unsigned char expected[24] = {
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+        0, 0, 0, 24, 0, 0, 0, 24
+    };
+    DWORD got = 0;
+    BOOL ok = ReadFile(file, header, sizeof(header), &got, NULL);
+    CloseHandle(file);
+    return ok && got == sizeof(header) && !memcmp(header, expected, sizeof(header));
+}
+
+
 /* Mirror the upstream textInput label rule on every tree create/update,
  * not just the default view. A placeholder is insufficient. */
 static PulseStatus check_input_labels(const PulseUiModelNode *node, unsigned depth) {
@@ -275,7 +302,7 @@ static PulseStatus inspect(Fixture *f, const PulseUiModelTree *t) {
             const PulseUiModelNode *image = root->children.data + n;
             if (image->type != 44) continue;
             REQUIRE(same(image->id, "market.image-fixture"));
-            REQUIRE(image->glyph.present && same(image->glyph.value, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAASElEQVR42mN88fkPAzUACwMDg37pAfyKrBzX4Fcw3WsKEwOVwKhBowYNKoNYGBgYsh8SyG75T0/hV/B9NLBHDRquBjFSqzoCAFBxDz4y6Mz0AAAAAElFTkSuQmCC"));
+            REQUIRE(image->glyph.present && valid_preview_file(image->glyph.value));
             REQUIRE(image->kind.present && same(image->kind.value, "contain"));
             REQUIRE(image->text.present && same(image->text.value, "SDK 测试图：蓝绿紫橙四格"));
             REQUIRE(image->min_height.present && image->min_height.value == 64);
@@ -574,10 +601,11 @@ static PulseStatus PULSE_CALL create_task(void *ctx, const PulseTaskDescriptor *
     }
     REQUIRE(!f->task);
     int runtime = same(desc->type, "companion.runtime");
-    REQUIRE(same(desc->type, "companion.library") || (f->bundled && runtime));
+    int image = same(desc->type, "companion.market.image");
+    REQUIRE(same(desc->type, "companion.library") || (f->bundled && (runtime || image)));
     f->task = ++f->next; f->task_state = PULSE_TASK_RUNNING;
     f->task_work = desc->work; f->task_user = desc->user;
-    if (runtime) {
+    if (runtime || image) {
         InterlockedExchange(&f->cancel_flag, 0);
         f->worker = CreateThread(NULL, 0, work_thread, f, 0, NULL);
         if (!f->worker) { f->task = 0; return PULSE_ERROR_STATE; }
@@ -939,12 +967,12 @@ static int cycle(PulsePluginEntryV1Fn entry, int fallback) {
     CHECK(deliver(&f, PULSE_OK, 0) == 0 && f.saved == '5' && f.version == 4 && f.enabled_more);
     CHECK(click(&f, 2) == 0 && !f.global && !f.image_seen);
     CHECK(click(&f, 78) == 0 && f.task); /* Existing task blocks browser dispatch. Never open a real browser in CI. */
-    CHECK(click(&f, 77) == 0 && f.image_seen == 1);
-    CHECK(click(&f, 77) == 0 && !f.image_seen);
-    f.reject_image = 1;
-    CHECK(click(&f, 77) == 0 && f.image_rejected == 1 && !f.image_seen);
-    CHECK(click(&f, 77) == 0 && f.image_rejected == 1 && !f.image_seen);
-    f.reject_image = 0;
+    /* The unbundled DLL cannot prepare a preview while the initial
+       library task owns the worker slot. The bundled case below verifies
+       real PNG preparation and host rejection after terminal collection. */
+    const PulseTaskId busy_task = f.task;
+    CHECK(click(&f, 77) == 0 && f.task == busy_task && !f.image_seen);
+    CHECK(click(&f, 77) == 0 && f.task == busy_task && !f.image_seen);
     CHECK(click(&f, 40) == 0 && f.task); /* no market row: no new task */
     CHECK(click(&f, 35) == 0 && f.task);
     CHECK(click(&f, 58) == 0 && f.task); /* no selection: cannot queue */
@@ -1060,6 +1088,39 @@ static int picker_compat_session(PulsePluginEntryV1Fn entry, int use_v2) {
     return 0;
 }
 
+static int bundled_preview(PulsePluginEntryV1Fn entry) {
+    /* No dispatch interface: no automatic market network search, and
+       explicit polling exercises the supported manual collection path. */
+    Fixture f = {.bundled=1};
+    PulseHostV1 host = {.size=sizeof(host), .version=1, .context=&f, .query_interface=query};
+    PulsePluginV1 out = {.size=sizeof(out), .version=1};
+    CHECK(entry(&host, &out) == PULSE_OK);
+    CHECK(out.activate(out.instance) == PULSE_OK && f.task);
+    CHECK(cancel_task(&f, f.task) == PULSE_OK);
+    CHECK(click(&f, 8) == 0 && !f.task);
+    CHECK(click(&f, 2) == 0 && !f.task && !f.image_seen);
+    CHECK(click(&f, 77) == 0 && f.task && f.worker && !f.image_seen);
+    for (unsigned i = 0; i < 750 && f.task; ++i) {
+        Sleep(20);
+        CHECK(click(&f, 38) == 0);
+    }
+    CHECK(!f.task && !f.worker && f.task_state == PULSE_TASK_COMPLETED && f.image_seen == 1);
+    CHECK(click(&f, 77) == 0 && !f.image_seen);
+    f.reject_image = 1;
+    CHECK(click(&f, 77) == 0 && f.task && f.worker && !f.image_seen);
+    for (unsigned i = 0; i < 750 && f.task; ++i) {
+        Sleep(20);
+        CHECK(click(&f, 38) == 0);
+    }
+    CHECK(!f.task && !f.worker && f.task_state == PULSE_TASK_COMPLETED);
+    CHECK(f.image_rejected == 1 && !f.image_seen);
+    CHECK(click(&f, 77) == 0 && !f.task && f.image_rejected == 1 && !f.image_seen);
+    out.deactivate(out.instance);
+    out.destroy(out.instance);
+    CHECK(!f.page && !f.pending && !f.worker && !f.task);
+    return 0;
+}
+
 static int bundled_session(PulsePluginEntryV1Fn entry) {
     Fixture f = {.auto_dispatch=1, .bundled=1};
     InitializeCriticalSection(&f.dispatch_lock);
@@ -1136,7 +1197,7 @@ static DWORD WINAPI companion_owner(LPVOID user) {
     PulsePluginEntryV1Fn entry = run->entry;
     if (run->bundled)
         return (DWORD)(picker_compat_session(entry, 1) != 0 ||
-            picker_compat_session(entry, 0) != 0 || bundled_session(entry) != 0);
+            picker_compat_session(entry, 0) != 0 || bundled_preview(entry) != 0 || bundled_session(entry) != 0);
     return (DWORD)(cycle(entry, 0) != 0 || cycle(entry, 1) != 0 ||
         partial(entry) != 0 || automatic(entry) != 0);
 }
