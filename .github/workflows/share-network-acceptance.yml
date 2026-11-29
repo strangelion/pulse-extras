@@ -40,7 +40,7 @@ jobs:
           go mod download
           go mod verify
           git diff --exit-code -- go.mod go.sum go.work go.work.sum ../../security/go/go.mod ../../security/go/go.sum
-          python -c "import subprocess, sys; paths = ['go.mod', 'go.sum', 'go.work', 'go.work.sum', '../../security/go/go.mod', '../../security/go/go.sum']; result = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all', '--', *paths], text=True); print(result, end=''); sys.exit(bool(result))"
+          python -c "import pathlib, subprocess, sys; paths = ['go.mod', 'go.sum', 'go.work', 'go.work.sum', '../../security/go/go.mod', '../../security/go/go.sum']; result = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all', '--', *paths], text=True); print(result, end=''); print(pathlib.Path('go.work.sum').read_text(encoding='utf-8')) if result and pathlib.Path('go.work.sum').is_file() else None; sys.exit(bool(result))"
       - name: Build acceptance-only test executable
         working-directory: shared/share/lan
         env:
@@ -94,7 +94,7 @@ jobs:
           go mod download
           go mod verify
           git diff --exit-code -- go.mod go.sum go.work go.work.sum ../../security/go/go.mod ../../security/go/go.sum
-          python -c "import subprocess, sys; paths = ['go.mod', 'go.sum', 'go.work', 'go.work.sum', '../../security/go/go.mod', '../../security/go/go.sum']; result = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all', '--', *paths], text=True); print(result, end=''); sys.exit(bool(result))"
+          python -c "import pathlib, subprocess, sys; paths = ['go.mod', 'go.sum', 'go.work', 'go.work.sum', '../../security/go/go.mod', '../../security/go/go.sum']; result = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all', '--', *paths], text=True); print(result, end=''); print(pathlib.Path('go.work.sum').read_text(encoding='utf-8')) if result and pathlib.Path('go.work.sum').is_file() else None; sys.exit(bool(result))"
           go list -m -json all > "$RUNNER_TEMP/share-audit/modules.json"
       - name: Race detector for Share concurrency paths
         working-directory: shared/share/lan
