@@ -29,6 +29,7 @@ const dual = shelf.geometry.dual;
 const profile = @import("profile.zig");
 const island_mod = @import("island.zig");
 const action_sdk = @import("action_sdk.zig");
+const action_plan = @import("action_plan.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -48,6 +49,7 @@ const action_load_profile = "shelf.profile_load";
 const action_export_profile = "shelf.profile_export";
 const action_import_profile = "shelf.profile_import";
 const action_island = "shelf.island";
+const action_import_plan = "shelf.action_import";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -66,6 +68,7 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_export_profile),
     abi.view(action_import_profile),
     abi.view(action_island),
+    abi.view(action_import_plan),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -74,7 +77,7 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [21]ui_model.Node = undefined,
+    nodes: [22]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     tree: ui_model.Tree = undefined,
@@ -170,6 +173,7 @@ const PanelFrame = struct {
         self.nodes[18] = ui_model.button("导出配置到剪贴板 / Export profile", action_export_profile);
         self.nodes[19] = ui_model.button("从剪贴板导入配置 / Import profile", action_import_profile);
         self.nodes[20] = ui_model.button(if (inst.island.window == null) "打开灵动架 / Open island" else "关闭灵动架 / Close island", action_island);
+        self.nodes[21] = ui_model.button("导入 Lua 动作绑定 / Import action plan", action_import_plan);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -192,6 +196,7 @@ const PanelFrame = struct {
             action_export_profile,
             action_import_profile,
             action_island,
+            action_import_plan,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -337,8 +342,30 @@ pub const Instance = struct {
         return true;
     }
 
+    fn importActionPlan(self: *Instance) void {
+        self.closeWheel();
+        const len = native.loadProfile(&self.profile_buf, true) orelse {
+            self.setStatus("剪贴板没有动作绑定");
+            self.refreshPanel();
+            return;
+        };
+        const id = action_plan.decode(self.profile_buf[0..len]) orelse {
+            self.setStatus("动作绑定无效或不受支持");
+            self.refreshPanel();
+            return;
+        };
+        const ring: dual.Ring = if (self.edit_slot < dual.max_slots) .inner else .outer;
+        if (!self.wheel_config.assign(ring, self.edit_slot % dual.max_slots, id)) {
+            self.setStatus("槽位无效");
+        } else {
+            self.setStatus("已绑定动作；按保存以持久化");
+        }
+        self.refreshPanel();
+    }
+
     fn closeWheel(self: *Instance) void {
         self.wheel_layout = null;
+        self.scheduler.hideAllImmediate(self.owner_epoch, self.reducer.surface_generation);
         if (!self.native_surface.close()) diag.event("smart-shelf-native-close-retained");
     }
 
@@ -389,6 +416,8 @@ pub const Instance = struct {
         f.slots[dual.center_slot].set("设置", true);
         self.native_surface.user = self;
         self.native_surface.callback = &onNativeWheel;
+        self.scheduler.updateSettings(.{ .system_reduced_motion = !native.animationsEnabled() });
+        self.scheduler.openWheel(native.nowMs(), self.owner_epoch, self.reducer.surface_generation);
         if (!self.native_surface.open(x, y)) {
             self.closeWheel();
             self.setStatus("无法打开原生轮盘，使用普通面板");
@@ -834,6 +863,11 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     const self: *Instance = @ptrCast(@alignCast(user orelse return -1));
     if (!self.active or self.destroyed or self.panel == null or self.reducer.surface == .hidden) return -1;
     const layout = self.wheel_layout orelse return -1;
+    if (event == 2) {
+        const frame = self.scheduler.advance(native.nowMs());
+        if (!self.scheduler.needsTimer()) return -1;
+        return @intFromFloat(@round(255.0 * frame.alpha));
+    }
     if (event == 0) {
         const radius = self.native_surface.frame.outer_radius;
         const scale = layout.outer_radius / radius;
@@ -866,6 +900,8 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.executeSelectNext();
     } else if (std.mem.eql(u8, id, action_refresh)) {
         self.executeRefresh();
+    } else if (std.mem.eql(u8, id, action_import_plan)) {
+        self.importActionPlan();
     } else if (std.mem.eql(u8, id, action_island)) {
         self.toggleIsland();
     } else if (std.mem.eql(u8, id, action_wheel)) {
@@ -1438,4 +1474,5 @@ test "Smart Shelf dual-ring settings bind real actions and preserve hidden slots
 
 test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(action_sdk);
+    std.testing.refAllDecls(action_plan);
 }

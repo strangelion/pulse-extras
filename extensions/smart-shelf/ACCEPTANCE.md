@@ -1,0 +1,23 @@
+# Smart Shelf installed-host acceptance — NOT RUN
+
+Stage with scripts/stage_shelf_test.py and the exact pinned Zig and official
+Pulse author tools. Install only into a fresh isolated extension store/profile.
+Record host version, commit SHA, package SHA-256 and CI run. Do not use normal
+user data. A CI artifact or mocked host does not count as installed acceptance.
+
+| Case | Evidence required |
+| --- | --- |
+| Default activation | no independent windows, hooks, script workers or clipboard access |
+| Wheel | 2, 6, 10 and 16 slots per ring; no gaps; disabled slots; mouse, keys, scroll; cancel |
+| DPI | 96/144/192 DPI, negative monitor origin, edge clipping, display change, high contrast |
+| Profile | save, restart, restore hidden slots, clipboard round-trip, invalid record unchanged |
+| Island | compact/expanded, counts, explicit wheel opening, normal tray unchanged |
+| Drop | Explorer file/folder, multi-item, reject invalid/oversize/virtual/network, copy reference only |
+| Lua | example emits binding; import remains inert; click invokes actual capability-checked action |
+| Lifecycle | repeat open/close 100 times, deactivate and unload, no orphan windows/timers/COM callbacks |
+| Resources | capture idle/active CPU, working set, private bytes, handles, GDI and USER objects, thread count |
+| Sustained | 30-minute active/idle cycle with Share/VCS/Companion coexistence, compare initial/final resource samples |
+
+Keep measured results, log files and exact revision together in the ignored
+local acceptance workspace. Report unsupported behavior separately. No pass
+claim until the installed candidate is exercised.

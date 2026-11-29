@@ -315,6 +315,33 @@ jobs:
       - name: Build isolated experimental Smart Shelf DLL
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
         run: zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out/smart-shelf --summary all
+      - name: Build and test restricted Smart Shelf Lua worker
+        if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python extensions/smart-shelf/build_lua.py --out zig-out/smart-shelf/bin/pulse-shelf-lua.exe
+            python tests/shelf/lua_worker.py zig-out/smart-shelf/bin/pulse-shelf-lua.exe
+          else
+            python extensions/smart-shelf/build_lua.py --native --out zig-out/smart-shelf/lua-test
+            python tests/shelf/lua_worker.py zig-out/smart-shelf/lua-test
+          fi
+      - name: Upload Smart Shelf development inputs with Agent instructions
+        if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
+        uses: actions/upload-artifact@v6
+        with:
+          name: smart-shelf-development-inputs
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            zig-out/smart-shelf/bin/pulse_smart_shelf.dll
+            zig-out/smart-shelf/bin/pulse-shelf-lua.exe
+            zig-out/smart-shelf/bin/Lua-LICENSE.txt
+            extensions/smart-shelf/AGENTS.md
+            extensions/smart-shelf/copy-path.lua
+            extensions/smart-shelf/ACCEPTANCE.md
+            extensions/smart-shelf/manifest.dev.json
       - name: Exercise Smart Shelf native island on isolated desktop
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         timeout-minutes: 3

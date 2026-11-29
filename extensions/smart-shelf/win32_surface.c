@@ -8,6 +8,7 @@
 
 #define N 16
 #define CENTER 32
+#define WHEEL_TIMER 93u
 typedef struct { int32_t x,y,left,top,right,bottom; uint32_t dpi; } Metrics;
 typedef struct { float start_deg,sweep_deg,center_deg; uint32_t enabled; WCHAR label[32]; } Slot;
 typedef struct {
@@ -146,10 +147,27 @@ static void commit(Surface *s,int i) {
     Callback cb=s->callback; void *user=s->user;
     if(cb && valid_slot(&s->frame,i) && s->frame.slots[i].enabled) (void)cb(user,1,i,0);
 }
+uint64_t shelf_native_now(void) { return GetTickCount64(); }
+int shelf_native_animations(void) {
+    BOOL enabled=FALSE;
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)) return 0;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
+}
+static void animate(Surface *s,HWND w) {
+    int alpha=s->callback?s->callback(s->user,2,0,0):-1;
+    if(alpha<0||alpha>=255) {
+        KillTimer(w,WHEEL_TIMER);
+        SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);
+    } else {
+        SetLayeredWindowAttributes(w,0,(BYTE)(alpha<64?64:alpha),LWA_ALPHA);
+    }
+}
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
     Surface *s=(Surface *)data;
     switch(msg) {
         case WM_PAINT: paint(s,w); return 0;
+        case WM_TIMER: if(wp==WHEEL_TIMER) { animate(s,w);return 0; } break;
         case WM_ERASEBKGND: return 1;
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
@@ -176,6 +194,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_DPICHANGED: case WM_DISPLAYCHANGE: DestroyWindow(w); return 0;
         case WM_CLOSE: DestroyWindow(w); return 0;
         case WM_NCDESTROY:
+            KillTimer(w,WHEEL_TIMER);
             s->window=NULL; s->hover=-1; s->pressed=-1;
             RemoveWindowSubclass(w,proc,id); break;
         default: break;
@@ -200,7 +219,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(s->window || !s->callback || s->frame.width<1 || s->frame.width>4096 ||
        s->frame.width!=s->frame.height || s->frame.inner_count<2 || s->frame.inner_count>N ||
        s->frame.outer_count<2 || s->frame.outer_count>N) return 0;
-    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,L"STATIC",L"Smart Shelf",WS_POPUP,
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",L"Smart Shelf",WS_POPUP,
         x,y,s->frame.width,s->frame.height,NULL,NULL,NULL,NULL);
     if(!w) return 0;
     s->window=w; s->hover=-1; s->pressed=-1;
@@ -212,6 +231,8 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(!SetWindowSubclass(w,proc,1,(DWORD_PTR)s)) {
         DestroyWindow(w); s->window=NULL; return 0;
     }
+    SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);
+    if(shelf_native_animations() && SetTimer(w,WHEEL_TIMER,16,NULL)) animate(s,w);
     ShowWindow(w,SW_SHOW);
     SetForegroundWindow(w);
     SetFocus(w);

@@ -85,3 +85,16 @@ pub fn loadProfile(out: []u8, clipboard: bool) ?usize {
 
 extern fn shelf_profile_save([*]const u8, usize) c_int;
 extern fn shelf_profile_load([*]u8, usize, c_int) usize;
+
+pub fn nowMs() u64 {
+    if (comptime builtin.os.tag != .windows) return 0;
+    return shelf_native_now();
+}
+
+pub fn animationsEnabled() bool {
+    if (comptime builtin.os.tag != .windows) return false;
+    return shelf_native_animations() != 0;
+}
+
+extern fn shelf_native_now() u64;
+extern fn shelf_native_animations() c_int;

@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "strangelion.smart-shelf",
+  "name": "Smart Shelf (Development)",
+  "resources": [
+    "context.read",
+    "settings.own"
+  ]
+}

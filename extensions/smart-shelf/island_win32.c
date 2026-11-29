@@ -12,7 +12,7 @@
 
 #define LIMIT 256u
 #define BYTES (512u*1024u)
-typedef struct { const unsigned char *data; size_t length; } View;
+typedef struct { const unsigned char *data; uint32_t length; } View;
 typedef void (*Event)(void *,uint32_t);
 typedef int (*Drop)(void *,const View *,size_t);
 typedef struct {
@@ -24,7 +24,7 @@ typedef struct {
     LONG refs;
     Island *owner;
 } Target;
-_Static_assert(sizeof(View)==16,"view ABI");
+_Static_assert(sizeof(View)==16 && offsetof(View,length)==8,"view ABI");
 static const UINT_PTR island_timer=91;
 static const UINT_PTR subclass_id=92;
 
@@ -96,7 +96,7 @@ static HRESULT STDMETHODCALLTYPE drop_files(IDropTarget *p,IDataObject *obj,DWOR
                 int need=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,(int)len,NULL,0,NULL,NULL);
                 if(need<=0||(size_t)need>32768u||(size_t)need>BYTES-used) break;
                 if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,(int)len,(char *)utf8+used,need,NULL,NULL)!=need) break;
-                views[i]=(View){utf8+used,(size_t)need};
+                views[i]=(View){utf8+used,(uint32_t)need};
                 used+=(size_t)need;
             }
             /* GetData can pump messages. Re-read the weak owner after COM
