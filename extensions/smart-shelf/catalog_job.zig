@@ -1,0 +1,64 @@
+//! Host-owned scan job; result and notification handle retained until terminal release.
+const builtin = @import("builtin");
+const raw = @import("pulse_raw");
+const progress = @import("pulse_task_progress");
+const catalog = @import("catalog.zig");
+
+extern fn shelf_catalog_scan([*]const u8, usize, [*]u8, usize, *?*anyopaque) usize;
+extern fn shelf_catalog_dirty(?*anyopaque) c_int;
+extern fn shelf_catalog_close(?*anyopaque) void;
+extern fn shelf_catalog_prefs([*]u8, usize, c_int) usize;
+
+pub fn dirty(watch: ?*anyopaque) bool {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
+    return shelf_catalog_dirty(watch) != 0;
+}
+pub fn close(watch: *?*anyopaque) void {
+    if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+        shelf_catalog_close(watch.*);
+    }
+    watch.* = null;
+}
+pub fn prefsIo(bytes: []u8, write: bool) ?usize {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+    const n = shelf_catalog_prefs(bytes.ptr, bytes.len, @intFromBool(write));
+    return if (n == 0 or n > bytes.len) null else n;
+}
+pub const Job = struct {
+    path: [catalog.max_directory]u8 = undefined,
+    path_len: usize = 0,
+    data: [catalog.scan_capacity]u8 = undefined,
+    len: usize = 0,
+    watch: ?*anyopaque = null,
+
+    pub fn prepare(self: *Job, path: []const u8) bool {
+        if (path.len == 0 or path.len > self.path.len or self.watch != null) return false;
+        @memcpy(self.path[0..path.len], path);
+        self.path_len = path.len;
+        self.len = 0;
+        return true;
+    }
+    pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
+        const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
+        if (ctx == null) return raw.PULSE_TASK_FAILED;
+        if (ctx[0].cancelled) |check| {
+            if (check(ctx[0].context) != 0) return raw.PULSE_TASK_CANCELLED;
+        }
+        _ = progress.report(ctx, "Discovering action definitions", 0, 0);
+        if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+            self.len = shelf_catalog_scan(self.path[0..self.path_len].ptr, self.path_len, &self.data, self.data.len, &self.watch);
+        }
+        if (ctx[0].cancelled) |check| {
+            if (check(ctx[0].context) != 0) {
+                close(&self.watch);
+                return raw.PULSE_TASK_CANCELLED;
+            }
+        }
+        if (self.len == 0 or self.len > self.data.len) {
+            _ = progress.reportFailure(ctx, "Action directory invalid, unavailable or exceeds limits");
+            return raw.PULSE_TASK_FAILED;
+        }
+        _ = progress.report(ctx, "Action definitions read", 0, 100);
+        return raw.PULSE_TASK_COMPLETED;
+    }
+};

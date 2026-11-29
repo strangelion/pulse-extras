@@ -2,6 +2,7 @@
 //! provider-owned IDs. Hidden slots are preserved across count changes.
 const std = @import("std");
 const dual = @import("pulse_shelf").geometry.dual;
+const catalog = @import("catalog.zig");
 
 pub const capacity = 4096;
 const header = "PULSE-SHELF/1";
@@ -11,7 +12,8 @@ fn known(id: []const u8) ?[]const u8 {
     for (ids) |candidate| {
         if (std.mem.eql(u8, candidate, id)) return candidate;
     }
-    return null;
+    // Custom IDs are borrowed from input; the caller copies them into owned slots.
+    return if (catalog.validId(id)) id else null;
 }
 
 pub fn encode(cfg: *const dual.Config, out: []u8) ![]const u8 {
@@ -151,4 +153,12 @@ test "shortcut chords require Ctrl or Alt and reject Windows modifier and arbitr
     try std.testing.expect(!Visual.validChord('K', 4));
     try std.testing.expect(!Visual.validChord('K', 9));
     try std.testing.expect(!Visual.validChord(0x1b, 3));
+}
+
+test "missing custom binding remains an inert ID even in hidden slot" {
+    var cfg: dual.Config = .{};
+    cfg.inner[15] = "user.copy-name";
+    var bytes: [capacity]u8 = undefined;
+    const restored = try decode(try encode(&cfg, &bytes));
+    try std.testing.expectEqualStrings("user.copy-name", restored.inner[15]);
 }

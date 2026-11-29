@@ -33,6 +33,8 @@ const action_plan = @import("action_plan.zig");
 const pickers = @import("pulse_pickers");
 const async_host = @import("pulse_async_host");
 const file_job = @import("profile_job.zig");
+const catalog_mod = @import("catalog.zig");
+const catalog_job = @import("catalog_job.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -64,6 +66,16 @@ const action_icons = "shelf.icons";
 const action_record = "shelf.record_shortcut";
 const action_effect = "shelf.effect";
 const action_cancel_file = "shelf.cancel_file";
+const action_catalog_dir = "shelf.catalog_dir";
+const action_catalog_reload = "shelf.catalog_reload";
+const action_catalog_search = "shelf.catalog_search";
+const action_catalog_next = "shelf.catalog_next";
+const action_catalog_grant = "shelf.catalog_grant";
+const action_catalog_enable = "shelf.catalog_enable";
+const action_catalog_bind = "shelf.catalog_bind";
+const action_catalog_run = "shelf.catalog_run";
+const action_catalog_export = "shelf.catalog_export";
+const action_catalog_forget = "shelf.catalog_forget";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -94,6 +106,16 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_record),
     abi.view(action_effect),
     abi.view(action_cancel_file),
+    abi.view(action_catalog_dir),
+    abi.view(action_catalog_reload),
+    abi.view(action_catalog_search),
+    abi.view(action_catalog_next),
+    abi.view(action_catalog_grant),
+    abi.view(action_catalog_enable),
+    abi.view(action_catalog_bind),
+    abi.view(action_catalog_run),
+    abi.view(action_catalog_export),
+    abi.view(action_catalog_forget),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -102,10 +124,13 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [33]ui_model.Node = undefined,
+    nodes: [47]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     shortcut_buf: [160]u8 = @splat(0),
+    catalog_info: [256]u8 = @splat(0),
+    action_info: [512]u8 = @splat(0),
+    search_state: [1]ui_model.State = undefined,
     tree: ui_model.Tree = undefined,
     summary_buf: [256]u8 = @splat(0),
     selection_buf: [320]u8 = @splat(0),
@@ -229,8 +254,32 @@ const PanelFrame = struct {
         const key_text = std.fmt.bufPrint(&self.shortcut_buf, "录制快捷键 / Record ({s}{s}{s}VK {d})", .{ if (inst.visual.hotkey_mods & 2 != 0) "Ctrl+" else "", if (inst.visual.hotkey_mods & 1 != 0) "Alt+" else "", if (inst.visual.hotkey_mods & 4 != 0) "Shift+" else "", inst.visual.hotkey_key }) catch "录制快捷键";
         self.nodes[30] = ui_model.button(key_text, action_record);
         self.nodes[31] = ui_model.button(if (inst.visual.effect != 0) "效果：柔和回弹光效" else "效果：简洁", action_effect);
-        self.nodes[32] = ui_model.button("取消配置文件任务 / Cancel file task", action_cancel_file);
+        self.nodes[32] = ui_model.button("取消文件或目录任务 / Cancel task", action_cancel_file);
         self.nodes[32].enabled = .{ .present = 1, .value = @intFromBool(inst.fileBusy()) };
+        self.nodes[33] = ui_model.text("自定义动作 / Custom actions · SDK 1");
+        self.nodes[34] = ui_model.text(std.fmt.bufPrint(&self.catalog_info, "目录 {s} · {d} 个定义 · {s}", .{ if (inst.catalog_prefs.directory_len == 0) "未选择" else "已选择", inst.catalog.count, if (inst.catalog.ready) "已加载" else "未就绪" }) catch "动作目录");
+        self.nodes[35] = ui_model.button("选择动作目录", action_catalog_dir);
+        self.nodes[36] = ui_model.button("重新加载目录", action_catalog_reload);
+        self.nodes[37] = ui_model.node(ui_model.NodeKind.text_input);
+        self.nodes[37].text = .{ .present = 1, .value = abi.view("搜索动作 ID、名称或分类") };
+        self.nodes[37].state = .{ .present = 1, .value = abi.view("shelf.catalog.query") };
+        self.nodes[37].placeholder = .{ .present = 1, .value = abi.view("输入搜索词") };
+        self.nodes[38] = ui_model.button("搜索", action_catalog_search);
+        self.nodes[39] = ui_model.button("下一条匹配动作", action_catalog_next);
+        const selected = inst.selectedAction();
+        self.nodes[40] = ui_model.text(if (selected) |e| std.fmt.bufPrint(&self.action_info, "{s} · {s} · v{d}\n{s} · {s}/{s} · 权限 {s} · {s}", .{ e.titleText(), e.idText(), e.revision, e.descriptionText(), @tagName(e.operation), @tagName(e.argument), @tagName(e.permission), if (inst.catalog_prefs.enabled(e.digest)) "已授权并启用" else if (inst.catalog_prefs.index(e.digest) != null) "已授权但禁用" else "未授权" }) catch "动作详情" else "请选择一条动作");
+        self.nodes[41] = ui_model.button(if (selected != null and inst.catalog_prefs.index(selected.?.digest) != null) "撤销所选动作授权" else "批准所选定义的声明权限", action_catalog_grant);
+        self.nodes[42] = ui_model.button(if (selected != null and inst.catalog_prefs.enabled(selected.?.digest)) "禁用所选动作" else "启用所选动作", action_catalog_enable);
+        self.nodes[43] = ui_model.button("绑定所选动作到当前槽位", action_catalog_bind);
+        self.nodes[44] = ui_model.button("执行所选动作", action_catalog_run);
+        self.nodes[45] = ui_model.button("复制原始动作定义", action_catalog_export);
+        self.nodes[46] = ui_model.button("移除目录及所有动作授权", action_catalog_forget);
+        self.nodes[41].enabled = .{ .present = 1, .value = @intFromBool(selected != null and !inst.fileBusy()) };
+        self.nodes[42].enabled = .{ .present = 1, .value = @intFromBool(selected != null and inst.catalog_prefs.index(selected.?.digest) != null and !inst.fileBusy()) };
+        self.nodes[43].enabled = .{ .present = 1, .value = @intFromBool(selected != null and !inst.fileBusy()) };
+        self.nodes[44].enabled = .{ .present = 1, .value = @intFromBool(selected != null and inst.evaluateAction(selected.?.idText()).enabled and !inst.fileBusy()) };
+        self.nodes[45].enabled = .{ .present = 1, .value = @intFromBool(selected != null) };
+        self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -265,6 +314,20 @@ const PanelFrame = struct {
             action_record,
             action_effect,
             action_cancel_file,
+            "shelf.catalog.heading",
+            "shelf.catalog.info",
+            action_catalog_dir,
+            action_catalog_reload,
+            "shelf.catalog.query",
+            action_catalog_search,
+            action_catalog_next,
+            "shelf.catalog.detail",
+            action_catalog_grant,
+            action_catalog_enable,
+            action_catalog_bind,
+            action_catalog_run,
+            action_catalog_export,
+            action_catalog_forget,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -283,6 +346,8 @@ const PanelFrame = struct {
         self.tree.root = &self.root;
         self.tree.commands = &panel_commands;
         self.tree.command_count = panel_commands.len;
+        self.tree.states = &self.search_state;
+        self.tree.state_count = self.search_state.len;
     }
 };
 
@@ -324,6 +389,16 @@ pub const Instance = struct {
     profile_task: ?async_host.Task = null,
     profile_job: file_job.Job = .{},
     profile_apply: bool = false,
+    picker_catalog: bool = false,
+    scanning_catalog: bool = false,
+    catalog: catalog_mod.Catalog = .{},
+    catalog_prefs: catalog_mod.Prefs = .{},
+    catalog_scan: catalog_job.Job = .{},
+    catalog_watch: ?*anyopaque = null,
+    catalog_selected: ?catalog_mod.Digest = null,
+    catalog_query: [128]u8 = undefined,
+    catalog_query_len: usize = 0,
+    owned_bindings: [dual.center_slot][64]u8 = undefined,
     wheel_layout: ?dual.Layout = null,
     wheel_ticket: shelf.model.SelectionTicket = .{},
     native_surface: native.Surface = .{},
@@ -389,7 +464,7 @@ pub const Instance = struct {
                     self.refreshPanel();
                     return;
                 }
-                self.wheel_config = cfg.wheel;
+                self.adoptWheel(&cfg.wheel);
                 self.edit_slot = 0;
                 self.setStatus("已载入配置");
             },
@@ -426,6 +501,7 @@ pub const Instance = struct {
         self.picker = table;
         self.picker_request = request_id;
         self.picker_export = exporting;
+        self.picker_catalog = false;
     }
 
     fn cancelPicker(self: *Instance) void {
@@ -454,6 +530,7 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         };
+        self.scanning_catalog = false;
         const data: ?[]const u8 = if (self.picker_export) profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf) catch return else null;
         if (!self.profile_job.prepare(path, data)) return;
         self.profile_task = async_host.Task.init(table) catch return;
@@ -485,6 +562,11 @@ pub const Instance = struct {
             const state = (task.pollReleasedTerminal() catch return) orelse return;
             const apply = self.profile_apply;
             self.profile_apply = false;
+            if (self.scanning_catalog) {
+                self.scanning_catalog = false;
+                self.finishCatalog(state, apply);
+                return;
+            }
             if (!self.active or !apply) return;
             if (state == .completed) {
                 if (self.profile_job.exporting) {
@@ -502,7 +584,7 @@ pub const Instance = struct {
                             self.refreshPanel();
                             return;
                         }
-                        self.wheel_config = cfg.wheel;
+                        self.adoptWheel(&cfg.wheel);
                         self.edit_slot = 0;
                         self.setStatus("已导入配置，保存后持久化");
                     } else |_| {
@@ -523,6 +605,224 @@ pub const Instance = struct {
 
     fn cancelProfileFile(self: *Instance) void {
         if (self.profile_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-file-cancel", @intFromError(err));
+    }
+
+    fn adoptWheel(self: *Instance, cfg: *const dual.Config) void {
+        self.wheel_config.inner_count = cfg.inner_count;
+        self.wheel_config.outer_count = cfg.outer_count;
+        self.wheel_config.separators = cfg.separators;
+        for (0..dual.center_slot) |slot| {
+            const source = if (slot < dual.max_slots) cfg.inner[slot] else cfg.outer[slot - dual.max_slots];
+            self.storeBinding(slot, source);
+        }
+    }
+
+    fn storeBinding(self: *Instance, slot: usize, id: []const u8) void {
+        if (slot >= dual.center_slot or id.len > self.owned_bindings[slot].len) return;
+        const dest = self.owned_bindings[slot][0..id.len];
+        if (dest.ptr != id.ptr) @memcpy(dest, id);
+        if (slot < dual.max_slots) self.wheel_config.inner[slot] = dest else self.wheel_config.outer[slot - dual.max_slots] = dest;
+    }
+
+    fn selectedAction(self: *const Instance) ?*const catalog_mod.Entry {
+        const digest = self.catalog_selected orelse return null;
+        if (!self.catalog.ready or catalog_job.dirty(self.catalog_watch)) return null;
+        for (self.catalog.entries[0..self.catalog.count]) |*e| {
+            if (std.mem.eql(u8, &e.digest, &digest)) return e;
+        }
+        return null;
+    }
+
+    fn nextCustom(self: *Instance) void {
+        if (!self.catalog.ready or self.catalog.count == 0) {
+            self.catalog_selected = null;
+            return;
+        }
+        var start: usize = 0;
+        if (self.catalog_selected) |digest| {
+            for (self.catalog.entries[0..self.catalog.count], 0..) |*e, j| {
+                if (std.mem.eql(u8, &e.digest, &digest)) start = j + 1;
+            }
+        }
+        self.catalog_selected = null;
+        for (0..self.catalog.count) |n| {
+            const e = &self.catalog.entries[(start + n) % self.catalog.count];
+            if (e.matches(self.catalog_query[0..self.catalog_query_len])) {
+                self.catalog_selected = e.digest;
+                break;
+            }
+        }
+    }
+
+    fn saveCatalogPrefs(self: *Instance) bool {
+        const bytes = self.catalog_prefs.encode(&self.profile_buf) catch return false;
+        return catalog_job.prefsIo(self.profile_buf[0..bytes.len], true) != null;
+    }
+
+    fn chooseCatalog(self: *Instance) void {
+        if (self.picker_request != 0 or self.fileBusy()) return;
+        self.closeWheel();
+        const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse {
+            self.setStatus("当前宿主不支持动作目录选择器");
+            self.refreshPanel();
+            return;
+        };
+        const pick = table.pick_folders orelse return;
+        if (table.cancel == null) return;
+        const req = pickers.folderRequest("选择本地声明式动作目录", "加载");
+        var id: u64 = 0;
+        if (pick(table.context, &req, onProfilePicked, self, &id) != abi.ok or id == 0) {
+            self.setStatus("无法打开动作目录选择器");
+            self.refreshPanel();
+            return;
+        }
+        self.picker = table;
+        self.picker_request = id;
+        self.picker_catalog = true;
+    }
+
+    fn startCatalog(self: *Instance) void {
+        if (self.fileBusy() or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
+        self.closeWheel();
+        self.catalog.ready = false;
+        catalog_job.close(&self.catalog_watch);
+        const table = async_host.taskTable(self.host) catch {
+            self.setStatus("宿主任务接口不可用，动作保持禁用");
+            self.refreshPanel();
+            return;
+        };
+        if (!self.catalog_scan.prepare(self.catalog_prefs.path())) return;
+        self.profile_task = async_host.Task.init(table) catch return;
+        self.scanning_catalog = true;
+        self.profile_apply = false;
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf action discovery");
+        desc.type = abi.view("smart-shelf.catalog");
+        desc.work = &catalog_job.Job.work;
+        desc.user = &self.catalog_scan;
+        self.timer.set(true) catch {
+            self.setStatus("任务计时器不可用，动作保持禁用");
+            self.refreshPanel();
+            return;
+        };
+        self.profile_task.?.start(&desc) catch {
+            self.setStatus("宿主拒绝动作发现任务");
+            self.refreshPanel();
+            return;
+        };
+        self.profile_apply = true;
+        self.setStatus("正在加载动作定义；扫描期间自定义动作禁用");
+        self.refreshPanel();
+    }
+
+    fn finishCatalog(self: *Instance, state: async_host.TaskState, apply: bool) void {
+        if (!self.active or !apply or self.panel == null) {
+            catalog_job.close(&self.catalog_scan.watch);
+            return;
+        }
+        catalog_job.close(&self.catalog_watch);
+        self.catalog_watch = self.catalog_scan.watch;
+        self.catalog_scan.watch = null;
+        self.catalog.count = 0;
+        self.catalog.ready = false;
+        if (state == .completed) {
+            self.catalog.load(self.catalog_scan.data[0..self.catalog_scan.len]) catch {
+                self.catalog_selected = null;
+                self.setStatus("定义无效、版本不支持或 ID 重复；自定义动作全部禁用");
+                self.refreshPanel();
+                return;
+            };
+            const old_grants = self.catalog_prefs.count;
+            self.catalog_prefs.prune(&self.catalog);
+            const saved = old_grants == self.catalog_prefs.count or self.saveCatalogPrefs();
+            if (self.selectedAction() == null) self.catalog_selected = null;
+            self.setStatus(if (!saved) "动作已加载；本地授权状态未能保存" else if (self.catalog_watch == null) "动作已加载；目录监听不可用，请手动刷新" else "动作已加载；新增、修改、删除自动重新扫描");
+        } else {
+            self.catalog_selected = null;
+            self.setStatus(if (state == .cancelled) "动作加载已取消" else "动作目录不可读或超限；自定义动作禁用");
+        }
+        self.refreshPanel();
+    }
+
+    fn catalogCommand(self: *Instance, id: []const u8) void {
+        if (std.mem.eql(u8, id, action_catalog_dir)) {
+            self.chooseCatalog();
+            return;
+        }
+        if (std.mem.eql(u8, id, action_catalog_reload)) {
+            self.startCatalog();
+            return;
+        }
+        if (self.fileBusy() or self.picker_request != 0) return;
+        self.closeWheel();
+        if (std.mem.eql(u8, id, action_catalog_forget)) {
+            catalog_job.close(&self.catalog_watch);
+            self.catalog.ready = false;
+            self.catalog.count = 0;
+            self.catalog_selected = null;
+            self.catalog_prefs.directory_len = 0;
+            self.catalog_prefs.count = 0;
+            self.setStatus(if (self.saveCatalogPrefs()) "目录和授权已移除（文件未删除）" else "已在本次会话撤销授权；持久化失败");
+        } else if (std.mem.eql(u8, id, action_catalog_search)) {
+            const panel = self.panel orelse return;
+            const get = panel.table.get_state orelse {
+                self.setStatus("宿主不支持搜索输入读取");
+                self.refreshPanel();
+                return;
+            };
+            var query: [129]u8 = undefined;
+            var needed: u32 = 0;
+            if (get(panel.table.context, panel.id, abi.view("shelf.catalog.query"), &query, query.len, &needed) != abi.ok or needed > 128 or !catalog_mod.textValid(query[0..needed], 128, true)) {
+                self.setStatus("搜索词无效");
+                self.refreshPanel();
+                return;
+            }
+            @memcpy(self.catalog_query[0..needed], query[0..needed]);
+            self.catalog_query_len = needed;
+            self.catalog_selected = null;
+            self.nextCustom();
+        } else if (std.mem.eql(u8, id, action_catalog_next)) {
+            self.nextCustom();
+        } else if (self.selectedAction()) |e| {
+            if (std.mem.eql(u8, id, action_catalog_grant)) {
+                if (self.catalog_prefs.index(e.digest) != null) {
+                    self.catalog_prefs.revoke(e.digest);
+                    self.setStatus(if (self.saveCatalogPrefs()) "权限已撤销" else "本次会话权限已撤销；持久化失败");
+                } else if (self.catalog_prefs.authorize(e.digest)) {
+                    self.setStatus(if (self.saveCatalogPrefs()) "已批准此确切定义的权限" else "仅本次会话已授权；持久化失败");
+                }
+            } else if (std.mem.eql(u8, id, action_catalog_enable)) {
+                if (self.catalog_prefs.index(e.digest)) |j| {
+                    self.catalog_prefs.grants[j].enabled = !self.catalog_prefs.grants[j].enabled;
+                    self.setStatus(if (self.saveCatalogPrefs()) "动作启用状态已保存" else "已更新本次会话状态；持久化失败");
+                } else self.setStatus("请先审核并授权此定义");
+            } else if (std.mem.eql(u8, id, action_catalog_bind)) {
+                self.storeBinding(self.edit_slot, e.idText());
+                self.setStatus("已绑定稳定动作 ID；保存轮盘配置以持久化");
+            } else if (std.mem.eql(u8, id, action_catalog_run)) {
+                _ = self.dispatchLocal(e.idText());
+                return;
+            } else if (std.mem.eql(u8, id, action_catalog_export)) {
+                self.setStatus(if (self.writeClipboard(e.raw[0..e.raw_len])) "原始动作定义已复制；不含本地授权" else "无法复制动作定义");
+            }
+        } else self.setStatus("请选择有效动作");
+        self.refreshPanel();
+    }
+
+    fn nextBinding(self: *const Instance, current: []const u8) []const u8 {
+        for (profile.ids, 0..) |id, j| {
+            if (std.mem.eql(u8, current, id)) {
+                if (j + 1 < profile.ids.len) return profile.ids[j + 1];
+                return if (self.catalog.ready and self.catalog.count != 0) self.catalog.entries[0].idText() else "";
+            }
+        }
+        if (self.catalog.ready) {
+            for (self.catalog.entries[0..self.catalog.count], 0..) |*e, j| {
+                if (std.mem.eql(u8, current, e.idText())) return if (j + 1 < self.catalog.count) self.catalog.entries[j + 1].idText() else "";
+            }
+        }
+        return "";
     }
 
     fn updateHostShortcut(self: *Instance) bool {
@@ -588,14 +888,24 @@ pub const Instance = struct {
     }
 
     fn dispatchLocal(self: *Instance, id: []const u8) bool {
-        const action = action_sdk.Action.parse(id) orelse return false;
-        if (!self.active or self.destroyed or !self.evaluateAction(id).enabled) return false;
-        switch (action) {
-            .copy_path => self.executeCopyPath(),
-            .select_next => self.executeSelectNext(),
-            .refresh => self.executeRefresh(),
+        if (!self.active or self.destroyed or !self.evaluateAction(id).enabled) {
+            self.setStatus("动作未授权、未启用或当前上下文不满足要求");
+            self.refreshPanel();
+            return false;
         }
-        return true;
+        if (self.catalog.find(id)) |entry| {
+            return switch (entry.operation) {
+                .copy => self.executeCopy(entry.argument == .name),
+                .select => self.selectNext(),
+                .refresh => self.refreshTray(),
+            };
+        }
+        const action = action_sdk.Action.parse(id) orelse return false;
+        return switch (action) {
+            .copy_path => self.executeCopy(false),
+            .select_next => self.selectNext(),
+            .refresh => self.refreshTray(),
+        };
     }
 
     fn importActionPlan(self: *Instance) void {
@@ -695,22 +1005,15 @@ pub const Instance = struct {
             if (std.mem.eql(u8, id, action_select_next)) return "↻ 切换选择";
             if (std.mem.eql(u8, id, action_refresh)) return "↺ 刷新";
         }
-        return if (self.registry.find(id)) |desc| desc.label else "空槽";
+        if (self.catalog.find(id)) |entry| return entry.titleText();
+        return if (self.registry.find(id)) |desc| desc.label else if (catalog_mod.validId(id)) "动作未加载" else "空槽";
     }
 
     fn editWheelSlot(self: *Instance, slot: usize) void {
-        const ring: dual.Ring = if (slot < dual.max_slots) .inner else .outer;
-        const current = self.wheel_config.idAt(slot);
-        var next: usize = 0;
-        for (profile.ids, 0..) |id, index| {
-            if (std.mem.eql(u8, id, current)) {
-                next = (index + 1) % profile.ids.len;
-                break;
-            }
-        }
-        if (!self.wheel_config.assign(ring, slot % dual.max_slots, profile.ids[next])) return;
+        const next = self.nextBinding(self.wheel_config.idAt(slot));
+        self.storeBinding(slot, next);
         self.edit_slot = slot;
-        self.native_surface.frame.slots[slot].set(self.slotLabel(profile.ids[next]), true);
+        self.native_surface.frame.slots[slot].set(self.slotLabel(self.wheel_config.idAt(slot)), true);
         native.repaint(&self.native_surface);
         self.setStatus("已编辑槽位，完成后保存配置");
     }
@@ -755,16 +1058,8 @@ pub const Instance = struct {
 
     fn cycleBinding(self: *Instance) void {
         self.closeWheel();
-        const ids = [_][]const u8{ "", action_copy_path, action_select_next, action_refresh };
-        var next: usize = 0;
-        for (ids, 0..) |id, i| {
-            if (std.mem.eql(u8, id, self.wheel_config.idAt(self.edit_slot))) {
-                next = (i + 1) % ids.len;
-                break;
-            }
-        }
-        const ring: dual.Ring = if (self.edit_slot < dual.max_slots) .inner else .outer;
-        _ = self.wheel_config.assign(ring, self.edit_slot % dual.max_slots, ids[next]);
+        const next = self.nextBinding(self.wheel_config.idAt(self.edit_slot));
+        self.storeBinding(self.edit_slot, next);
         self.refreshPanel();
     }
 
@@ -811,7 +1106,12 @@ pub const Instance = struct {
     }
 
     fn evaluateAction(self: *const Instance, action_id: []const u8) shelf.action.Capability {
-        const desc = self.registry.find(action_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
+        const base_id = if (catalog_mod.validId(action_id)) blk: {
+            const e = self.catalog.find(action_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
+            if (catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(e.digest)) return shelf.action.Capability.deny(.policy_denied);
+            break :blk e.baseId();
+        } else action_id;
+        const desc = self.registry.find(base_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
         const summary = self.selection.summarize(&self.tray_view);
         const ctx: shelf.action.EvalContext = .{
             .view = &self.tray_view,
@@ -892,11 +1192,15 @@ pub const Instance = struct {
     }
 
     fn executeCopyPath(self: *Instance) void {
+        _ = self.executeCopy(false);
+    }
+
+    fn executeCopy(self: *Instance, name_only: bool) bool {
         const eff = self.reducer.applyControl(.{ .explicit_action = .{ .action_id = action_copy_path, .now_ms = 0 } }, &self.tray_view, &self.selection, &self.registry, true);
         if (eff.kind != .dispatch_action) {
             self.setStatus(disabledReasonText(eff.refusal_reason));
             self.refreshPanel();
-            return;
+            return false;
         }
         const inv_id = eff.dispatch_invocation_id;
         const ids = self.selection.selectedIds();
@@ -905,36 +1209,41 @@ pub const Instance = struct {
             _ = self.reducer.applyControl(.mark_terminal_published, &self.tray_view, &self.selection, &self.registry, true);
             self.setStatus("Select a single item to copy its path / 请先选中单个项目再复制路径");
             self.refreshPanel();
-            return;
+            return false;
         }
         const item = self.tray_view.findById(ids[0]) orelse {
             _ = self.reducer.applyTerminal(shelf.action.ActionResult.withReason(inv_id, self.reducer.activity.generation, .failed, 0, "Selected item is no longer present / 选中项已不存在"));
             _ = self.reducer.applyControl(.mark_terminal_published, &self.tray_view, &self.selection, &self.registry, true);
             self.setStatus("Selected item is no longer present / 选中项已不存在");
             self.refreshPanel();
-            return;
+            return false;
         };
-        const path = self.tray_view.pathOf(item.*);
-        const ok = self.writeClipboard(path);
+        const path = if (name_only) self.tray_view.nameOf(item.*) else self.tray_view.pathOf(item.*);
+        const ok = path.len != 0 and self.writeClipboard(path);
         self.island.signal(if (ok) 2 else 3);
         if (ok) {
             _ = self.reducer.applyTerminal(shelf.action.ActionResult.withReason(inv_id, self.reducer.activity.generation, .completed, 1, ""));
             _ = self.reducer.applyControl(.mark_terminal_published, &self.tray_view, &self.selection, &self.registry, true);
-            self.setStatus("Copied selected path to clipboard / 已复制选中路径到剪贴板");
+            self.setStatus(if (name_only) "已复制选中项显示名称" else "Copied selected path to clipboard / 已复制选中路径到剪贴板");
         } else {
             _ = self.reducer.applyTerminal(shelf.action.ActionResult.withReason(inv_id, self.reducer.activity.generation, .failed, 0, "Clipboard unavailable / 剪贴板暂不可用"));
             _ = self.reducer.applyControl(.mark_terminal_published, &self.tray_view, &self.selection, &self.registry, true);
             self.setStatus("Clipboard unavailable / 剪贴板暂不可用");
         }
         self.refreshPanel();
+        return ok;
     }
 
     fn executeSelectNext(self: *Instance) void {
+        _ = self.selectNext();
+    }
+
+    fn selectNext(self: *Instance) bool {
         self.closeWheel();
         if (self.tray_view.items.len == 0) {
             self.setStatus("Tray has no usable items / 暂存托盘暂无可用项目");
             self.refreshPanel();
-            return;
+            return false;
         }
         var next: usize = 0;
         if (self.explicit_item_id) |id| {
@@ -955,19 +1264,24 @@ pub const Instance = struct {
         self.island.signal(2);
         self.setStatus("Selection updated / 已切换选中项");
         self.refreshPanel();
+        return true;
     }
 
     fn executeRefresh(self: *Instance) void {
+        _ = self.refreshTray();
+    }
+
+    fn refreshTray(self: *Instance) bool {
         self.closeWheel();
         const tray = self.tray orelse {
             self.setStatus("StagingTray unavailable on this host / 当前宿主不支持暂存托盘接口");
             self.refreshPanel();
-            return;
+            return false;
         };
         const snap_fn = tray.snapshot orelse {
             self.setStatus("StagingTray snapshot callback missing / 暂存托盘快照接口不可用");
             self.refreshPanel();
-            return;
+            return false;
         };
         const status = snap_fn(tray.context, &onTraySnapshot, self);
         if (status != abi.ok) {
@@ -984,6 +1298,7 @@ pub const Instance = struct {
             self.setStatus("Tray refreshed / 已刷新托盘状态");
             self.refreshPanel();
         }
+        return status == abi.ok and !self.tray_error and self.tray_snapshot_ready;
     }
 
     fn writeClipboard(self: *Instance, path: []const u8) bool {
@@ -997,11 +1312,19 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         }
+        self.finishProfileFile();
         if (!self.profile_loaded) {
             self.profile_loaded = true;
+            if (catalog_job.prefsIo(&self.profile_buf, false)) |len| {
+                self.catalog_prefs.decode(self.profile_buf[0..len]) catch {};
+                if (self.catalog_prefs.directory_len != 0 and !action_sdk.validateDrop(&.{abi.view(self.catalog_prefs.path())})) {
+                    self.catalog_prefs.directory_len = 0;
+                    self.catalog_prefs.count = 0;
+                }
+            }
             if (native.loadProfile(&self.profile_buf, false)) |len| {
                 if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
-                    self.wheel_config = cfg.wheel;
+                    self.adoptWheel(&cfg.wheel);
                     self.visual = cfg.visual;
                     if (self.visual.trigger == 3 and !self.updateHostShortcut()) self.visual.trigger = 1;
                 } else |_| {
@@ -1040,12 +1363,17 @@ pub const Instance = struct {
         _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
         self.syncSelectionFromTray();
         self.refreshPanel();
+        if (self.catalog_prefs.directory_len != 0 and !self.fileBusy()) self.startCatalog();
     }
 
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.closeWheel();
         self.cancelPicker();
         self.profile_apply = false;
+        self.catalog.ready = false;
+        self.catalog.count = 0;
+        self.catalog_selected = null;
+        catalog_job.close(&self.catalog_watch);
         self.cancelProfileFile();
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         var first_err: ?host_mod.Error = null;
@@ -1137,7 +1465,8 @@ fn onOwnerTick(user: *anyopaque) void {
         return;
     }
     self.finishProfileFile();
-    if (!self.scheduler.needsTimer() and !self.fileBusy()) {
+    if (self.panel != null and !self.fileBusy() and catalog_job.dirty(self.catalog_watch)) self.startCatalog();
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -1174,7 +1503,17 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
         self.refreshPanel();
         return;
     }
-    self.startProfileFile(path);
+    if (self.picker_catalog) {
+        self.picker_catalog = false;
+        if (!self.catalog_prefs.choose(path)) {
+            self.setStatus("动作目录路径过长或无效");
+            self.refreshPanel();
+            return;
+        }
+        self.catalog_selected = null;
+        _ = self.saveCatalogPrefs();
+        self.startCatalog();
+    } else self.startProfileFile(path);
 }
 
 fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
@@ -1245,7 +1584,8 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     }
     const id = self.wheel_config.idAt(slot);
     if (!self.evaluateAction(id).enabled) return -1;
-    if (std.mem.eql(u8, id, action_copy_path)) {
+    const needs_selection = if (self.catalog.find(id)) |entry| entry.operation == .copy else std.mem.eql(u8, id, action_copy_path);
+    if (needs_selection) {
         _ = self.wheel_ticket.revalidateForSurface(self.owner_epoch, self.reducer.surface_generation, &self.tray_view) catch return -1;
         if (!std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
     }
@@ -1258,7 +1598,9 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
     const panel = self.panel orelse return;
     if (panel.id != panel_id) return;
     const id = abi.slice(command) orelse return;
-    if (std.mem.eql(u8, id, action_copy_path)) {
+    if (std.mem.startsWith(u8, id, "shelf.catalog_")) {
+        self.catalogCommand(id);
+    } else if (std.mem.eql(u8, id, action_copy_path)) {
         self.executeCopyPath();
     } else if (std.mem.eql(u8, id, action_select_next)) {
         self.executeSelectNext();
@@ -1378,6 +1720,8 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     deactivate(raw_ptr);
     const timer_outcome = self.timer.retireAtHostDestroy();
     if (self.profile_task) |*task| task.retireAtHostDestroy();
+    catalog_job.close(&self.catalog_scan.watch);
+    catalog_job.close(&self.catalog_watch);
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
     if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
@@ -1856,4 +2200,6 @@ test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(action_sdk);
     std.testing.refAllDecls(action_plan);
     std.testing.refAllDecls(file_job);
+    std.testing.refAllDecls(catalog_mod);
+    std.testing.refAllDecls(catalog_job);
 }
