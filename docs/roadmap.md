@@ -662,3 +662,5 @@ Common standalone Zig test-root discovery and user-selected Lua authoring-direct
 - **S4 — Official package and consolidated installed-host acceptance:** packaged Agent/SDK documentation and licenses, official verify/signing, upgrade/uninstall, DPI/OLE/input, 100 cycles and sustained resource metrics, coexistence. Quicker remains deferred.
 
 S1 follow-up source: configurable recorded shortcut and optional host-local command chord, async profile file tasks, real task state display, exit fade and bounded decorative morph. Outbound drag, full UIA and comprehensive host acceptance remain incomplete; exact-SHA CI required.
+
+S1 outbound drag source and native MSAA/UIA-bridge action tree are implemented in source; exact-SHA regression and real Explorer/screen-reader acceptance are required. Native direct UIA fragment patterns, advanced physics spring and cross-plugin task progress are not claimed; cross-plugin progress depends on S2 provider contracts.

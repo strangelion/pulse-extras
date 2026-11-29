@@ -32,6 +32,11 @@ pub const Island = extern struct {
     closing: u32 = 0,
     task_active: u32 = 0,
     task_phase: MotionTrack = .{},
+    drag_ready: u32 = 0,
+    drag_armed: u32 = 0,
+    dragging: u32 = 0,
+    drag_start: [2]i32 = @splat(0),
+    access: ?*anyopaque = null,
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
@@ -41,6 +46,11 @@ pub const Island = extern struct {
     pub fn close(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return true;
         return shelf_island_close(self) != 0;
+    }
+
+    pub fn dragPath(self: *Island, path: []const u8) u32 {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return 0;
+        return shelf_island_drag(self, path.ptr, path.len);
     }
 
     pub fn recordShortcut(self: *Island) bool {
@@ -66,3 +76,5 @@ extern fn shelf_island_update(*Island) void;
 extern fn shelf_island_signal(*Island, u32) void;
 
 extern fn shelf_island_record(*Island) c_int;
+
+extern fn shelf_island_drag(*Island, [*]const u8, usize) u32;

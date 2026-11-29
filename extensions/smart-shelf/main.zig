@@ -379,11 +379,17 @@ pub const Instance = struct {
                     self.refreshPanel();
                     return;
                 };
-                self.wheel_config = cfg.wheel;
+                const previous = self.visual;
                 self.visual = cfg.visual;
                 // Imported profiles cannot silently enable a global shortcut.
                 if (operation == 3) self.visual.trigger = @min(self.visual.trigger, 1);
-                _ = self.updateHostShortcut();
+                if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
+                    self.visual = previous;
+                    self.setStatus("快捷键更新失败，配置保持不变");
+                    self.refreshPanel();
+                    return;
+                }
+                self.wheel_config = cfg.wheel;
                 self.edit_slot = 0;
                 self.setStatus("已载入配置");
             },
@@ -486,10 +492,17 @@ pub const Instance = struct {
                 } else {
                     if (profile.decodeFull(self.profile_job.bytes[0..self.profile_job.len])) |cfg| {
                         self.closeWheel();
-                        self.wheel_config = cfg.wheel;
+                        const previous = self.visual;
                         self.visual = cfg.visual;
                         self.visual.trigger = @min(self.visual.trigger, 1);
-                        _ = self.updateHostShortcut();
+                        if (previous.trigger == 3 and !self.updateHostShortcut()) {
+                            self.visual = previous;
+                            self.setStatus("快捷键更新失败，配置保持不变");
+                            self.island.signal(3);
+                            self.refreshPanel();
+                            return;
+                        }
+                        self.wheel_config = cfg.wheel;
                         self.edit_slot = 0;
                         self.setStatus("已导入配置，保存后持久化");
                     } else |_| {
@@ -532,6 +545,7 @@ pub const Instance = struct {
 
     fn updateIsland(self: *Instance) void {
         self.island.task_active = @intFromBool(self.fileBusy());
+        self.island.drag_ready = @intFromBool(self.evaluateAction(action_copy_path).enabled and self.selection.count == 1);
         self.island.visual = self.visual;
         self.island.count = @intCast(self.tray_view.items.len);
         self.island.selected = @intCast(self.selection.count);
@@ -549,6 +563,27 @@ pub const Instance = struct {
             self.updateIsland();
             if (!self.island.open()) self.setStatus("原生灵动架不可用");
         }
+        self.refreshPanel();
+    }
+
+    fn dragSelected(self: *Instance) void {
+        if (!self.active or self.destroyed or self.island.dragging != 0 or !self.evaluateAction(action_copy_path).enabled) return;
+        const ids = self.selection.selectedIds();
+        if (ids.len != 1) return;
+        const item = self.tray_view.findById(ids[0]) orelse return;
+        const path = self.tray_view.pathOf(item.*);
+        if (!action_sdk.validateDrop(&.{abi.view(path)})) {
+            self.setStatus("仅支持拖出普通本地文件路径");
+            self.refreshPanel();
+            return;
+        }
+        const result = self.island.dragPath(path);
+        if (!self.active or self.destroyed) return;
+        self.setStatus(switch (result) {
+            1 => "拖放目标接受复制请求；不代表目标写入完成",
+            2 => "已取消拖出",
+            else => "拖出失败或目标拒绝",
+        });
         self.refreshPanel();
     }
 
@@ -1147,6 +1182,7 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (!self.active or self.destroyed or self.panel == null) return;
     if (event == 1) self.openWheel();
     if (event == 2) self.island.signal(4);
+    if (event == 4) self.dragSelected();
     if (event == 3) {
         const previous = self.visual;
         self.visual.hotkey_key = self.island.visual.hotkey_key;
@@ -1277,7 +1313,8 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    self.finishProfileFile();
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -1343,7 +1380,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     if (self.profile_task) |*task| task.retireAtHostDestroy();
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }

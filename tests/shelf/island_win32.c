@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <psapi.h>
 #include "../../extensions/smart-shelf/native_visuals.h"
+#include "../../extensions/smart-shelf/native_drag.h"
+#include "../../extensions/smart-shelf/native_accessible.h"
 
 typedef void (*Event)(void *,uint32_t);
 typedef int (*Drop)(void *,const void *,size_t);
@@ -17,6 +19,9 @@ typedef struct {
     uint32_t hotkey_registered,drag_active,focus_part;
     uint32_t recording,registered_key,registered_mods,closing,task_active;
     ShelfTrack task_phase;
+    uint32_t drag_ready,drag_armed,dragging;
+    POINT drag_start;
+    ShelfAccess *access;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -39,11 +44,32 @@ int main(void) {
     HDESK desktop=CreateDesktopW(L"PulseShelfNativeFixture",NULL,NULL,0,DESKTOP_CREATEWINDOW|DESKTOP_READOBJECTS|DESKTOP_WRITEOBJECTS|DESKTOP_SWITCHDESKTOP,NULL);
     CHECK(desktop!=NULL);
     CHECK(SetThreadDesktop(desktop));
+    CHECK(SUCCEEDED(OleInitialize(NULL)));
+    const unsigned char source_path[]="C:\\fixture\\sample.txt";
+    ShelfData *data=shelf_drag_data(source_path,sizeof(source_path)-1);
+    CHECK(data!=NULL);
+    FORMATETC format={CF_HDROP,NULL,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+    STGMEDIUM payload={0};
+    CHECK(IDataObject_GetData(&data->iface,&format,&payload)==S_OK);
+    CHECK(DragQueryFileW((HDROP)payload.hGlobal,0xffffffffu,NULL,0)==1);
+    WCHAR copied[128];
+    CHECK(DragQueryFileW((HDROP)payload.hGlobal,0,copied,128)>0&&lstrcmpW(copied,L"C:\\fixture\\sample.txt")==0);
+    ReleaseStgMedium(&payload);
+    IDataObject_Release(&data->iface);
+    OleUninitialize();
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};
         CHECK(shelf_island_open(&s)&&IsWindow(s.window));
         CHECK(s.target!=NULL);
+        IAccessible *accessible=NULL;
+        CHECK(AccessibleObjectFromWindow(s.window,OBJID_CLIENT,&IID_IAccessible,(void **)&accessible)==S_OK&&accessible!=NULL);
+        LONG child_count=0;
+        CHECK(IAccessible_get_accChildCount(accessible,&child_count)==S_OK&&child_count==1);
+        VARIANT child;sa_variant(&child,1);
+        BSTR name=NULL;
+        CHECK(IAccessible_get_accName(accessible,child,&name)==S_OK&&name!=NULL);
+        SysFreeString(name);IAccessible_Release(accessible);
         IDropTarget *drop=(IDropTarget *)s.target;
         void *queried=NULL;
         CHECK(IDropTarget_QueryInterface(drop,&IID_IDropTarget,&queried)==S_OK&&queried==drop);

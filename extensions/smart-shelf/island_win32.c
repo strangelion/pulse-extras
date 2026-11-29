@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <wchar.h>
 #include "native_visuals.h"
+#include "native_drag.h"
+#include "native_accessible.h"
 
 #define LIMIT 256u
 #define BYTES (512u*1024u)
@@ -24,6 +26,9 @@ typedef struct {
     uint32_t hotkey_registered,drag_active,focus_part;
     uint32_t recording,registered_key,registered_mods,closing,task_active;
     ShelfTrack task_phase;
+    uint32_t drag_ready,drag_armed,dragging;
+    POINT drag_start;
+    ShelfAccess *access;
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -178,6 +183,24 @@ static void resize(Island *s,HWND w) {
     HRGN region=CreateRoundRectRgn(0,0,width+1,height+1,scaled(w,roundness),scaled(w,roundness));
     if(region&&!SetWindowRgn(w,region,TRUE)) DeleteObject(region);
 }
+static void publish_access(Island *s,HWND w) {
+    if(!s->access)return;
+    ShelfChild children[3]={0};
+    RECT r;GetWindowRect(w,&r);
+    children[0].rect=(RECT){r.left,r.top,r.right,r.top+scaled(w,42)};
+    lstrcpynW(children[0].name,s->expanded?L"Collapse Smart Shelf":L"Expand Smart Shelf",64);
+    children[0].enabled=!s->closing&&!s->recording;children[0].focused=s->focus_part==0;
+    LONG count=1;
+    if(s->expanded&&!s->expansion.active) {
+        LONG middle=r.left+(r.right-r.left)/2;
+        children[1].rect=(RECT){r.left,r.top+scaled(w,84),middle,r.bottom};
+        children[2].rect=(RECT){middle,r.top+scaled(w,84),r.right,r.bottom};
+        lstrcpynW(children[1].name,L"Open wheel",64);lstrcpynW(children[2].name,L"Close island",64);
+        for(LONG j=1;j<=2;j++){children[j].action=j;children[j].enabled=!s->closing&&!s->recording;children[j].focused=s->focus_part==(uint32_t)j;}
+        count=3;
+    }
+    shelf_access_publish(s->access,w,s->task_active?L"Smart Shelf, profile task running":L"Smart Shelf",children,count);
+}
 static void paint(Island *s,HWND w) {
     PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
     if(!dc) return;
@@ -211,7 +234,7 @@ static void paint(Island *s,HWND w) {
         if(bar) {FillRect(dc,&line,bar);DeleteObject(bar);}
     }
     if(s->expansion.current>0.0f) {
-        swprintf(text,128,L"%u selected  |  %ls",s->selected,s->target&&s->drop_ready?L"Drop files to tray":L"Drop unavailable");
+        swprintf(text,128,L"%u selected  |  %ls",s->selected,s->drag_ready?L"Drag selection out":s->target&&s->drop_ready?L"Drop files to tray":L"Drop unavailable");
         RECT info=rc;info.top=scaled(w,42);info.bottom=scaled(w,84);
         DrawTextW(dc,text,-1,&info,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         if(rc.bottom>=scaled(w,112)) {
@@ -220,7 +243,7 @@ static void paint(Island *s,HWND w) {
         }
     }
     SelectObject(dc,old);if(font) DeleteObject(font);
-    shelf_end_buffer(&buffer);EndPaint(w,&ps);
+    shelf_end_buffer(&buffer);EndPaint(w,&ps);publish_access(s,w);
 }
 static void animate(Island *s,HWND w) {
     uint64_t now=GetTickCount64();
@@ -243,10 +266,11 @@ static void animate(Island *s,HWND w) {
     if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active) KillTimer(w,island_timer);
 }
 static void schedule(Island *s,HWND w) {
-    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active)&&!SetTimer(w,island_timer,16,NULL)) {
+    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||(s->task_active&&shelf_visual_motion(s->visual)))&&!SetTimer(w,island_timer,16,NULL)) {
         shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
         shelf_snap(&s->opacity,s->closing?0.0f:1.0f);
         shelf_snap(&s->feedback_track,0.0f);
+        shelf_snap(&s->task_phase,0.0f);
     }
     animate(s,w);
 }
@@ -281,7 +305,10 @@ static void toggle_expansion(Island *s,HWND w) {
 static void begin_close(Island *s,HWND w) {
     if(s->closing) return;
     /* Revoke input and OLE before a decorative exit; hard close stays immediate. */
-    s->closing=1;s->recording=0;s->drop_ready=0;s->task_active=0;
+    s->closing=1;s->recording=0;s->drop_ready=0;s->task_active=0;s->drag_armed=0;
+    if(GetCapture()==w)ReleaseCapture();
+    RemovePropW(w,shelf_drag_prop);
+    shelf_access_close(&s->access);
     hotkey(s,w);detach(s,w);
     shelf_snap(&s->opacity,1.0f);
     shelf_retarget(&s->opacity,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
@@ -297,14 +324,51 @@ int shelf_island_record(Island *s) {
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
     Island *s=(Island *)data;
-    if(s->closing&&(msg==WM_LBUTTONUP||msg==WM_MBUTTONUP||msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN||msg==WM_HOTKEY)) return 0;
+    if(s->closing&&(msg==WM_LBUTTONUP||msg==WM_LBUTTONDOWN||msg==WM_MOUSEMOVE||msg==WM_MBUTTONUP||msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN||msg==WM_HOTKEY||msg==SHELF_A11Y_INVOKE||msg==SHELF_A11Y_FOCUS)) return 0;
     switch(msg) {
         case WM_PAINT:paint(s,w);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_TIMER:
             if(wp==island_timer) {animate(s,w);return 0;}
             break;
+        case WM_GETOBJECT:
+            if((LONG)lp==OBJID_CLIENT&&!s->closing) {
+                if(!s->access)s->access=shelf_access_create(w);
+                publish_access(s,w);return shelf_access_result(s->access,wp);
+            }
+            break;
+        case SHELF_A11Y_FOCUS:
+            if(shelf_access_valid(s->access,wp)&&lp>=0&&lp<=2&&!s->recording&&(!lp||(s->expanded&&!s->expansion.active))) {
+                s->focus_part=(uint32_t)lp;SetFocus(w);InvalidateRect(w,NULL,FALSE);
+            }
+            return 0;
+        case SHELF_A11Y_INVOKE:
+            if(shelf_access_valid(s->access,wp)&&!s->recording) {
+                if(lp==0)toggle_expansion(s,w);
+                else if(s->expanded&&!s->expansion.active&&lp==1)invoke_wheel(s);
+                else if(s->expanded&&!s->expansion.active&&lp==2)begin_close(s,w);
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if(s->expanded&&!s->expansion.active&&s->drag_ready&&!s->recording) {
+                int y=(short)HIWORD(lp);
+                if(y>=scaled(w,42)&&y<scaled(w,84)) {
+                    s->drag_armed=1;s->drag_start=(POINT){(short)LOWORD(lp),y};SetCapture(w);return 0;
+                }
+            }
+            break;
+        case WM_MOUSEMOVE:
+            if(s->drag_armed&&(wp&MK_LBUTTON)) {
+                int dx=(short)LOWORD(lp)-s->drag_start.x,dy=(short)HIWORD(lp)-s->drag_start.y;
+                if(dx>=GetSystemMetrics(SM_CXDRAG)||dx<=-GetSystemMetrics(SM_CXDRAG)||dy>=GetSystemMetrics(SM_CYDRAG)||dy<=-GetSystemMetrics(SM_CYDRAG)) {
+                    s->drag_armed=0;if(GetCapture()==w)ReleaseCapture();
+                    if(s->event&&s->drag_ready) {Event cb=s->event;void *user=s->user;cb(user,4);}
+                }
+            }
+            return 0;
+        case WM_CAPTURECHANGED:s->drag_armed=0;return 0;
         case WM_LBUTTONUP: {
+            if(s->drag_armed) {s->drag_armed=0;if(GetCapture()==w)ReleaseCapture();return 0;}
             int y=(short)HIWORD(lp);
             if(!s->expanded||y<scaled(w,42)) {
                 toggle_expansion(s,w);
@@ -357,6 +421,9 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_CLOSE:begin_close(s,w);return 0;
         case WM_NCDESTROY:
             KillTimer(w,island_timer);
+            RemovePropW(w,shelf_drag_prop);
+            if(s->dragging)retain_module();
+            shelf_access_close(&s->access);
             if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
             s->window=NULL;
             RemoveWindowSubclass(w,proc,id);
@@ -367,16 +434,20 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
     return DefSubclassProc(w,msg,wp,lp);
 }
 int shelf_island_close(Island *s) {
-    s->event=NULL;s->drop=NULL;s->drop_ready=0;
-    if(!s->window) return 1;
+    s->event=NULL;s->drop=NULL;s->drop_ready=0;s->drag_ready=0;s->drag_armed=0;
+    if(s->dragging)retain_module();
+    if(!s->window) return !s->dragging;
     HWND w=s->window;
     KillTimer(w,island_timer);
+    RemovePropW(w,shelf_drag_prop);
+    shelf_access_close(&s->access);
     if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
     detach(s,w);
-    if(DestroyWindow(w)||!IsWindow(w)) {s->window=NULL;return 1;}
+    if(DestroyWindow(w)||!IsWindow(w)) {s->window=NULL;return !s->dragging;}
     retain_module();ShowWindow(w,SW_HIDE);return 0;
 }
 int shelf_island_open(Island *s) {
+    if(s->dragging)return 0;
     if(s->window) return 1;
     HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",L"Smart Shelf Island",
         WS_POPUP,0,0,220,42,NULL,NULL,NULL,NULL);
@@ -400,3 +471,12 @@ void shelf_island_update(Island *s) {
     if(s->window&&!s->closing) {hotkey(s,s->window);schedule(s,s->window);}
 }
 void shelf_island_signal(Island *s,uint32_t kind) { signal_feedback(s,kind); }
+
+uint32_t shelf_island_drag(Island *s,const unsigned char *path,size_t len) {
+    if(!s->window||s->closing||s->recording||s->dragging||!s->drag_ready) return 0;
+    HWND w=s->window;s->dragging=1;
+    int result=shelf_drag_run(w,path,len);
+    s->dragging=0;
+    if(s->window==w&&!s->closing)signal_feedback(s,result==1?5u:result==2?4u:3u);
+    return (uint32_t)result;
+}

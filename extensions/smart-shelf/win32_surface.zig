@@ -65,6 +65,7 @@ pub const Surface = extern struct {
     edit_mode: u32 = 0,
     closing: u32 = 0,
     exit_track: MotionTrack = .{},
+    access: ?*anyopaque = null,
 
     pub fn metrics() ?Metrics {
         if (comptime builtin.os.tag != .windows) return null;

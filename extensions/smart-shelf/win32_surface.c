@@ -1,11 +1,13 @@
 /* Original owner-thread GDI wheel; no global hooks, polling, or worker.
  * Frame geometry is supplied by Zig; native callbacks use the same hit model. */
+#define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
 #include <stdint.h>
 #include <math.h>
 #include "native_visuals.h"
+#include "native_accessible.h"
 
 #define N 16
 #define CENTER 32
@@ -24,6 +26,7 @@ typedef struct {
     ShelfTrack hover_track;
     float hover_from[33],hover_weights[33];
     ShelfVisual visual;uint32_t edit_mode,closing;ShelfTrack exit_track;
+    ShelfAccess *access;
 } Surface;
 
 int shelf_native_metrics(Metrics *out) {
@@ -75,6 +78,25 @@ static void label(HDC dc,float c,float radius,const Slot *s,int active,int half_
     RECT box={p.x-half_width,p.y-half_height,p.x+half_width,p.y+half_height};
     SetTextColor(dc,active?color:RGB(155,161,171));
     DrawTextW(dc,s->label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
+static void publish_access(Surface *s,HWND w) {
+    if(!s->access)return;
+    ShelfChild children[33]={0};
+    RECT window;GetWindowRect(w,&window);
+    LONG count=0;
+    const Frame *f=&s->frame;
+    float center=f->width*0.5f;
+    for(int j=0;j<=CENTER;j++)if(valid_slot(f,j)) {
+        ShelfChild *child=&children[count++];
+        float radius=j==CENTER?0:j<N?(f->center_radius+f->split_radius)*0.5f:(f->split_radius+f->outer_radius)*0.5f;
+        POINT point=point_at(center,radius,f->slots[j].center_deg);
+        int hw=j==CENTER?(int)(f->center_radius*0.75f):shelf_dpi_scale(w,42);
+        int hh=shelf_dpi_scale(w,12);
+        child->rect=(RECT){window.left+point.x-hw,window.top+point.y-hh,window.left+point.x+hw,window.top+point.y+hh};
+        lstrcpynW(child->name,f->slots[j].label,64);
+        child->action=j;child->enabled=f->slots[j].enabled&&!s->closing;child->focused=s->hover==j;
+    }
+    shelf_access_publish(s->access,w,s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf wheel",children,count);
 }
 static void paint(Surface *s,HWND w) {
     PAINTSTRUCT ps; HDC dc=BeginPaint(w,&ps);
@@ -138,7 +160,7 @@ static void paint(Surface *s,HWND w) {
         DrawTextW(dc,f->slots[CENTER].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     } else label(dc,c,0,&f->slots[CENTER],1,(int)(f->center_radius*0.85f),shelf_dpi_scale(w,13),RGB(245,248,255));
     SelectObject(dc,font);if(scaled_font) DeleteObject(scaled_font);
-    shelf_end_buffer(&buffer);EndPaint(w,&ps);
+    shelf_end_buffer(&buffer);EndPaint(w,&ps);publish_access(s,w);
 }
 
 static int hit(Surface *s,LPARAM lp) {
@@ -201,6 +223,7 @@ static void animate(Surface *s,HWND w) {
 }
 static void dismiss(Surface *s,HWND w) {
     s->closing=1;s->pressed=-1;s->callback=NULL;
+    shelf_access_close(&s->access);
     if(GetCapture()==w) ReleaseCapture();
     shelf_snap(&s->exit_track,1.0f);
     shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
@@ -214,6 +237,20 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_PAINT: paint(s,w); return 0;
         case WM_TIMER: if(wp==WHEEL_TIMER) { animate(s,w);return 0; } break;
         case WM_ERASEBKGND: return 1;
+        case WM_GETOBJECT:
+            if((LONG)lp==OBJID_CLIENT&&!s->closing) {
+                if(!s->access)s->access=shelf_access_create(w);
+                publish_access(s,w);return shelf_access_result(s->access,wp);
+            }
+            break;
+        case SHELF_A11Y_FOCUS:
+            if(!s->closing&&shelf_access_valid(s->access,wp)&&lp>=0&&lp<=CENTER&&valid_slot(&s->frame,(int)lp)&&s->frame.slots[lp].enabled) {
+                SetFocus(w);hover(s,w,(int)lp);
+            }
+            return 0;
+        case SHELF_A11Y_INVOKE:
+            if(!s->closing&&shelf_access_valid(s->access,wp)&&lp>=0&&lp<=CENTER) commit(s,(int)lp);
+            return 0;
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
             TrackMouseEvent(&t); hover(s,w,hit(s,lp)); return 0;
@@ -242,6 +279,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_CLOSE: DestroyWindow(w); return 0;
         case WM_NCDESTROY:
             KillTimer(w,WHEEL_TIMER);
+            shelf_access_close(&s->access);
             s->window=NULL; s->hover=-1; s->pressed=-1;
             RemoveWindowSubclass(w,proc,id); break;
         default: break;
@@ -252,6 +290,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
 int shelf_native_close(Surface *s) {
     if(!s->window) return 1;
     s->pressed=-1; s->callback=NULL;
+    shelf_access_close(&s->access);
     KillTimer(s->window,WHEEL_TIMER);
     if(DestroyWindow(s->window)) return 1;
     if(!IsWindow(s->window)) { s->window=NULL; return 1; }
