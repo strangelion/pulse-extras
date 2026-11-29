@@ -44,7 +44,7 @@ func auditBatchSource(path string)error{
 	}
 	if dos!=path{
 		alias,err:=os.Lstat(dos);if err!=nil{return err}
-		if !os.SameFile(info,alias){return errors.New("extended source identity mismatch")}
+		if !os.SameFile(info,alias){return errors.New("source spelling identity mismatch")}
 	}
 	parent:=filepath.Dir(path);if info.IsDir(){parent=path}
 	if _,err=auditPlainDirectory(parent,true);err!=nil{return err}
@@ -54,6 +54,13 @@ func auditBatchSource(path string)error{
 		return errors.New("source identity changed during admission")
 	}
 	return nil
+}
+// Long-lived directory services and recovery retain fixed-local admission.
+func auditFixedSource(path string)error{
+	volume,err:=sourceVolume(path);if err!=nil{return err}
+	kind,err:=volumeKind(volume);if err!=nil{return err}
+	if kind!=3||len(volume)!=2{return errors.New("operation requires a fixed local source")}
+	return auditBatchSource(path)
 }
 func moveBatchNoReplace(from,to string)error{
 	a,err:=syscall.UTF16PtrFromString(from);if err!=nil{return err}

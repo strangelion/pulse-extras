@@ -87,7 +87,11 @@ func TestPulseExtendedSourceLongPath(t *testing.T){
 
 func TestPulseExtendedSourceRejectsAmbiguousAndNonlocal(t *testing.T){
 	for _,path:=range []string{
-		"\\\\?\\UNC\\server\\share\\a",
+		"\\\\?\\UNC\\server\\IPC$\\a",
+		"\\\\server\\pipe\\a",
+		"\\\\server\\share\\..\\a",
+		"\\\\server\\share\\NUL.txt",
+		"\\\\server",
 		"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\a",
 		"\\\\.\\C:\\a",
 		"\\\\?\\C:relative",
@@ -113,4 +117,29 @@ func TestPulseExtendedSourceRejectsReparseAncestor(t *testing.T){
 	link:=filepath.Join(root,"link")
 	if err:=os.Symlink(real,link);err!=nil{t.Skipf("directory symlink unavailable: %v",err)}
 	if err:=auditBatchSource("\\\\?\\"+filepath.Join(link,"file.txt"));err==nil{t.Fatal("accepted reparse ancestor")}
+}
+
+
+func TestSourceVolumePolicy(t *testing.T){
+	for kind:=uintptr(0);kind<=8;kind++{
+		if sourceKindAllowed(kind)!=(kind>=2&&kind<=6){t.Fatalf("unexpected policy for drive type %d",kind)}
+	}
+	for _,pair:=range [][2]string{
+		{"E:\\file.txt","E:\\file.txt"},
+		{"\\\\?\\R:\\data\\file.txt","R:\\data\\file.txt"},
+		{"\\\\server\\share\\file.txt","\\\\server\\share\\file.txt"},
+		{"\\\\?\\UNC\\server\\share\\file.txt","\\\\server\\share\\file.txt"},
+		{"\\\\server\\share","\\\\server\\share"},
+	}{
+		got,err:=sourceDOSPath(pair[0])
+		if err!=nil||got!=pair[1]{t.Fatalf("unexpected source alias: %q %v",got,err)}
+	}
+}
+
+// Opt-in read-only real storage test. The user supplies an ordinary existing
+// file on the desired drive/share; never create data or credentials there.
+func TestExternalStorageSource(t *testing.T){
+	path:=os.Getenv("PULSE_SHARE_TEST_SOURCE")
+	if path==""{t.Skip("set PULSE_SHARE_TEST_SOURCE to an existing test file on external storage")}
+	if _,err:=scanBatch(context.Background(),[]string{path});err!=nil{t.Fatal(err)}
 }

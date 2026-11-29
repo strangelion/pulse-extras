@@ -27,29 +27,71 @@ type securityAttributes struct {
 	inherit uint32
 }
 
-// Recognize only ordinary absolute drive paths and the exact extended
-// local drive spelling produced by Pulse. Validate extended components
-// before deriving a DOS spelling, since Win32 otherwise interprets dot
-// segments, trailing dots/spaces and device names differently.
+// Source spellings may be drive-based or ordinary UNC file shares. Keep
+// the original spelling for I/O, and use this validated alias only for
+// volume classification and identity comparisons. Reject ambiguous Win32
+// names before doing any filesystem/network I/O.
+func sourceComponent(part string)bool{
+	if part==""||part=="."||part==".."||strings.HasSuffix(part,".")||strings.HasSuffix(part," ")||strings.ContainsAny(part,"\\/:*?\"<>|"){return false}
+	for _,c:=range part{if unicode.IsControl(c){return false}}
+	stem:=strings.ToUpper(strings.TrimRight(strings.SplitN(part,".",2)[0]," "))
+	switch stem{
+	case "CON","PRN","AUX","NUL","CONIN$","CONOUT$":return false
+	}
+	rs:=[]rune(stem)
+	return !(len(rs)==4&&(string(rs[:3])=="COM"||string(rs[:3])=="LPT")&&((rs[3]>='0'&&rs[3]<='9')||strings.ContainsRune("¹²³",rs[3])))
+}
+
 func sourceDOSPath(path string)(string,error){
 	dos:=path
+	if !utf8.ValidString(path){return "",errors.New("invalid source encoding")}
 	extended:=strings.HasPrefix(path,"\\\\?\\")
-	if extended{dos=path[4:]}
-	if len(dos)<3 || !((dos[0]>='A'&&dos[0]<='Z')||(dos[0]>='a'&&dos[0]<='z')) || dos[1]!=':' || (dos[2]!='\\'&&(!extended&&dos[2]!='/')) || !filepath.IsAbs(dos) || len(filepath.VolumeName(dos))!=2{
-		return "",errors.New("expected absolute local drive path")
+	if extended{
+		dos=path[4:]
+		if len(dos)>=4&&strings.EqualFold(dos[:4],"UNC\\"){dos="\\\\"+dos[4:]}
+	}else{
+		dos=strings.ReplaceAll(dos,"/","\\")
 	}
-	if extended&&dos[2]!='\\'{return "",errors.New("invalid extended drive root")}
-	if !utf8.ValidString(dos)||strings.ContainsRune(dos[2:],':'){return "",errors.New("invalid local source path")}
-	if extended&&len(dos)>3{
-		tail:=strings.TrimSuffix(dos[3:],"\\")
-		for _,part:=range strings.Split(tail,"\\"){
-			if part==""||part=="."||part==".."||strings.HasSuffix(part,".")||strings.HasSuffix(part," ")||strings.ContainsAny(part,"/:*?\"<>|")||!filepath.IsLocal(part){
-				return "",errors.New("ambiguous extended local path component")
-			}
-			for _,c:=range part{if unicode.IsControl(c){return "",errors.New("invalid extended local path component")}}
+	var tail string
+	if strings.HasPrefix(dos,"\\\\"){
+		parts:=strings.Split(dos[2:],"\\")
+		if len(parts)<2||!sourceComponent(parts[0])||!sourceComponent(parts[1]){
+			return "",errors.New("expected UNC server and file share")
+		}
+		switch strings.ToUpper(parts[1]){
+		case "IPC$","PIPE","MAILSLOT","PRINT$":return "",errors.New("non-file UNC share rejected")
+		}
+		tail=strings.Join(parts[2:],"\\")
+		if len(parts)>2&&parts[2]==""&&len(parts)>3{return "",errors.New("ambiguous UNC source path")}
+	}else{
+		if len(dos)<3||!((dos[0]>='A'&&dos[0]<='Z')||(dos[0]>='a'&&dos[0]<='z'))||dos[1]!=':'||dos[2]!='\\'{return "",errors.New("expected absolute drive or UNC source path")}
+		tail=dos[3:]
+	}
+	if !filepath.IsAbs(dos){return "",errors.New("absolute source path required")}
+	if tail!=""{
+		for _,part:=range strings.Split(strings.TrimSuffix(tail,"\\"),"\\"){
+			if !sourceComponent(part){return "",errors.New("ambiguous or unsupported source path component")}
 		}
 	}
 	return dos,nil
+}
+
+func sourceVolume(path string)(string,error){
+	dos,err:=sourceDOSPath(path)
+	if err!=nil{return "",err}
+	return filepath.VolumeName(dos),nil
+}
+
+func sourceKindAllowed(kind uintptr)bool{
+	// removable, fixed, remote, CD-ROM, RAM disk; unknown/no-root fail closed
+	return kind>=2&&kind<=6
+}
+
+func volumeKind(volume string)(uintptr,error){
+	drive,err:=syscall.UTF16PtrFromString(strings.TrimRight(volume,"\\")+"\\")
+	if err!=nil{return 0,err}
+	kind,_,_:=driveTypeW.Call(uintptr(unsafe.Pointer(drive)))
+	return kind,nil
 }
 
 // Windows may expand an 8.3 DOS alias or normalize case when resolving
@@ -61,14 +103,12 @@ func plainDirectoryPath(path string) (string,error) {
 	return auditPlainDirectory(path,false)
 }
 
-// Only explicit source admission opts in to extended drive spelling.
+// Only explicit source admission opts in to additional volume types/spellings.
 // Private directory creation and audit retain the existing DOS-only policy.
 func auditPlainDirectory(path string,extendedSource bool) (string,error) {
 	volumeOf:=func(candidate string)(string,error){
 		if extendedSource{
-			dos,err:=sourceDOSPath(candidate)
-			if err!=nil{return "",err}
-			return filepath.VolumeName(dos),nil
+			return sourceVolume(candidate)
 		}
 		volume:=filepath.VolumeName(candidate)
 		if len(volume)!=2 || volume[1]!=':' || !filepath.IsAbs(candidate){
@@ -78,14 +118,17 @@ func auditPlainDirectory(path string,extendedSource bool) (string,error) {
 	}
 	originalVolume,err:=volumeOf(path)
 	if err!=nil{return "",err}
+	originalKind,err:=volumeKind(originalVolume)
+	if err!=nil{return "",err}
 	path=filepath.Clean(path)
 	check:=func(candidate string)error{
 		volume,err:=volumeOf(candidate)
 		if err!=nil{return err}
-		drive,err:=syscall.UTF16PtrFromString(volume+"\\")
+		kind,err:=volumeKind(volume)
 		if err!=nil{return err}
-		kind,_,_:=driveTypeW.Call(uintptr(unsafe.Pointer(drive)))
-		if kind!=3{return errors.New("private directory requires a fixed local drive")}
+		if extendedSource{
+			if !sourceKindAllowed(kind)||kind!=originalKind{return errors.New("source volume unavailable or type changed")}
+		}else if kind!=3{return errors.New("private directory requires a fixed local drive")}
 		for current:=candidate;;current=filepath.Dir(current){
 			if extendedSource{
 				// Go's Lstat supports long local paths and returns raw Win32
@@ -123,7 +166,12 @@ func auditPlainDirectory(path string,extendedSource bool) (string,error) {
 	canonicalVolume,err:=volumeOf(canonical)
 	if err!=nil{return "",err}
 	if !equalLocalPath(originalVolume,canonicalVolume){
-		return "",errors.New("directory resolved to a different volume")
+		// Windows can canonicalize an explicit mapped drive to its UNC share.
+		// No cross-volume exception for local media or direct UNC selections.
+		// Both paths must still pass all checks and name the same directory.
+		if !extendedSource||originalKind!=4||len(originalVolume)!=2||!strings.HasPrefix(canonicalVolume,"\\\\"){
+			return "",errors.New("directory resolved to a different volume")
+		}
 	}
 	if err:=check(canonical);err!=nil{return "",err}
 	after,err:=os.Stat(canonical)

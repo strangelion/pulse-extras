@@ -54,16 +54,17 @@ const Instance = struct {
     destroyed: bool = false,
 };
 
-fn selected(snapshot: [*c]const commands.SelectionSnapshot, buffer: []u8) handoff.Selection {
-    if (snapshot == null or !context.validSelection(snapshot) or snapshot.*.entry_count == 0 or
-        snapshot.*.entry_count > 64 or snapshot.*.entries == null) return .{};
+fn selected(snapshot: [*c]const commands.SelectionSnapshot, buffer: []u8) error{InvalidSelection}!handoff.Selection {
+    if (snapshot == null or !context.validSelection(snapshot)) return error.InvalidSelection;
+    if (snapshot.*.entry_count == 0) return .{};
+    if (snapshot.*.entry_count > 64 or snapshot.*.entries == null) return error.InvalidSelection;
     const count = snapshot.*.entry_count;
     const entries: [*]const context.SelectionEntry = @ptrCast(snapshot.*.entries);
     var len: usize = 0;
     for (entries[0..count]) |*entry| {
-        if (entry.size < @sizeOf(context.SelectionEntry)) return .{};
-        const path = context.entryPath(entry) orelse return .{};
-        if (std.mem.indexOfScalar(u8, path, '|') != null or path.len + len + 1 >= buffer.len) return .{};
+        if (entry.size < @sizeOf(context.SelectionEntry)) return error.InvalidSelection;
+        const path = context.entryPath(entry) orelse return error.InvalidSelection;
+        if (!handoff.validPath(path) or path.len + len + 1 >= buffer.len) return error.InvalidSelection;
         if (len != 0) {
             buffer[len] = '|';
             len += 1;
@@ -375,7 +376,10 @@ fn invoke(user: ?*anyopaque, _: commands.CommandId, snapshot: [*c]const commands
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.active) return;
     var paths: [2048]u8 = undefined;
-    var selection = selected(snapshot, &paths);
+    var selection = selected(snapshot, &paths) catch {
+        launchWithSelection(self, null);
+        return;
+    };
     if (selection.count == 0 and self.tray != null) {
         selection = readTraySelection(self, &paths) catch {
             launchWithSelection(self, null);
@@ -628,7 +632,10 @@ test "selectFromTraySnapshot filters missing and in-flight entries and preserves
     try std.testing.expectEqualStrings("\\\\?\\C:\\folder", extended_sel.paths);
     var short: [4]u8 = undefined;
     try std.testing.expectError(error.InvalidSelection, selectFromTraySnapshot(&extended_snap, &short));
-    extended[0].path = abi.view("\\\\?\\UNC\\server\\folder");
+    extended[0].path = abi.view("\\\\?\\UNC\\server\\share\\folder");
+    const unc_sel = try selectFromTraySnapshot(&extended_snap, &buf);
+    try std.testing.expectEqualStrings("\\\\?\\UNC\\server\\share\\folder", unc_sel.paths);
+    extended[0].path = abi.view("\\\\?\\UNC\\server\\IPC$\\folder");
     try std.testing.expectError(error.InvalidSelection, selectFromTraySnapshot(&extended_snap, &buf));
 }
 

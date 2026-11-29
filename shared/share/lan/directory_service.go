@@ -15,14 +15,14 @@ import (
 func directoryServiceCLI(ctx context.Context,c console,b binding,port uint16,store,label,source string,quic bool,channels int)error{
 	if port==0{return errors.New("directory service requires a fixed port")}
 	if store==""||label==""||source==""||strings.Contains(source,"|"){return errors.New("directory service requires one selected directory and saved peer")}
-	if err:=auditBatchSource(source);err!=nil{return err}
+	if err:=auditFixedSource(source);err!=nil{return err}
 	root:=filepath.Clean(source)
 	info,err:=os.Lstat(root);if err!=nil{return err};if !info.IsDir(){return errors.New("select a directory")}
 	limit,_,err:=batchChannelLimit(channels);if err!=nil{return err}
 	id,pin,err:=sessionIdentity(c,store,label);if err!=nil{return err}
 	check:=func(ctx context.Context)error{
 		if err:=batchGrant(ctx,store,label,id,pin);err!=nil{return err}
-		if err:=auditBatchSource(root);err!=nil{return err}
+		if err:=auditFixedSource(root);err!=nil{return err}
 		now,err:=os.Lstat(root);if err!=nil{return err}
 		if !os.SameFile(info,now)||!now.IsDir(){return errors.New("approved root changed")}
 		return nil

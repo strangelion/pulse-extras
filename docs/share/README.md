@@ -636,3 +636,7 @@ When running on a Pulse 1.0.62 host exposing `pulse.tray` v1 and
   with full secondary drain + retry, and host-first `PULSE_ERROR_STATE`
   teardown; installed Pulse 1.0.62 host acceptance remains deferred.
 
+
+### External storage source compatibility
+
+Explicit send selections may use ordinary and extended Windows drive paths or UNC file-share paths. The Go worker admits removable, fixed, remote, optical and RAM drives only if the filesystem exposes ordinary files/directories, stable identity, readable data, and non-reparse ancestors. This does not grant remote peers filesystem access. Network credentials remain owned by Windows; no new credentials or mounts are created. Device/IPC namespaces, ADS, ambiguous components and reparse entries are rejected. Disconnects, changed file identity or digest mismatches fail closed. Private configuration, credentials, spool, receive destinations and persistent directory service retain fixed-local requirements. The native P1 local-copy harness retains its existing restrictions. Cloud placeholders, MTP and Pulse VFS require a separate materialization adapter; mounted FTP/WebDAV/SFTP may work only if their filesystem satisfies the same read/identity contract. Direct FTP/FTPS/SFTP, SMB/WebDAV clients and automatic materialization are not implemented. See [source adapter design](source-adapters.md).

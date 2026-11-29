@@ -3,12 +3,34 @@ const managed = @import("managed.zig");
 
 pub const capacity = 4096;
 
-/// Keep local Win32 drive paths and their extended-length spelling intact.
-/// Do not admit UNC, device namespaces, or volume GUIDs through the handoff.
+/// Admit drive and ordinary UNC file-share spellings; the worker independently
+/// checks device names, file identity, volume policy and every ancestor.
 pub fn validPath(path: []const u8) bool {
-    const drive = if (std.mem.startsWith(u8, path, "\\\\?\\")) path[4..] else path;
-    if (drive.len < 4 or !std.ascii.isAlphabetic(drive[0]) or drive[1] != ':' or drive[2] != '\\') return false;
-    if (std.mem.indexOfScalar(u8, drive[3..], ':') != null or std.mem.indexOfScalar(u8, path, '|') != null) return false;
+    const extended = std.mem.startsWith(u8, path, "\\\\?\\");
+    const rest = if (extended) path[4..] else path;
+    const extended_unc = extended and rest.len >= 4 and std.ascii.eqlIgnoreCase(rest[0..4], "UNC\\");
+    const ordinary_unc = !extended and std.mem.startsWith(u8, rest, "\\\\");
+    if (extended_unc or ordinary_unc) {
+        const unc = if (extended_unc) rest[4..] else rest[2..];
+        var parts = std.mem.splitScalar(u8, unc, '\\');
+        const server = parts.next() orelse return false;
+        const share = parts.next() orelse return false;
+        if (server.len == 0 or std.mem.eql(u8, server, ".") or std.mem.eql(u8, server, "?") or share.len == 0) return false;
+        for ([_][]const u8{ "IPC$", "PIPE", "MAILSLOT", "PRINT$" }) |name| {
+            if (std.ascii.eqlIgnoreCase(share, name)) return false;
+        }
+        if (std.mem.indexOfScalar(u8, unc, ':') != null or std.mem.indexOfScalar(u8, unc, '?') != null) return false;
+        var count: usize = 0;
+        while (parts.next()) |part| {
+            if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+            count += 1;
+        }
+        if (count == 0) return false;
+    } else {
+        if (rest.len < 4 or !std.ascii.isAlphabetic(rest[0]) or rest[1] != ':' or rest[2] != '\\') return false;
+        if (std.mem.indexOfScalar(u8, rest[3..], ':') != null) return false;
+    }
+    if (std.mem.indexOfScalar(u8, path, '|') != null) return false;
     var field: managed.Field = .{};
     field.set(path) catch return false;
     return true;
@@ -62,7 +84,7 @@ test "selection handoff retains Unicode and rejects mismatched or non-local path
     try std.testing.expectEqualStrings(input.paths, actual.paths);
     try std.testing.expectEqualStrings(input.preferences, actual.preferences);
     try std.testing.expectError(error.InvalidSelection, Selection.decode("2\n0\nC:\\a\n"));
-    try std.testing.expectError(error.InvalidSelection, Selection.decode("1\n1\n\\\\server\\folder\n"));
+    try std.testing.expectError(error.InvalidSelection, Selection.decode("1\n1\n\\\\server\\IPC$\\file\n"));
     try std.testing.expectError(error.InvalidSelection, Selection.decode("1\n1\nC:\\a|D:\\b\n"));
     try std.testing.expectError(error.InvalidSelection, Selection.decode("1\n1\nC:\\bad\"name\n"));
 }
@@ -72,7 +94,10 @@ test "extended local drive paths survive handoff without changing identity" {
     const path = "\\\\?\\C:\\项目\\a.txt";
     const actual = try Selection.decode(try (Selection{ .count = 1, .single_file = true, .paths = path }).encode(&data));
     try std.testing.expectEqualStrings(path, actual.paths);
-    try std.testing.expect(!validPath("\\\\?\\UNC\\server\\share\\file"));
+    try std.testing.expect(validPath("\\\\?\\UNC\\server\\share\\file"));
+    try std.testing.expect(validPath("\\\\server\\share\\file"));
+    try std.testing.expect(!validPath("\\\\server\\share\\..\\file"));
+    try std.testing.expect(!validPath("\\\\?\\UNC\\server\\IPC$\\file"));
     try std.testing.expect(!validPath("\\\\.\\C:\\file"));
     try std.testing.expect(!validPath("C:\\file:stream"));
 }

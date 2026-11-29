@@ -46,7 +46,13 @@ func scanBatch(ctx context.Context,paths []string)(batchSource,error){
 	if err:=m.Validate();err!=nil{return batchSource{},err}
 	return batchSource{m,func(ctx context.Context,i uint32)(io.ReaderAt,io.Closer,error){
 		if uint64(i)>=uint64(len(m.Entries)){return nil,nil,errors.New("invalid source index")}
-		for j:=len(starts)-1;j>=0;j--{if int(i)>=starts[j]{return scans[j].OpenSource(ctx,i-uint32(starts[j]))}}
+		for j:=len(starts)-1;j>=0;j--{if int(i)>=starts[j]{
+			if err:=ctx.Err();err!=nil{return nil,nil,err}
+			// Recheck the chosen source before reopening its snapshot entries,
+			// including mapped/removed media and the external ancestor chain.
+			if err:=auditBatchSource(paths[j]);err!=nil{return nil,nil,err}
+			return scans[j].OpenSource(ctx,i-uint32(starts[j]))
+		}}
 		return nil,nil,errors.New("invalid source index")
 	}},nil
 }
@@ -111,7 +117,7 @@ func receiveBatchCLI(ctx context.Context,c console,b binding,port uint16,store,l
 	if err:=auditPrivateDirectory(o.spool);err!=nil{return err}
 	if o.resume!=""{
 		if !filepath.IsAbs(o.resume)||!equalLocalPath(filepath.Dir(o.resume),o.spool){return errors.New("resume must select a direct child of the private spool")}
-		if err:=auditBatchSource(o.resume);err!=nil{return err}
+		if err:=auditFixedSource(o.resume);err!=nil{return err}
 	}
 	if delivery!="folder"&&delivery!="clipboard"{return errors.New("delivery must be folder or clipboard; host shelf write API unavailable")}
 	if delivery=="clipboard"&&!o.allowClipboard{return errors.New("explicit clipboard receive required")}
