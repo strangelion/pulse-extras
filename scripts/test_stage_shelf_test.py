@@ -21,7 +21,7 @@ class ShelfStageTests(unittest.TestCase):
             (resources / "example.lua").write_bytes(b"return 1")
             result = shelf.collect(binaries, out, source)
             self.assertFalse(result["official_package_verified"])
-            self.assertEqual(len(result["members"]), 9)
+            self.assertEqual(len(result["members"]), 11)
             for item in result["members"]:
                 self.assertEqual(pkg.sha256(out / item["path"]), item["sha256"])
             with self.assertRaises(FileExistsError):

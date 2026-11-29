@@ -9,7 +9,7 @@ import package_common as pkg
 
 ROOT = Path(__file__).resolve().parents[1] / "extensions/smart-shelf"
 BINARIES = ("pulse_smart_shelf.dll", "pulse-shelf-lua.exe", "Lua-LICENSE.txt")
-DOCS = ("AGENTS.md", "ACCEPTANCE.md", "copy-path.lua", "compile_actions.py")
+DOCS = ("AGENTS.md", "ACCEPTANCE.md", "copy-path.lua", "compile_actions.py", "ACTION-SDK.md", "copy-name.shelf-action")
 TEMPLATE = "manifest.dev.json"
 INVENTORY = "input-inventory.json"
 RESERVED = {TEMPLATE, INVENTORY, "manifest.json", "package.json", "candidate.pulse-ext",

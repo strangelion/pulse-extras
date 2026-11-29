@@ -8,6 +8,8 @@ pub const Digest = [32]u8;
 pub const Operation = enum { copy, select, refresh };
 pub const Argument = enum { path, name, next, none };
 pub const Permission = enum { clipboard_write, tray_selection, tray_read };
+pub const Result = enum { completed, refused, failed };
+pub const sdk_version: u32 = 1;
 
 pub fn validId(id: []const u8) bool {
     if (id.len < 6 or id.len > 64 or !std.mem.startsWith(u8, id, "user.")) return false;

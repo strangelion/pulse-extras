@@ -267,7 +267,7 @@ const PanelFrame = struct {
         self.nodes[38] = ui_model.button("搜索", action_catalog_search);
         self.nodes[39] = ui_model.button("下一条匹配动作", action_catalog_next);
         const selected = inst.selectedAction();
-        self.nodes[40] = ui_model.text(if (selected) |e| std.fmt.bufPrint(&self.action_info, "{s} · {s} · v{d}\n{s} · {s}/{s} · 权限 {s} · {s}", .{ e.titleText(), e.idText(), e.revision, e.descriptionText(), @tagName(e.operation), @tagName(e.argument), @tagName(e.permission), if (inst.catalog_prefs.enabled(e.digest)) "已授权并启用" else if (inst.catalog_prefs.index(e.digest) != null) "已授权但禁用" else "未授权" }) catch "动作详情" else "请选择一条动作");
+        self.nodes[40] = ui_model.text(if (selected) |e| std.fmt.bufPrint(&self.action_info, "{s} · {s} · v{d}\n{s} · {s} · {s} · {s}/{s} · 权限 {s} · {s}", .{ e.titleText(), e.idText(), e.revision, e.descriptionText(), e.categoryText(), e.iconText(), @tagName(e.operation), @tagName(e.argument), @tagName(e.permission), if (inst.catalog_prefs.enabled(e.digest)) "已授权并启用" else if (inst.catalog_prefs.index(e.digest) != null) "已授权但禁用" else "未授权" }) catch "动作详情" else "请选择一条动作");
         self.nodes[41] = ui_model.button(if (selected != null and inst.catalog_prefs.index(selected.?.digest) != null) "撤销所选动作授权" else "批准所选定义的声明权限", action_catalog_grant);
         self.nodes[42] = ui_model.button(if (selected != null and inst.catalog_prefs.enabled(selected.?.digest)) "禁用所选动作" else "启用所选动作", action_catalog_enable);
         self.nodes[43] = ui_model.button("绑定所选动作到当前槽位", action_catalog_bind);
@@ -391,6 +391,7 @@ pub const Instance = struct {
     profile_apply: bool = false,
     picker_catalog: bool = false,
     scanning_catalog: bool = false,
+    catalog_reload_pending: bool = false,
     catalog: catalog_mod.Catalog = .{},
     catalog_prefs: catalog_mod.Prefs = .{},
     catalog_scan: catalog_job.Job = .{},
@@ -682,7 +683,8 @@ pub const Instance = struct {
     }
 
     fn startCatalog(self: *Instance) void {
-        if (self.fileBusy() or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
+        if (self.fileBusy() or self.picker_request != 0 or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
+        self.catalog_reload_pending = false;
         self.closeWheel();
         self.catalog.ready = false;
         catalog_job.close(&self.catalog_watch);
@@ -888,24 +890,25 @@ pub const Instance = struct {
     }
 
     fn dispatchLocal(self: *Instance, id: []const u8) bool {
+        return self.invokeAction(id) == .completed;
+    }
+
+    fn invokeAction(self: *Instance, id: []const u8) catalog_mod.Result {
         if (!self.active or self.destroyed or !self.evaluateAction(id).enabled) {
             self.setStatus("动作未授权、未启用或当前上下文不满足要求");
             self.refreshPanel();
-            return false;
+            return .refused;
         }
-        if (self.catalog.find(id)) |entry| {
-            return switch (entry.operation) {
-                .copy => self.executeCopy(entry.argument == .name),
-                .select => self.selectNext(),
-                .refresh => self.refreshTray(),
-            };
-        }
-        const action = action_sdk.Action.parse(id) orelse return false;
-        return switch (action) {
+        const ok = if (self.catalog.find(id)) |entry| switch (entry.operation) {
+            .copy => self.executeCopy(entry.argument == .name),
+            .select => self.selectNext(),
+            .refresh => self.refreshTray(),
+        } else switch (action_sdk.Action.parse(id) orelse return .refused) {
             .copy_path => self.executeCopy(false),
             .select_next => self.selectNext(),
             .refresh => self.refreshTray(),
         };
+        return if (ok) .completed else .failed;
     }
 
     fn importActionPlan(self: *Instance) void {
@@ -1108,7 +1111,7 @@ pub const Instance = struct {
     fn evaluateAction(self: *const Instance, action_id: []const u8) shelf.action.Capability {
         const base_id = if (catalog_mod.validId(action_id)) blk: {
             const e = self.catalog.find(action_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
-            if (catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(e.digest)) return shelf.action.Capability.deny(.policy_denied);
+            if (self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(e.digest)) return shelf.action.Capability.deny(.policy_denied);
             break :blk e.baseId();
         } else action_id;
         const desc = self.registry.find(base_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
@@ -1363,7 +1366,10 @@ pub const Instance = struct {
         _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
         self.syncSelectionFromTray();
         self.refreshPanel();
-        if (self.catalog_prefs.directory_len != 0 and !self.fileBusy()) self.startCatalog();
+        if (self.catalog_prefs.directory_len != 0) {
+            self.catalog_reload_pending = true;
+            if (!self.fileBusy()) self.startCatalog() else self.timer.set(true) catch |err| diag.status("smart-shelf-catalog-reopen", @intFromError(err));
+        }
     }
 
     fn closePanel(self: *Instance) host_mod.Error!void {
@@ -1373,6 +1379,7 @@ pub const Instance = struct {
         self.catalog.ready = false;
         self.catalog.count = 0;
         self.catalog_selected = null;
+        self.catalog_reload_pending = false;
         catalog_job.close(&self.catalog_watch);
         self.cancelProfileFile();
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
@@ -1465,7 +1472,7 @@ fn onOwnerTick(user: *anyopaque) void {
         return;
     }
     self.finishProfileFile();
-    if (self.panel != null and !self.fileBusy() and catalog_job.dirty(self.catalog_watch)) self.startCatalog();
+    if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
     if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
@@ -1505,6 +1512,11 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
     }
     if (self.picker_catalog) {
         self.picker_catalog = false;
+        if (self.fileBusy()) {
+            self.setStatus("已有任务，请稍后重新选择动作目录");
+            self.refreshPanel();
+            return;
+        }
         if (!self.catalog_prefs.choose(path)) {
             self.setStatus("动作目录路径过长或无效");
             self.refreshPanel();
@@ -2202,4 +2214,36 @@ test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(file_job);
     std.testing.refAllDecls(catalog_mod);
     std.testing.refAllDecls(catalog_job);
+}
+
+test "custom action requires exact grant, uses real clipboard provider and preserves independent slot bytes" {
+    const entries = [_]raw.PulseTrayEntry{
+        .{ .item_id = 10, .batch_id = 1, .size_bytes = 50, .path = abi.view("C:\\work\\alpha.txt"), .name = abi.view("alpha.txt") },
+    };
+    var mock: MockHost = .{ .provide_tray = true, .tray_entries = &entries, .tray_revision = 7 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    inst.clipboard_writer = &MockHost.clipboardCapture;
+    inst.clipboard_ctx = &mock;
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+    const definition = "PULSE-SHELF-CUSTOM/1\nuser.copy-name\n1\nCopy name\nCopy display name\nTray\ncopy\ncopy\nname\nclipboard_write\n";
+    try inst.catalog.load("\x01" ++ definition ++ "\x00");
+    try std.testing.expect(inst.catalog_prefs.choose("C:\\actions"));
+    const e = inst.catalog.find("user.copy-name").?;
+    inst.storeBinding(15, e.idText());
+    try std.testing.expectEqual(catalog_mod.Result.refused, inst.invokeAction("user.copy-name"));
+    try std.testing.expectEqual(@as(u32, 0), mock.copy_calls);
+    try std.testing.expect(inst.catalog_prefs.authorize(e.digest));
+    try std.testing.expectEqual(catalog_mod.Result.completed, inst.invokeAction("user.copy-name"));
+    try std.testing.expectEqualStrings("alpha.txt", mock.copied_buf[0..mock.copied_len]);
+    inst.catalog_prefs.revoke(e.digest);
+    try std.testing.expectEqual(catalog_mod.Result.refused, inst.invokeAction("user.copy-name"));
+    try inst.catalog.load("\x01");
+    try std.testing.expectEqualStrings("user.copy-name", inst.wheel_config.inner[15]);
+    try std.testing.expectEqual(catalog_mod.Result.refused, inst.invokeAction("user.copy-name"));
+    try std.testing.expectEqual(@as(u32, 1), mock.copy_calls);
 }

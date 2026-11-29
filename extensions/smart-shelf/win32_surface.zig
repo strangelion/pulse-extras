@@ -40,7 +40,16 @@ pub const Slot = extern struct {
 
     pub fn set(self: *Slot, text: []const u8, enabled: bool) void {
         @memset(&self.label, 0);
-        _ = std.unicode.utf8ToUtf16Le(self.label[0..31], text) catch 0;
+        // Truncate at a UTF-8 codepoint boundary when a custom label exceeds
+        // the fixed native slot buffer; never leave a partially encoded label.
+        var end = @min(text.len, 31);
+        while (end > 0) {
+            if (std.unicode.utf8ValidateSlice(text[0..end])) {
+                _ = std.unicode.utf8ToUtf16Le(self.label[0..31], text[0..end]) catch 0;
+                break;
+            }
+            end -= 1;
+        }
         self.enabled = @intFromBool(enabled);
     }
 };
