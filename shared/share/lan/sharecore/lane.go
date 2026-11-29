@@ -16,6 +16,7 @@ import (
 const LaneProtocol = "pulse-share-batch/2"
 
 const laneIdle = 30*time.Second
+const laneBlockLimit = 2*time.Minute
 
 // Source opens an independently reviewed source for a manifest entry.
 // The adapter owns path/handle admission, identity and source change checks.
@@ -29,6 +30,38 @@ type Source func(context.Context,uint32)(io.ReaderAt,io.Closer,error)
 type LaneStream interface {
 	io.ReadWriteCloser
 	SetDeadline(time.Time) error
+}
+
+// blockLane renews the idle deadline for each bounded I/O operation while
+// retaining an absolute per-block cap. Slow but progressing transfers should
+// not be reset at the same deadline as a stalled connection. The session
+// context is still authoritative, and the scheduler's retry limit is unchanged.
+type blockLane struct {
+	LaneStream
+	ctx context.Context
+	hard time.Time
+	now func() time.Time
+}
+func newBlockLane(ctx context.Context,conn LaneStream)*blockLane{
+	hard:=time.Now().Add(laneBlockLimit)
+	if d,ok:=ctx.Deadline();ok&&d.Before(hard){hard=d}
+	return &blockLane{LaneStream:conn,ctx:ctx,hard:hard,now:time.Now}
+}
+func(b *blockLane) refresh()error{
+	if err:=b.ctx.Err();err!=nil{return err}
+	now:=b.now()
+	if !now.Before(b.hard){return ErrLaneDisconnected}
+	deadline:=now.Add(laneIdle)
+	if b.hard.Before(deadline){deadline=b.hard}
+	return b.LaneStream.SetDeadline(deadline)
+}
+func(b *blockLane) Read(p []byte)(int,error){
+	if err:=b.refresh();err!=nil{return 0,err}
+	return b.LaneStream.Read(p)
+}
+func(b *blockLane) Write(p []byte)(int,error){
+	if err:=b.refresh();err!=nil{return 0,err}
+	return b.LaneStream.Write(p)
 }
 
 func writeAll(w io.Writer,data []byte)error{
@@ -106,13 +139,14 @@ func (s *Sender) ServeLane(ctx context.Context,conn LaneStream)error{
 			if err!=nil{return err}
 			if r==nil||closer==nil{if closer!=nil{closer.Close()};return errors.New("invalid source adapter")}
 			h:=sha256.New()
-			err=copyExact(ctx,io.MultiWriter(conn,h),io.NewSectionReader(r,offset,int64(n)),int64(n),buf)
+			payload:=newBlockLane(ctx,conn)
+			err=copyExact(ctx,io.MultiWriter(payload,h),io.NewSectionReader(r,offset,int64(n)),int64(n),buf)
 			err=errors.Join(err,closer.Close())
 			if err!=nil{return err}
 			if !bytes.Equal(h.Sum(nil),digest[:]){return ErrCorrupt}
-			if err:=writeAll(conn,[]byte{2});err!=nil{return err}
+			if err:=writeAll(payload,[]byte{2});err!=nil{return err}
 			// Receiver acknowledges only a synced, digest-verified block.
-			if err:=status(conn,1);err!=nil{return err}
+			if err:=status(payload,1);err!=nil{return err}
 		}
 	})
 }
@@ -144,9 +178,11 @@ func(s *Stage) receiveLane(ctx context.Context,conn LaneStream,blocks []Block,bu
 			binary.BigEndian.PutUint32(request[1:5],block.File)
 			binary.BigEndian.PutUint32(request[5:9],block.Index)
 			if err:=writeAll(conn,request[:]);err!=nil{return err}
-			if err:=s.receive(ctx,block,conn,buf,func()error{return status(conn,2)});err!=nil{return err}
-			if err:=writeAll(conn,[]byte{1});err!=nil{return err}
+			payload:=newBlockLane(ctx,conn)
+			if err:=s.receive(ctx,block,payload,buf,func()error{return status(payload,2)});err!=nil{return err}
+			if err:=writeAll(payload,[]byte{1});err!=nil{return err}
 		}
+		if err:=conn.SetDeadline(time.Now().Add(laneIdle));err!=nil{return err}
 		if err:=writeAll(conn,[]byte{0});err!=nil{return err}
 		return status(conn,3)
 }

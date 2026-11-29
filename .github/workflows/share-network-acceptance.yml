@@ -107,7 +107,7 @@ jobs:
         run: |
           set -o pipefail
           go test -race -count=1 -timeout=180s -v \
-            -run 'Test(BatchSessionTCPAndQUIC|DirectoryReversedConnectionRoles|ClipboardSync|DuplexClipboard|DirectoryServiceRootAdmission|ServiceGrant|ServiceOwner|WebAuthorization|WebOneTimeCode|WebQueueGrantBinding|LocalServiceShutdown|WebDAVTree|SFTPVerifiedSnapshot|ExplicitFTPSVerifiedSnapshot|IdentityAlgorithmPolicy|QueueRecordAndCrashState|ParallelLanesAndGlobalBudget|BudgetCeilingAndCancellation|ScheduledResumeAndAdmission|ScheduleCancellationAndRetryLimit)' \
+            -run 'Test(BatchSessionTCPAndQUIC|DirectoryReversedConnectionRoles|ClipboardSync|DuplexClipboard|DirectoryServiceRootAdmission|ServiceGrant|ServiceOwner|WebAuthorization|WebOneTimeCode|WebQueueGrantBinding|LocalServiceShutdown|WebDAVTree|SFTPVerifiedSnapshot|ExplicitFTPSVerifiedSnapshot|IdentityAlgorithmPolicy|QueueRecordAndCrashState|ParallelLanesAndGlobalBudget|BlockLane|BudgetCeilingAndCancellation|ScheduledResumeAndAdmission|ScheduleCancellationAndRetryLimit)' \
             ./... | tee "$RUNNER_TEMP/share-audit/race.log"
       - name: Upload concurrency audit evidence
         if: always()
