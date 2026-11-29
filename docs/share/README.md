@@ -488,8 +488,8 @@ resume in the installed native UI, and physical acceptance remain pending.
 
 Build preparation: with pinned Go 1.27.4, use go mod download and go mod verify
 with the public checksum database, then set GOPROXY=off and GOFLAGS=-mod=readonly
-for test/build. The go.mod/go.sum are locked to the resolved probe graph;
-CI must reject changes during preparation. Do not use go get -u or go mod tidy
+for test/build. Use the checked-in `shared/share/lan/go.work` workspace (do not set `GOWORK=off`); the LAN and first-party security modules are workspace mains. Release and test-package builds pin its absolute path. The go.mod/go.sum and workspace lock metadata must remain unchanged;
+CI and packaging reject changes during preparation. Do not use go get -u or go mod tidy
 in the build. This supersedes the historical standard-library-only note.
 
 

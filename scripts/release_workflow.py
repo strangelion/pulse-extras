@@ -179,6 +179,49 @@ def stage_cargo_helper(source: Path, destination: Path) -> str:
         raise
 
 
+SHARE_GO_LOCKS = (
+    "shared/share/lan/go.mod",
+    "shared/share/lan/go.sum",
+    "shared/share/lan/go.work",
+    "shared/share/lan/go.work.sum",
+    "shared/security/go/go.mod",
+    "shared/security/go/go.sum",
+)
+
+
+def check_share_go_locks() -> None:
+    if package.git("status", "--porcelain", "--untracked-files=all", "--",
+                   *SHARE_GO_LOCKS):
+        raise RuntimeError("Share Go dependency preparation changed locked metadata")
+
+
+def build_share_go(lan: Path, binaries: Path) -> None:
+    # Both first-party modules are workspace mains. Disabling GOWORK makes
+    # go mod verify try to verify a nonexistent cache ziphash for the local
+    # security module. Pin the checked-in workspace even if the caller has
+    # GOWORK=off or an unrelated workspace configured.
+    workspace = (lan / "go.work").resolve()
+    if not workspace.is_file():
+        raise RuntimeError("Missing checked-in Share Go workspace")
+    check_share_go_locks()
+    env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="https://proxy.golang.org",
+               GOSUMDB="sum.golang.org", GOFLAGS="-mod=readonly", CGO_ENABLED="0",
+               GOOS="windows", GOARCH="amd64", GOWORK=str(workspace))
+
+    def go(*args: str, timeout: int = 600) -> None:
+        subprocess.run(["go", *args], cwd=lan, env=env, check=True, timeout=timeout)
+
+    go("mod", "download")
+    go("mod", "verify")
+    check_share_go_locks()
+    env["GOPROXY"] = "off"
+    go("build", "-trimpath", "-o", str(binaries / "pulse-share-lan.exe"), ".")
+    subprocess.run([sys.executable, "collect_notices.py",
+                    str(binaries / "pulse-share-go-notices.txt")],
+                   cwd=lan, env=env, check=True, timeout=180)
+    check_share_go_locks()
+
+
 def build_share(prefix: Path, flags: list[str]) -> None:
     """Build exact Windows helpers before compiling their digests into Share."""
     binaries = prefix / "bin"
@@ -189,18 +232,7 @@ def build_share(prefix: Path, flags: list[str]) -> None:
     if capture("go", "version").split()[2] != "go1.27.4":
         raise RuntimeError("Share Go toolchain differs from pinned CI")
     run("zig", "build", "share-local", *flags)
-    env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="https://proxy.golang.org",
-               GOSUMDB="sum.golang.org", GOFLAGS="-mod=readonly", CGO_ENABLED="0",
-               GOOS="windows", GOARCH="amd64", GOWORK="off")
-    def go(*args: str, timeout: int = 600) -> None:
-        subprocess.run(["go", *args], cwd=lan, env=env, check=True, timeout=timeout)
-    go("mod", "download")
-    go("mod", "verify")
-    env["GOPROXY"] = "off"
-    go("build", "-trimpath", "-o", str(binaries / "pulse-share-lan.exe"), ".")
-    subprocess.run([sys.executable, "collect_notices.py",
-                    str(binaries / "pulse-share-go-notices.txt")],
-                   cwd=lan, env=env, check=True, timeout=180)
+    build_share_go(lan, binaries)
     target = "x86_64-pc-windows-msvc"
     cargo_target = prefix / "cargo"
     cargo_env = dict(os.environ, CARGO_TARGET_DIR=str(cargo_target))

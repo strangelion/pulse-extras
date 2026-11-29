@@ -49,6 +49,58 @@ class CargoHelperStagingTests(unittest.TestCase):
             self.assertFalse(destination.exists())
 
 
+class ShareGoBuildTests(unittest.TestCase):
+    def test_workspace_pinned_for_download_verify_build_and_notices(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lan = root / "lan"
+            lan.mkdir()
+            workspace = lan / "go.work"
+            workspace.write_text("go 1.27.0\n", encoding="utf-8")
+            binaries = root / "bin"
+            calls = []
+
+            def record(args, **kwargs):
+                calls.append((list(args), dict(kwargs["env"]), kwargs["cwd"]))
+
+            with patch.dict(os.environ, {"GOWORK": "off", "GOPROXY": "off"}), patch.object(
+                    release.package, "git", return_value="") as git, patch.object(
+                    release.subprocess, "run", side_effect=record):
+                release.build_share_go(lan, binaries)
+            self.assertEqual([args[1:3] for args, _, _ in calls[:2]],
+                             [["mod", "download"], ["mod", "verify"]])
+            self.assertEqual(calls[2][0][1:3], ["build", "-trimpath"])
+            self.assertEqual(calls[3][0][1], "collect_notices.py")
+            self.assertEqual(len(calls), 4)
+            for i, (_, env, cwd) in enumerate(calls):
+                self.assertEqual(cwd, lan)
+                self.assertEqual(env["GOWORK"], str(workspace.resolve()))
+                self.assertEqual(env["GOFLAGS"], "-mod=readonly")
+                self.assertEqual(env["GOSUMDB"], "sum.golang.org")
+                self.assertEqual(env["GOPROXY"],
+                                 "https://proxy.golang.org" if i < 2 else "off")
+            self.assertEqual(git.call_count, 3)
+            for call in git.call_args_list:
+                self.assertEqual(call.args, ("status", "--porcelain",
+                                             "--untracked-files=all", "--",
+                                             *release.SHARE_GO_LOCKS))
+
+    def test_missing_workspace_and_changed_locks_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            lan = Path(temp)
+            with patch.object(release.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "Missing checked-in"):
+                    release.build_share_go(lan, lan)
+                run.assert_not_called()
+            (lan / "go.work").touch()
+            with patch.object(release.package, "git",
+                              side_effect=["", "?? shared/share/lan/go.work.sum"]), patch.object(
+                    release.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "changed locked metadata"):
+                    release.build_share_go(lan, lan)
+                self.assertEqual(run.call_count, 2)
+
+
 class ReleaseSelectionTests(unittest.TestCase):
     def test_independent_versions(self):
         items = release.plan("companion=0.2.0-rc.1,vcs=1.1.0-rc.1", "draft")
