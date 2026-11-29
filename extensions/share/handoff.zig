@@ -1,34 +1,29 @@
 const std = @import("std");
 const managed = @import("managed.zig");
+const path_syntax = @import("path_syntax");
 
 pub const capacity = 4096;
 
 /// Admit drive and ordinary UNC file-share spellings; the worker independently
 /// checks device names, file identity, volume policy and every ancestor.
 pub fn validPath(path: []const u8) bool {
-    const extended = std.mem.startsWith(u8, path, "\\\\?\\");
-    const rest = if (extended) path[4..] else path;
-    const extended_unc = extended and rest.len >= 4 and std.ascii.eqlIgnoreCase(rest[0..4], "UNC\\");
-    const ordinary_unc = !extended and std.mem.startsWith(u8, rest, "\\\\");
-    if (extended_unc or ordinary_unc) {
-        const unc = if (extended_unc) rest[4..] else rest[2..];
-        var parts = std.mem.splitScalar(u8, unc, '\\');
-        const server = parts.next() orelse return false;
-        const share = parts.next() orelse return false;
-        if (server.len == 0 or std.mem.eql(u8, server, ".") or std.mem.eql(u8, server, "?") or share.len == 0) return false;
-        for ([_][]const u8{ "IPC$", "PIPE", "MAILSLOT", "PRINT$" }) |name| {
-            if (std.ascii.eqlIgnoreCase(share, name)) return false;
-        }
-        if (std.mem.indexOfScalar(u8, unc, ':') != null or std.mem.indexOfScalar(u8, unc, '?') != null) return false;
-        var count: usize = 0;
-        while (parts.next()) |part| {
-            if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
-            count += 1;
-        }
-        if (count == 0) return false;
-    } else {
-        if (rest.len < 4 or !std.ascii.isAlphabetic(rest[0]) or rest[1] != ':' or rest[2] != '\\') return false;
-        if (std.mem.indexOfScalar(u8, rest[3..], ':') != null) return false;
+    const parsed = path_syntax.parseWindows(path) orelse return false;
+    if (parsed.tail.len == 0) return false;
+    switch (parsed.kind) {
+        .windows_unc, .windows_extended_unc => {
+            for ([_][]const u8{ "IPC$", "PIPE", "MAILSLOT", "PRINT$" }) |name| {
+                if (std.ascii.eqlIgnoreCase(parsed.share, name)) return false;
+            }
+            if (std.mem.indexOfAny(u8, parsed.tail, ":?") != null) return false;
+            var parts = std.mem.splitScalar(u8, parsed.tail, '\\');
+            while (parts.next()) |part| {
+                if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+            }
+        },
+        .windows_drive, .windows_extended_drive => {
+            if (std.mem.indexOfScalar(u8, parsed.tail, ':') != null) return false;
+        },
+        else => return false,
     }
     if (std.mem.indexOfScalar(u8, path, '|') != null) return false;
     var field: managed.Field = .{};

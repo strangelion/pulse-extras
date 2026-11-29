@@ -125,6 +125,18 @@ pub const Task = struct {
         return state;
     }
 
+    /// Poll on an owner event/tick while occupied, even if a worker wake
+    /// arrived early or was rejected. A worker return/wake is not proof that
+    /// the host has published its terminal state yet. Return a terminal only
+    /// after successful release; failed release keeps ownership for retry.
+    pub fn pollReleasedTerminal(self: *Task) host_mod.Error!?TaskState {
+        if (!self.occupied()) return null;
+        const state = try self.poll();
+        if (!state.terminal()) return null;
+        try self.releaseTerminal();
+        return state;
+    }
+
     /// A successful cancel only signals; retain id and userdata.
     pub fn cancel(self: *Task) host_mod.Error!void {
         if (!self.occupied()) return;
@@ -573,4 +585,24 @@ test "wake reports queue rejection without looping and poisons invalid successfu
     try std.testing.expectError(error.Busy, wake.checkDrained());
     mock.deliver();
     try std.testing.expectEqual(@as(usize, 0), mock.deliveries);
+}
+
+test "early wake needs later owner poll and release failure retains terminal ownership" {
+    var mock: Mock = .{};
+    var task = try Task.init(mock.table());
+    const descriptor = Mock.descriptor();
+    try task.start(&descriptor);
+    // Worker wake may arrive before the host changes its task snapshot.
+    try std.testing.expect((try task.pollReleasedTerminal()) == null);
+    try std.testing.expect(task.occupied());
+    mock.state = .completed;
+    mock.fail_release = true;
+    try std.testing.expectError(error.State, task.pollReleasedTerminal());
+    try std.testing.expect(task.occupied());
+    try std.testing.expectEqual(TaskState.completed, task.observed.?);
+    mock.fail_release = false;
+    try std.testing.expectEqual(TaskState.completed, (try task.pollReleasedTerminal()).?);
+    try std.testing.expect(!task.occupied());
+    try std.testing.expect((try task.pollReleasedTerminal()) == null);
+    try std.testing.expectEqual(@as(usize, 1), mock.release_calls);
 }

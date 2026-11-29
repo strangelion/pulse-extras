@@ -22,7 +22,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [46]std.Build.Module.Import = undefined,
+    all: [47]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -60,11 +60,17 @@ const Modules = struct {
             .target = target,
             .optimize = optimize,
         });
+        const path_syntax = b.createModule(.{
+            .root_source_file = b.path("shared/fs/path_syntax.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
         const context_mod = b.createModule(.{
             .root_source_file = b.path("shared/pulse/context.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
+                .{ .name = "path_syntax", .module = path_syntax },
                 .{ .name = "pulse_raw", .module = raw },
                 .{ .name = "pulse_abi", .module = abi },
                 .{ .name = "pulse_host", .module = host },
@@ -288,6 +294,7 @@ const Modules = struct {
                 .{ .name = "pulse_abi", .module = abi },
                 .{ .name = "pulse_host", .module = host },
                 .{ .name = "pulse_context", .module = context_mod },
+            .{ .name = "path_syntax", .module = path_syntax },
                 .{ .name = "pulse_async_host", .module = async_host },
                 .{ .name = "vcs_identity", .module = vcs_identity },
                 .{ .name = "vcs_provider", .module = vcs_provider },
@@ -846,6 +853,7 @@ pub fn build(b: *std.Build) void {
         "shared/pulse/host.zig",
         "shared/pulse/commands.zig",
         "shared/pulse/context.zig",
+        "shared/fs/path_syntax.zig",
         "shared/pulse/async_host.zig",
         "shared/pulse/task_progress.zig",
         "shared/pulse/pickers_compat.zig",
@@ -922,9 +930,9 @@ pub fn build(b: *std.Build) void {
         if (std.mem.eql(u8, source, "extensions/vcs-panel/main.zig")) unit_tests.root_module.addImport("vcs_native_source", locked_source);
         const run = b.addRunArtifact(unit_tests);
         test_step.dependOn(&run.step);
-        if (std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/"))
+        if (std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig"))
             share_tests.dependOn(&run.step);
-        const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/");
+        const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig");
         if (runtime or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))
             companion_tests.dependOn(&run.step);
         if (runtime or std.mem.startsWith(u8, source, "shared/vcs/") or std.mem.startsWith(u8, source, "extensions/vcs-panel/"))

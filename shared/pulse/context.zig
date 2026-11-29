@@ -8,6 +8,7 @@ const raw = @import("pulse_raw");
 const abi = @import("pulse_abi");
 const host_mod = @import("pulse_host");
 const text = @import("pulse_text");
+pub const path_syntax = @import("path_syntax");
 
 pub const interface_name = raw.PULSE_CONTEXT_INTERFACE_NAME;
 pub const version_1: u32 = @intCast(raw.PULSE_CONTEXT_VERSION_1);
@@ -236,6 +237,14 @@ pub fn Navigation(comptime capacity: usize) type {
             pub fn directory(self: *const Ticket) ?[]const u8 {
                 if (self.len == 0 or self.len > capacity) return null;
                 return self.bytes[0..self.len];
+            }
+
+            /// For filesystem-only consumers. Virtual/content/loading paths
+            /// are ordinary non-applicable context, not permission failures.
+            /// Still requires independent product-specific admission.
+            pub fn filesystemDirectory(self: *const Ticket, platform: path_syntax.Platform) ?[]const u8 {
+                const path = self.directory() orelse return null;
+                return if (path_syntax.classify(path).filesystem(platform)) path else null;
             }
         };
 
@@ -475,4 +484,24 @@ test "navigation successful zero subscription id never certifies drain" {
     try testing.expectError(error.State, nav.open(mock.table()));
     try testing.expectError(error.Busy, nav.checkDrained());
     try testing.expectError(error.State, nav.close());
+}
+
+test "filesystem navigation invalidates earlier selection on virtual context and preserves extended spelling" {
+    var mock: NavigationMock = .{};
+    var nav: Navigation(128) = .{};
+    try nav.open(mock.table());
+    const initial = nav.take().?;
+    try testing.expect(initial.filesystemDirectory(.windows) == null);
+    mock.emit("\\\\?\\C:\\repo", 0);
+    const selected = nav.take().?;
+    try testing.expectEqualStrings("\\\\?\\C:\\repo", selected.filesystemDirectory(.windows).?);
+    mock.emit("pulse://store", 0);
+    const virtual = nav.take().?;
+    try testing.expect(virtual.filesystemDirectory(.windows) == null);
+    try testing.expect(!nav.isCurrent(&selected));
+    mock.emit("C:\\repo", 1);
+    const loading = nav.take().?;
+    try testing.expect(loading.filesystemDirectory(.windows) == null);
+    try nav.close();
+    try nav.checkDrained();
 }

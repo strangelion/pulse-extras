@@ -74,6 +74,33 @@
 - Distinguish C ABI fixture coverage, headless helper tests, and real-host UI
   acceptance. Do not describe one as proof of another.
 
+## Host lifecycle and integration (mandatory for all extensions)
+
+- Registration/activation is not user intent to open an independent window, run
+  discovery, connect to a server, mutate storage or grant authorization. Open
+  interactive surfaces only on an explicit command or documented host request.
+- Classify borrowed context before filesystem work: loading, virtual/store,
+  unsupported or absent locations invalidate old results and are normal
+  non-applicable states. Use shared/fs/path_syntax.zig and the context ticket
+  filesystemDirectory helper. Keep ordinary and extended Win32 spellings
+  distinct; never truncate or blindly strip a namespace prefix. Product-specific
+  canonical identity, reparse, volume and authorization checks remain mandatory.
+- Host wake/dispatch is only a hint, not terminal publication. Poll retained tasks
+  on a bounded owner tick while occupied, including after an early/failed wake;
+  use async_host.Task.pollReleasedTerminal where applicable. Keep terminal
+  result/error data until published; retry UI synchronization after mounting or
+  a failed update. Release only on proven terminal/drain, not cancellation alone.
+- Verify current generation, selection and mounted surface before applying
+  results. Do not silently return on invalid user commands; show a redacted,
+  actionable reason in an existing mounted control or supported host notice.
+- Cover cold start/restart in virtual and normal views, extended paths, missed
+  and early wake, failed release, stale result, close during work, repeated
+  activate/deactivate and optional-interface absence in targeted regression.
+  Actual installed host evidence is still required; mocks are not HOST PASS.
+- Reuse the existing context, task, wake, UI, path and diagnostic primitives;
+  avoid parallel lifecycle state machines or independent polling threads.
+  See docs/host-lifecycle.md for the common contract.
+
 ## Stack and allocation budget (all products)
 
 - Host SDK callbacks share the host's thread stack: design for the project's

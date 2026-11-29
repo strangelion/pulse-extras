@@ -42,3 +42,5 @@ Use existing host functions, OS APIs and mature installed tools first. Add pinne
 RT0 candidate adds optional Windows process-tree execution, approved executable digest/environment admission, caller-owned aggregate Group, bounded FIFO in addition to latest-only tasks, redacted event ring and owned temporary file quota. All are internal Zig modules; no mandatory service or cross-DLL shared mutable memory. Pending CI and actual consumer/host acceptance; see shared-runtime.md.
 
 - shared/security: reusable current-user OS secret protection, consumed by VCS approval/trust records. Go workers use the matching secretprotect package in the existing Share Go module. Neither backend owns credential persistence or grants authorization. See [Secret protection](secret-protection.md).
+
+- shared/fs/path_syntax and shared/pulse/context: lexical host path classification and opt-in filesystem-only navigation tickets, without filesystem trust or authorization. Share handoff uses the shared parser. shared/pulse/async_host retains task ownership until release, with a terminal polling helper. See [Host lifecycle](host-lifecycle.md).

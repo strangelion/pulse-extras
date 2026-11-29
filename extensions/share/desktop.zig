@@ -157,10 +157,18 @@ const Instance = struct {
             self.clearPairClipboard(0);
             return;
         }
-        const terminal = self.task.reap();
+        // Capture a real terminal snapshot before retiring the worker.
+        // A missed sample leaves ownership intact for the next owner tick.
         const snap = self.task.poll() orelse return;
-        if (self.closing and terminal) return;
         const state = snap.state;
+        const terminal = switch (state) {
+            .running, .cancelling => false,
+            .completed, .cancelled, .failed => blk: {
+                if (!self.task.reap()) return;
+                break :blk true;
+            },
+        };
+        if (self.closing and terminal) return;
         const message = snap.message();
         const is_progress = std.mem.startsWith(u8, message, "PROGRESS ");
         var prompt: u32 = 0;

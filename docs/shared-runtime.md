@@ -650,3 +650,7 @@ VCS worker paths (`shared/vcs/providers/jj.zig`, `hg.zig`, `svn.zig`, and `share
 ### Common secret protection
 
 The shared Zig secret_protection module and the Go worker secretprotect package use current-user Windows DPAPI with UI forbidden, caller-owned bounded buffers and explicit purpose separation for new records. No shared vault, hardcoded encryption key, global service or non-Windows plaintext fallback. Existing VCS purposes and Share identity.dpapi format remain unchanged. New remote password persistence requires a separate explicit opt-in and scoped credential-store layer. See [Secret protection](secret-protection.md).
+
+### Host event and terminal publication contract
+
+The existing owner-thread context Navigation, async_host.Task and Wake adapters are the shared integration layer. New filesystemDirectory tickets expose a non-applicable result for virtual/loading paths, without stripping extended prefixes or granting trust. pollReleasedTerminal polls a retained task and returns terminal only after successful host release; a bounded owner tick remains required even if the worker wake was early or lost. Share desktop now captures a terminal snapshot before reaping its thread. See [Host lifecycle](host-lifecycle.md). Product-specific mount synchronization and VCS integration require exact-source regression; do not infer installed-host success.

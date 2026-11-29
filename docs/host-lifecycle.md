@@ -1,0 +1,32 @@
+# Host lifecycle and integration contract
+
+## Boundaries
+
+| Phase | Allowed work | Prohibited assumption |
+| --- | --- | --- |
+| Registration | Validate tables, register command descriptors | Host startup implies user wants a window |
+| Activation | Establish necessary subscriptions and owned state | Every current path is an ordinary local directory |
+| Explicit action | Validate context, selection, capability and authorization | Lexical path syntax grants filesystem access |
+| Work | Bounded worker, cancellation, owned inputs, redacted result | Dispatch wake means terminal is already published |
+| Publication | Owner-thread generation check and mounted UI state update | Callback order guarantees result delivery |
+| Deactivation | Disable admission, cancel, drain and release | Cancel request or failed release means drained |
+
+## Shared APIs
+
+- `shared/fs/path_syntax.zig`: `classify`, `parseWindows` and `Kind.filesystem`; preserve borrowed original spelling, classify drive, extended drive, UNC, extended UNC, device and non-filesystem paths. Lexical only: no I/O, device identity, canonicalization or trust. Ordinary UNC file-share semantics are not permission to connect. Product policies still validate reserved names, ADS, traversal, file identity, volume and reparse points.
+- `shared/pulse/context.zig`: `Navigation.Ticket.filesystemDirectory(platform)` returns null for non-applicable contexts. Keep `directory()` for consumers explicitly supporting virtual context. Existing generation and drain checks still apply. Do not resolve repositories from a callback.
+- `shared/pulse/async_host.zig`: `Task.pollReleasedTerminal()` yields a terminal exactly once after successful release. Call from a bounded owner timer/event loop while occupied; a wake is a hint. A missing/inconsistent snapshot or failed release is not proof of drain. Keep work results and callback userdata alive until released. On successful return the consumer must retain the result for UI publication, including when the surface is unmounted. Generation mismatch suppresses stale UI, not ownership cleanup.
+- Share native desktop worker is not a host Task. Poll its synchronized snapshot first; only reap after a terminal state is visible and the OS thread is signaled. No wait on the UI thread.
+
+## Error and mount behavior
+
+Distinguish non-applicable context from invalid explicit action, missing capability, failed authorization, worker failure and UI update rejection. For an explicit action, display a useful reason in a mounted control/notice, never silently return. Keep a bounded owner-side terminal/result until successful publication. Mount must replay current state; use existing host dispatch and polling, not private extra threads. Do not carry credentials or full private paths into logs.
+
+## Regression matrix
+
+- Startup/restart in ordinary folder, loading, store/virtual and missing context. No unsolicited windows or discovery errors.
+- Ordinary and extended local paths, UNC, device namespaces and stale selection; preserve original paths through admission, never normalize blindly.
+- Worker wake before terminal, no second wake, rejected dispatch, failed release, terminal polling after mount, late old completion and close while busy.
+- Repeated activation/deactivation, partial initialization, failed unsubscribe, optional interface absence, teardown under the existing small-stack owner fixture.
+
+Shared automated tests cover lexical/ticket classification and early/late terminal/release cases. Remaining product-specific mount and lifecycle fixtures must be added with the consuming changes. The owner reported a separate local VCS real-host repair; its exact commit was not visible on main during this change. Do not claim that repair is integrated or overwrite it; reconcile the commit and run the final combined CI. Real host results are distinct from mock/ABI tests.

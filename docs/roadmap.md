@@ -641,3 +641,7 @@ No arbitrary CLI or automatic mutation. Until then reviewed external clients
 are the supported handoff. Do not claim a writable product or publish.
 Installed Pulse UI, HTTP/client launch, and all deferred Companion D
 measurements remain one final acceptance round, not code CI evidence.
+
+### Host integration hardening (cross-product, 2026-11-29)
+
+Owner-reported VCS real-host defects motivated common path classification and terminal polling primitives, plus explicit lifecycle rules in AGENTS.md. Share uses the common parser and retires its desktop worker only after capturing terminal state. VCS local repair is not yet verified against the remote source; integrate the shared interfaces after reconciling its exact commit. Required code CI on the combined revision and installed-host lifecycle acceptance remain open. See [host lifecycle](host-lifecycle.md).
