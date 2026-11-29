@@ -117,6 +117,10 @@ func clipboardSyncCLI(ctx context.Context,c console,b binding,addr netip.AddrPor
 	if duplex{direction="exchange new clipboard changes in both directions; simultaneous edits stop synchronization without silently overwriting local changes"}
 	answer,err:=c.prompt(fmt.Sprintf("OFFER enable %s, type=%d, peer=%x until cancelled? Enter yes:",direction,kind,pin))
 	if err!=nil{return err};if answer!="yes"{return errors.New("clipboard sync declined")}
+	return runClipboardService(ctx,b,addr,port,id,pin,typ,quic,receiving,duplex,check)
+}
+
+func runClipboardService(ctx context.Context,b binding,addr netip.AddrPort,port uint16,id identity,pin [32]byte,typ string,quic,receiving,duplex bool,check batchCheck)error{
 	ctx,stopGrant:=watchServiceGrant(ctx,check);defer stopGrant()
 	local:=clipboardSyncIO{localClipboardSequence,readLocalClipboard,writeClipboardNext}
 	seq,err:=local.sequence();if err!=nil{return err}

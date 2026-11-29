@@ -428,6 +428,9 @@ func run(ctx context.Context,args []string) error {
 	case "identity-init","identity-show","peer-add","peer-list","peer-revoke":return manageTrust(c,args[0],args[1:])
 	case "pair-host","pair-join":return managedPair(c,args[0],args[1:])
 	case "device-prepare":return prepareDeviceCLI(ctx,args[1:])
+	case "service":return serviceCLI(ctx,c,args[1:])
+	case "service-control":return serviceControlCLI(ctx,c,args[1:])
+	case "grant-add","grant-list","grant-revoke":return serviceGrantCLI(ctx,c,args[0],args[1:])
 	case "private-init","recovery-list":
 		f:=flags(args[0])
 		root:=f.String("store","","explicit absolute directory")

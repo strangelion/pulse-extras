@@ -30,6 +30,10 @@ func directoryServiceCLI(ctx context.Context,c console,b binding,port uint16,sto
 	if len(prompt)>1023{return errors.New("directory service selection labels too long")}
 	answer,err:=c.prompt(prompt)
 	if err!=nil{return err};if answer!="yes"{return errors.New("directory service declined")}
+	return runDirectoryService(ctx,b,port,id,pin,quic,limit,paths,check)
+}
+
+func runDirectoryService(ctx context.Context,b binding,port uint16,id identity,pin [32]byte,quic bool,limit int,paths []string,check batchCheck)error{
 	ctx,stop:=watchServiceGrant(ctx,check);defer stop()
 	for{
 		if err:=check(ctx);err!=nil{return err}
