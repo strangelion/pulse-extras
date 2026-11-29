@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"sync"
 	"crypto/sha256"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -77,4 +82,73 @@ func TestLocalServiceShutdownWithSaturatedListener(t *testing.T){
 	}
 	cancel()
 	select{case err:=<-done:if err!=nil{t.Fatal(err)};case <-time.After(3*time.Second):t.Fatal("listener shutdown blocked")}
+}
+
+func TestWebOneTimeCode(t *testing.T){
+	g:=serviceGrant{Channels:1,Expires:time.Now().Add(time.Hour).Unix()}
+	check:=func(ctx context.Context)error{return ctx.Err()}
+	w,code,err:=newWebCodeSession(g,check);if err!=nil||len(code)!=8{t.Fatal("code generation failed",err)}
+	h:=w.handler("127.0.0.1:1234")
+	redeem:=func(code,origin string)*httptest.ResponseRecorder{
+		body,_:=json.Marshal(map[string]string{"code":code})
+		r:=httptest.NewRequest("POST","/api/session",strings.NewReader(string(body)));r.Host="127.0.0.1:1234";r.Header.Set("Origin",origin);r.Header.Set("Content-Type","application/json")
+		rw:=httptest.NewRecorder();h.ServeHTTP(rw,r);return rw
+	}
+	if r:=redeem(code,"http://evil.test");r.Code!=403{t.Fatal("wrong origin admitted")}
+	if w.codeAttempts!=0{t.Fatal("wrong origin consumed attempts")}
+	r:=redeem(code,"http://127.0.0.1:1234");if r.Code!=200{t.Fatal("valid code rejected",r.Code)}
+	var result map[string]string
+	if json.Unmarshal(r.Body.Bytes(),&result)!=nil||len(result["token"])!=64{t.Fatal("no session token")}
+	req:=httptest.NewRequest("GET","/api/files",nil);req.Host="127.0.0.1:1234";req.Header.Set("Authorization","Bearer "+result["token"])
+	rw:=httptest.NewRecorder();h.ServeHTTP(rw,req);if rw.Code!=200{t.Fatal("issued token refused")}
+	if r:=redeem(code,"http://127.0.0.1:1234");r.Code!=403{t.Fatal("code replay admitted")}
+	w,code,err=newWebCodeSession(g,check);if err!=nil{t.Fatal(err)}
+	for i:=0;i<webCodeAttempts;i++{if _,err:=w.redeem("invalid",time.Now());err==nil{t.Fatal("wrong code admitted")}}
+	if _,err:=w.redeem(code,time.Now());err==nil{t.Fatal("exhausted code admitted")}
+	w,code,err=newWebCodeSession(g,check);if err!=nil{t.Fatal(err)}
+	if _,err:=w.redeem(code,w.codeUntil);err==nil{t.Fatal("expired code admitted")}
+	w,code,err=newWebCodeSession(g,check);if err!=nil{t.Fatal(err)}
+	var wg sync.WaitGroup
+	success:=make(chan bool,16)
+	for i:=0;i<16;i++{wg.Add(1);go func(){defer wg.Done();_,err:=w.redeem(code,time.Now());success<-err==nil}()}
+	wg.Wait();close(success);n:=0;for ok:=range success{if ok{n++}}
+	if n!=1{t.Fatal("concurrent redemption count",n)}
+}
+
+func TestWebQueueGrantBinding(t *testing.T){
+	id:="00000000000000000001-0123456789abcdef01234567"
+	other:="00000000000000000002-0123456789abcdef01234567"
+	q:=serviceQueue{id,[32]byte{3}}
+	now:=time.Now()
+	g:=serviceGrant{Version:1,Name:"web",Kind:"web",Local:[32]byte{1},Expires:now.Add(time.Hour).Unix(),Channels:1,Queue:[]serviceQueue{q}}
+	if err:=g.validate(now);err!=nil{t.Fatal("queue-only grant rejected",err)}
+	w:=newWebSession(g,[32]byte{1},func(ctx context.Context)error{return ctx.Err()})
+	if _,ok:=w.approvedQueue(other);ok{t.Fatal("arbitrary valid queue ID admitted")}
+	if err:=w.queueStart(context.Background(),other);err==nil{t.Fatal("unapproved start")}
+	if err:=w.queueStop(other);err==nil{t.Fatal("unapproved stop")}
+	if !validOwnerControlName("queue-"+id,true)||validOwnerControlName("queue-"+id,false){t.Fatal("internal owner job name admitted for start")}
+	dup:=g;dup.Queue=[]serviceQueue{q,q};if dup.validate(now)==nil{t.Fatal("duplicate queue permission")}
+	bad:=g;bad.Queue=[]serviceQueue{{ID:id}};if bad.validate(now)==nil{t.Fatal("missing queue digest")}
+	if runtime.GOOS!="windows"{return}
+	store:=filepath.Join(t.TempDir(),"private")
+	if err:=createPrivateDirectory(store);err!=nil{t.Fatal(err)}
+	pin:=[32]byte{2}
+	if err:=addPeer(store,"peer",pin);err!=nil{t.Fatal(err)}
+	root,err:=queueRoot(store);if err!=nil{t.Fatal(err)}
+	dir:=filepath.Join(root,id)
+	if err:=createPrivateDirectory(dir);err!=nil{t.Fatal(err)}
+	j:=queuedBatch{Version:1,ID:id,Bind:"127.0.0.1",Endpoint:"127.0.0.1:45843",Label:"peer",Sources:filepath.Join(store,"synthetic"),Channels:3,Local:g.Local,Peer:pin,Manifest:[32]byte{4}}
+	data,err:=json.Marshal(j);if err!=nil{t.Fatal(err)}
+	path:=filepath.Join(dir,"job.json")
+	if err:=createStoreFile(path,data);err!=nil{t.Fatal(err)}
+	approved,err:=captureServiceQueue(root,store,id,g.Local);if err!=nil{t.Fatal(err)}
+	if got,err:=readServiceQueue(root,store,approved,g.Local);err!=nil||got!=j{t.Fatal("approved record rejected",err)}
+	j.Endpoint="127.0.0.1:45999";changed,err:=json.Marshal(j);if err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(path,changed,0600);err!=nil{t.Fatal(err)}
+	if _,err:=readServiceQueue(root,store,approved,g.Local);err==nil{t.Fatal("changed queue record admitted")}
+	if err:=os.WriteFile(path,data,0600);err!=nil{t.Fatal(err)}
+	if err:=markQueue(dir,"started");err!=nil{t.Fatal(err)}
+	if _,err:=captureServiceQueue(root,store,id,g.Local);err==nil{t.Fatal("uncertain job granted for replay")}
+	if err:=revokePeer(store,"peer");err!=nil{t.Fatal(err)}
+	if _,err:=readServiceQueue(root,store,approved,g.Local);err==nil{t.Fatal("revoked queue peer admitted")}
 }

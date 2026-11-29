@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed webui/index.html webui/style.css webui/app.js
@@ -29,7 +32,12 @@ const webDepthLimit=8
 
 type webSession struct{
 	grant serviceGrant
+	owner *serviceOwner
+	serviceCtx context.Context
 	hash [32]byte
+	codeHash [32]byte
+	codeUntil time.Time
+	codeAttempts int
 	check batchCheck
 	slots chan struct{}
 	mu sync.Mutex
@@ -38,6 +46,37 @@ type webSession struct{
 }
 func newWebSession(g serviceGrant,hash [32]byte,check batchCheck)*webSession{
 	return &webSession{grant:g,hash:hash,check:check,slots:make(chan struct{},g.Channels)}
+}
+// A short code is only an enrollment credential, not an API bearer.
+// One globally counted window per service, including simultaneous requests.
+const webCodeLifetime=2*time.Minute
+const webCodeAttempts=5
+func newWebCodeSession(g serviceGrant,check batchCheck)(*webSession,string,error){
+	n,err:=rand.Int(rand.Reader,big.NewInt(100000000));if err!=nil{return nil,"",err}
+	code:=fmt.Sprintf("%08d",n.Int64())
+	w:=newWebSession(g,[32]byte{},check)
+	w.codeHash=sha256.Sum256([]byte(code));w.codeUntil=time.Now().Add(webCodeLifetime)
+	return w,code,nil
+}
+func(w *webSession) redeem(code string,now time.Time)(string,error){
+	w.mu.Lock();defer w.mu.Unlock()
+	if w.codeHash==([32]byte{})||!now.Before(w.codeUntil)||w.codeAttempts>=webCodeAttempts{return "",errServiceGrant}
+	w.codeAttempts++
+	h:=sha256.Sum256([]byte(code))
+	valid:=len(code)==8
+	for _,c:=range code{if c<'0'||c>'9'{valid=false}}
+	if !valid||subtle.ConstantTimeCompare(h[:],w.codeHash[:])!=1{
+		if w.codeAttempts>=webCodeAttempts{clear(w.codeHash[:])}
+		return "",errServiceGrant
+	}
+	clear(w.codeHash[:])
+	token,hash,err:=newServiceToken();if err!=nil{return "",err}
+	w.hash=hash
+	return token,nil
+}
+func(w *webSession) authorized(r *http.Request)bool{
+	w.mu.Lock();hash:=w.hash;w.mu.Unlock()
+	return hash!=([32]byte{})&&serviceAuthorized(r,hash)
 }
 type webEntry struct{
 	ID string `json:"id"`
@@ -140,8 +179,25 @@ func(w *webSession) handler(host string)http.Handler{
 				rw.Header().Set("Content-Type",mime[asset]);_,_=rw.Write(data);return
 			}
 		}
-		if !serviceAuthorized(r,w.hash)||w.check(r.Context())!=nil{http.Error(rw,"session or grant unavailable",403);return}
+		if r.Method=="POST"&&r.URL.Path=="/api/session"{
+			var req struct{Code string `json:"code"`}
+			if r.Header.Get("Origin")!="http://"+host||serviceDecode(rw,r,&req,128)!=nil||w.check(r.Context())!=nil{http.Error(rw,"session unavailable",403);return}
+			token,err:=w.redeem(req.Code,time.Now());if err!=nil{http.Error(rw,"session unavailable",403);return}
+			serviceJSON(rw,map[string]string{"token":token});return
+		}
+		if !w.authorized(r)||w.check(r.Context())!=nil{http.Error(rw,"session or grant unavailable",403);return}
 		select{case w.slots<-struct{}{}:defer func(){<-w.slots}();default:http.Error(rw,"busy",429);return}
+		if r.Method=="GET"&&r.URL.Path=="/api/queue"{
+			serviceJSON(rw,w.queueList());return
+		}
+		if r.Method=="POST"&&(r.URL.Path=="/api/queue/start"||r.URL.Path=="/api/queue/stop"){
+			var req struct{ID string `json:"id"`}
+			if serviceDecode(rw,r,&req,256)!=nil||!validQueueID(req.ID)||r.Header.Get("Origin")!="http://"+host{http.Error(rw,"invalid queue selection",400);return}
+			var err error
+			if r.URL.Path=="/api/queue/start"{err=w.queueStart(r.Context(),req.ID)}else{err=w.queueStop(req.ID)}
+			if err!=nil{http.Error(rw,"queue operation refused",409);return}
+			serviceJSON(rw,map[string]bool{"accepted":true});return
+		}
 		if r.Method=="GET"&&r.URL.Path=="/api/files"{
 			entries,err:=w.catalog(r.Context());if err!=nil{http.Error(rw,"catalog refused",409);return}
 			serviceJSON(rw,struct{Entries []webEntry `json:"entries"`; Upload bool `json:"upload"`; Limit int `json:"limit"`; Expires int64 `json:"expires"`}{entries,w.grant.Inbox!=nil,webFileLimit,w.grant.Expires});return
@@ -159,5 +215,7 @@ func(w *webSession) handler(host string)http.Handler{
 }
 func(w *webSession) run(ctx context.Context,l net.Listener)error{
 	ctx,stop:=watchServiceGrant(ctx,w.check);defer stop()
+	w.serviceCtx=ctx
+	defer w.drainQueue()
 	return serveLocal(ctx,l,w.handler(l.Addr().String()))
 }

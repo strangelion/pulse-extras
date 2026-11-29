@@ -184,6 +184,7 @@ const Instance = struct {
                 }
             }
         }
+        if (self.task.request.mode == .owner_control and prompt == 0 and std.mem.startsWith(u8, message, "{")) useful = "";
         useful = worker_messages.localize(useful);
         if (!self.service_running and state == .running and canClassifyService(self.active_service, &snap)) {
             self.service_running = true;
@@ -542,6 +543,10 @@ const Instance = struct {
     }
 
     fn rememberTerminal(self: *Instance, state: task_mod.State, message: []const u8) void {
+        if (self.task.request.mode == .owner_control) {
+            self.set("owner-result", if (state == .completed) message else "后台请求失败或结果不确定。请查询状态。");
+            return;
+        }
         if (state == .completed) {
             switch (self.task.request.mode) {
                 .interfaces => {
@@ -647,6 +652,32 @@ const Instance = struct {
             if (current.len == 0) self.suggestName("routed-alias");
         } else self.set("routed-pair-input", "");
         share_desktop_show_section(if (visible) "routed-pair-card" else "pairing-card");
+    }
+
+    fn startOwnerControl(self: *Instance, action: []const u8) !void {
+        if (!managed.configured() or self.task.occupied()) return error.State;
+        const request = try std.heap.page_allocator.create(managed.Request);
+        defer std.heap.page_allocator.destroy(request);
+        @memcpy(std.mem.asBytes(request), std.mem.asBytes(&initial_request));
+        defer request.clearRemoteCredentials();
+        defer self.set("owner-token", "");
+        request.mode = .owner_control;
+        try request.source.set(action);
+        try self.readField("owner-endpoint", &request.peer);
+        try self.readField("owner-token", &request.remote_password);
+        if (!std.mem.eql(u8, action, "status")) try self.readField("owner-grant", &request.paired);
+        try request.validate();
+        try self.task.start(request, 0);
+        self.active_service = null;
+        self.service_running = false;
+        self.popup_shown = false;
+        self.shown_prompt = 0;
+        self.set("owner-result", "");
+        self.set("status", "正在请求本机后台服务…");
+        self.set("idle", "false");
+        self.set("ui-idle", "false");
+        self.set("busy", "true");
+        self.set("confirm", "false");
     }
 
     fn chooseRemoteChild(self: *Instance) !void {
@@ -1189,12 +1220,25 @@ const Instance = struct {
         queue_and_services[1] = view.text("queue-help", "队列保存在私有身份目录。留空 ID 分页查看或运行全部待发任务；每页 20 条，使用列表偏移。放弃需指定 ID。结果不确定时先检查接收端。", "caption");
         queue_and_services[2] = view.grid("queue-actions", queue_actions);
         queue_and_services[3] = view.bound("batch-inventory", "state.inventory");
-        const advanced_content = try temporary.alloc(ui.Node, 5);
+        const owner_fields = try temporary.alloc(view.FieldNodes, 3);
+        for (owner_fields) |*f| f.* = .{};
+        const owner_nodes = try temporary.alloc(ui.Node, 8);
+        owner_nodes[0] = view.text("owner-help", "先在本机启动独立 Share owner；输入其回环地址及控制令牌（仅本次使用）。网页使用另行签发的 8 位码。", "caption");
+        owner_nodes[1] = owner_fields[0].buildCustom("owner-endpoint-field", "owner-endpoint-label", "owner-endpoint", "后台地址 127.0.0.1:端口");
+        owner_nodes[2] = owner_fields[1].buildCustom("owner-token-field", "owner-token-label", "owner-token", "本机控制令牌");
+        owner_fields[1].children[1] = view.input("owner-token", true);
+        owner_nodes[3] = owner_fields[2].buildCustom("owner-grant-field", "owner-grant-label", "owner-grant", "已保存授权名称");
+        owner_nodes[4] = view.button("查询后台状态", "share-owner-status", "standard", "state.idle");
+        owner_nodes[5] = view.button("启动指定服务", "share-owner-start", "standard", "state.idle");
+        owner_nodes[6] = view.button("停止指定服务", "share-owner-stop", "standard", "state.idle");
+        owner_nodes[7] = view.bound("owner-result-text", "state.owner-result");
+        const advanced_content = try temporary.alloc(ui.Node, 6);
         advanced_content[0] = view.text("advanced-heading", "高级操作", "section");
         advanced_content[1] = view.group("advanced-pair-card", "高级配对", advanced_pair);
         advanced_content[2] = view.group("transport-card", "组网与 QUIC", transport);
         advanced_content[3] = view.group("batch-card", "批量与内容类型", batch_options);
         advanced_content[4] = view.group("queue-card", "队列与服务", queue_and_services);
+        advanced_content[5] = view.group("owner-card", "本机后台服务", owner_nodes);
         return advanced_content;
     }
 
@@ -1317,6 +1361,10 @@ const Instance = struct {
 
 fn command(self: *Instance, name: []const u8) void {
     if (std.mem.eql(u8, name, "share-export-diagnostics")) return self.exportDiagnostics();
+    if (std.mem.eql(u8, name, "share-owner-status") or std.mem.eql(u8, name, "share-owner-start") or std.mem.eql(u8, name, "share-owner-stop")) {
+        self.startOwnerControl(name["share-owner-".len..]) catch |err| self.reportError(err);
+        return;
+    }
     if (serviceFor(name)) |service| {
         if (self.active_service == service and self.task.occupied()) {
             self.task.cancel();

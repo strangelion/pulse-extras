@@ -106,7 +106,7 @@ func serviceCLI(ctx context.Context,c console,args []string)error{
 		if r.URL.Path=="/status"&&r.Method=="GET"{jobs,lanes:=owner.status();serviceJSON(w,struct{Jobs []ownerStatus `json:"jobs"`; Lanes int `json:"lanes"`}{jobs,lanes});return}
 		if r.Method!="POST"||(r.URL.Path!="/start"&&r.URL.Path!="/stop"){http.NotFound(w,r);return}
 		var req struct{Name string `json:"name"`}
-		if serviceDecode(w,r,&req,256)!=nil||!validGrantName(req.Name){http.Error(w,"invalid request",400);return}
+		if serviceDecode(w,r,&req,256)!=nil||!validOwnerControlName(req.Name,r.URL.Path=="/stop"){http.Error(w,"invalid request",400);return}
 		if r.URL.Path=="/stop"{if owner.stop(req.Name)!=nil{http.Error(w,"not active",409);return};serviceJSON(w,map[string]bool{"stopping":true});return}
 		result,err:=owner.start(req.Name);if err!=nil{http.Error(w,"grant or resource admission refused",409);return}
 		serviceJSON(w,result)
@@ -114,7 +114,7 @@ func serviceCLI(ctx context.Context,c console,args []string)error{
 	return serveLocal(ctx,l,h)
 }
 func serviceControlCLI(ctx context.Context,c console,args []string)error{
-	if runtime.GOOS!="windows"||isManaged(ctx){return errServiceGrant}
+	if runtime.GOOS!="windows"{return errServiceGrant}
 	f:=flags("service-control")
 	endpoint:=f.String("owner","","numeric loopback owner address")
 	action:=f.String("action","status","status, start or stop")
@@ -122,8 +122,14 @@ func serviceControlCLI(ctx context.Context,c console,args []string)error{
 	if err:=noExtra(f,args);err!=nil{return err}
 	host,err:=loopbackEndpoint(*endpoint);if err!=nil{return err}
 	if *action!="status"&&*action!="start"&&*action!="stop"{return errServiceGrant}
-	if *action!="status"&&!validGrantName(*name){return errServiceGrant}
-	token,err:=c.prompt("Enter local owner control token (not the browser token):");if err!=nil||len(token)!=64{return errServiceGrant}
+	if *action!="status"&&!validOwnerControlName(*name,*action=="stop"){return errServiceGrant}
+	prompt:="Enter local owner control token (not the browser token):"
+	if isManaged(ctx){
+		if *action!="status"{answer,err:=c.prompt("OFFER explicitly "+*action+" the named local service? Enter yes:");if err!=nil||answer!="yes"{return errServiceGrant}}
+		prompt="OWNERINPUT"
+	}
+	token,err:=c.prompt(prompt);if err!=nil||len(token)!=64{return errServiceGrant}
+	if _,err:=hex.DecodeString(token);err!=nil{return errServiceGrant}
 	method:="GET";var body io.Reader
 	if *action!="status"{method="POST";b,_:=json.Marshal(map[string]string{"name":*name});body=bytes.NewReader(b)}
 	req,err:=http.NewRequestWithContext(ctx,method,"http://"+host+"/"+*action,body);if err!=nil{return err}
@@ -132,6 +138,6 @@ func serviceControlCLI(ctx context.Context,c console,args []string)error{
 	defer client.CloseIdleConnections()
 	resp,err:=client.Do(req);req.Header.Del("Authorization");if err!=nil{return err};defer resp.Body.Close()
 	if resp.StatusCode!=200{return errServiceGrant}
-	data,err:=io.ReadAll(io.LimitReader(resp.Body,8193));if err!=nil||len(data)>8192{return errServiceGrant}
+	data,err:=io.ReadAll(io.LimitReader(resp.Body,2801));if err!=nil||len(data)>2800{return errServiceGrant}
 	fmt.Println(string(data));return nil
 }

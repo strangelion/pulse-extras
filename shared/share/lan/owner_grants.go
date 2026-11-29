@@ -43,6 +43,7 @@ type serviceGrant struct{
 	Clipboard string `json:"clipboard,omitempty"`
 	Roots []serviceRoot `json:"roots,omitempty"`
 	Inbox *serviceRoot `json:"inbox,omitempty"`
+	Queue []serviceQueue `json:"queue,omitempty"`
 }
 func validGrantName(s string)bool{
 	if len(s)==0||len(s)>32{return false}
@@ -54,12 +55,12 @@ func grantPurpose(name string)string{return "pulse-share/service-grant/v1/"+name
 func grantReceiver(kind string)bool{return kind=="directory"||kind=="clipboard-receive"||kind=="clipboard-duplex-listen"}
 func grantClipboard(kind string)bool{return strings.HasPrefix(kind,"clipboard-")}
 func(g serviceGrant) validate(now time.Time)error{
-	if g.Version!=1||!validGrantName(g.Name)||g.Local==([32]byte{})||g.Expires<=now.Unix()||g.Expires>now.Add(7*24*time.Hour).Unix()||g.Channels<1||g.Channels>32||len(g.Roots)>maxServiceRoots{return errServiceGrant}
+	if g.Version!=1||!validGrantName(g.Name)||g.Local==([32]byte{})||g.Expires<=now.Unix()||g.Expires>now.Add(7*24*time.Hour).Unix()||g.Channels<1||g.Channels>32||len(g.Roots)>maxServiceRoots||len(g.Queue)>16{return errServiceGrant}
 	switch g.Kind{
 	case "web":
-		if g.Channels>2||g.Label!=""||g.Peer!=([32]byte{})||g.Bind!=""||g.Endpoint!=""||g.Port!=0||g.AllowedSource!=""||g.QUIC||g.Routed||g.Clipboard!=""||(len(g.Roots)==0&&g.Inbox==nil){return errServiceGrant}
+		if g.Channels>2||g.Label!=""||g.Peer!=([32]byte{})||g.Bind!=""||g.Endpoint!=""||g.Port!=0||g.AllowedSource!=""||g.QUIC||g.Routed||g.Clipboard!=""||(len(g.Roots)==0&&g.Inbox==nil&&len(g.Queue)==0){return errServiceGrant}
 	case "directory","clipboard-send","clipboard-receive","clipboard-duplex-connect","clipboard-duplex-listen":
-		if !validPeerName(g.Label)||g.Peer==([32]byte{})||g.Peer==g.Local||g.Bind==""||g.Inbox!=nil{return errServiceGrant}
+		if !validPeerName(g.Label)||g.Peer==([32]byte{})||g.Peer==g.Local||g.Bind==""||g.Inbox!=nil||len(g.Queue)!=0{return errServiceGrant}
 		if grantReceiver(g.Kind){if g.Port==0||g.Endpoint!=""||g.Routed!=(g.AllowedSource!=""){return errServiceGrant}}else if g.Port!=0||g.Endpoint==""||g.AllowedSource!=""{return errServiceGrant}
 		if g.Kind=="directory"{if len(g.Roots)==0||g.Clipboard!=""{return errServiceGrant}}else{
 			if len(g.Roots)!=0||g.Channels!=1{return errServiceGrant}
@@ -67,6 +68,8 @@ func(g serviceGrant) validate(now time.Time)error{
 		}
 	default:return errServiceGrant
 	}
+	seen:=make(map[string]bool)
+	for _,q:=range g.Queue{if !validQueueID(q.ID)||q.Digest==([32]byte{})||seen[q.ID]{return errServiceGrant};seen[q.ID]=true}
 	for _,r:=range g.Roots{if !filepath.IsAbs(r.Path)||r.ID==""||len(r.Path)>2047||len(r.ID)>128{return errServiceGrant}}
 	if g.Inbox!=nil&&(!filepath.IsAbs(g.Inbox.Path)||g.Inbox.ID==""||len(g.Inbox.Path)>2047||len(g.Inbox.ID)>128){return errServiceGrant}
 	return nil
@@ -142,6 +145,7 @@ func serviceGrantCLI(ctx context.Context,c console,op string,args []string)error
 	typ:=f.String("clipboard","","text or image")
 	roots:=f.String("roots","","explicit | separated fixed directories")
 	inbox:=f.String("inbox","","existing separate private upload inbox")
+	queueIDsRaw:=f.String("queue-ids","","explicit | separated pending local outbox job IDs")
 	hours:=f.Int("hours",24,"authorization lifetime (1..168 hours)")
 	if err:=noExtra(f,args);err!=nil{return err}
 	root,err:=storeRoot(*store);if err!=nil||auditPrivateDirectory(root)!=nil{return errServiceGrant}
@@ -167,6 +171,12 @@ func serviceGrantCLI(ctx context.Context,c console,op string,args []string)error
 		for _,r:=range selected{v,err:=captureServiceRoot(r.path,root,false);if err!=nil{return err};g.Roots=append(g.Roots,v)}
 	}
 	if *inbox!=""{v,err:=captureServiceRoot(*inbox,root,true);if err!=nil{return err};g.Inbox=&v}
+	if *queueIDsRaw!=""{
+		if g.Kind!="web"||len(*queueIDsRaw)>16*46{return errServiceGrant}
+		ids:=strings.Split(*queueIDsRaw,"|");if len(ids)>16{return errServiceGrant}
+		qroot,err:=queueRoot(root);if err!=nil{return err}
+		for _,qid:=range ids{q,err:=captureServiceQueue(qroot,root,qid,g.Local);if err!=nil{return err};g.Queue=append(g.Queue,q)}
+	}
 	if err:=g.validate(time.Now());err!=nil{return err}
 	if err:=checkGrantRoots(g,root);err!=nil{return err}
 	names,err:=listGrantNames(root);if err!=nil||len(names)>=maxServiceGrants{return errServiceGrant}
@@ -174,6 +184,7 @@ func serviceGrantCLI(ctx context.Context,c console,op string,args []string)error
 	fmt.Printf("Bind %q endpoint %q port %d allowed-source %q QUIC %t routed %t clipboard %q\n",g.Bind,g.Endpoint,g.Port,g.AllowedSource,g.QUIC,g.Routed,g.Clipboard)
 	for _,r:=range g.Roots{fmt.Printf("Read-only root %q\n",r.Path)}
 	if g.Inbox!=nil{fmt.Printf("Private upload inbox %q\n",g.Inbox.Path)}
+	for _,q:=range g.Queue{fmt.Printf("Explicit pending LAN queue job %s\n",q.ID)}
 	answer,err:=c.prompt("OFFER save exactly this grant (does not start a service)? Enter yes:");if err!=nil||answer!="yes"{return errServiceGrant}
 	if err:=ctx.Err();err!=nil{return err}
 	plain,err:=json.Marshal(g);if err!=nil{return err};defer clear(plain)

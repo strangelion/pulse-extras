@@ -76,7 +76,8 @@ func(o *serviceOwner) reserve(g serviceGrant,work func(context.Context)error)err
 }
 type ownerStart struct{
 	URL string `json:"url,omitempty"`
-	Token string `json:"token,omitempty"`
+	Code string `json:"code,omitempty"`
+	CodeSeconds int `json:"code_seconds,omitempty"`
 }
 func(o *serviceOwner) start(name string)(ownerStart,error){
 	g,digest,err:=loadServiceGrant(o.store,name);if err!=nil{return ownerStart{},err}
@@ -84,12 +85,12 @@ func(o *serviceOwner) start(name string)(ownerStart,error){
 	check:=func(ctx context.Context)error{return checkServiceRecord(ctx,o.store,g,digest,id)}
 	if err:=check(o.ctx);err!=nil{return ownerStart{},err}
 	if g.Kind=="web"{
-		token,hash,err:=newServiceToken();if err!=nil{return ownerStart{},err}
+		w,code,err:=newWebCodeSession(g,check);if err!=nil{return ownerStart{},err}
+		w.owner=o
 		l,err:=net.Listen("tcp4","127.0.0.1:0");if err!=nil{return ownerStart{},err}
-		w:=newWebSession(g,hash,check)
 		err=o.reserve(g,func(ctx context.Context)error{return w.run(ctx,l)})
 		if err!=nil{l.Close();return ownerStart{},err}
-		return ownerStart{URL:"http://"+l.Addr().String()+"/",Token:token},nil
+		return ownerStart{URL:"http://"+l.Addr().String()+"/",Code:code,CodeSeconds:int(webCodeLifetime.Seconds())},nil
 	}
 	b,err:=bindLocalMode(g.Bind,g.Routed);if err!=nil{return ownerStart{},err}
 	var addr netip.AddrPort

@@ -6,7 +6,7 @@ const config = @import("share_config");
 const raw = @import("pulse_raw");
 const task_progress = @import("pulse_task_progress");
 
-pub const Mode = enum { discover, send, receive, identity_init, identity_show, peer_add, peer_list, peer_revoke, private_init, recovery_list, interfaces, pair_host, pair_join, device_prepare };
+pub const Mode = enum { discover, send, receive, identity_init, identity_show, peer_add, peer_list, peer_revoke, private_init, recovery_list, interfaces, pair_host, pair_join, device_prepare, owner_control };
 pub const Field = struct {
     bytes: [2048]u8 = @splat(0),
     len: usize = 0,
@@ -71,6 +71,13 @@ pub const Request = struct {
     }
 
     pub fn validate(self: *const Request) !void {
+        if (self.mode == .owner_control) {
+            if (self.peer.len == 0 or self.remote_password.len != 64 or self.batch or self.routed or self.quic or self.remote_user.len != 0) return error.InvalidInput;
+            for (self.remote_password.slice()) |ch| if (!((ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f'))) return error.InvalidInput;
+            if (!std.mem.eql(u8, self.source.slice(), "status") and !std.mem.eql(u8, self.source.slice(), "start") and !std.mem.eql(u8, self.source.slice(), "stop")) return error.InvalidInput;
+            if (!std.mem.eql(u8, self.source.slice(), "status") and (self.paired.len == 0 or self.paired.len > 64)) return error.InvalidInput;
+            return;
+        }
         if (self.sync_duplex and (!self.sync_clipboard or !self.batch or (self.mode != .send and self.mode != .receive))) return error.InvalidInput;
         const has_auth = self.remote_user.len != 0 or self.remote_password.len != 0;
         const account_only = self.remote_credential_mode == .saved or self.remote_credential_mode == .delete;
@@ -515,6 +522,16 @@ const Output = struct {
             }
             return;
         }
+        if (std.mem.eql(u8, line, "OWNERINPUT")) {
+            if (request.mode != .owner_control or request.remote_password.len != 64 or self.remote_input_sent or self.waiting or cancelled(ctx)) return error.OutputProtocol;
+            if (!std.mem.eql(u8, request.source.slice(), "status") and (self.generation != 1 or decisions.answer.load(.acquire) != 3)) return error.OutputProtocol;
+            self.remote_input_sent = true;
+            var secret: [65]u8 = undefined;
+            defer @memset(&secret, 0);
+            @memcpy(secret[0..64], request.remote_password.slice());
+            secret[64] = '\n';
+            return writeAnswer(input, &secret);
+        }
         if (std.mem.eql(u8, line, "REMOTEINPUT")) {
             if (request.remote_source.len == 0 or request.remote_user.len == 0 or self.remote_input_sent or self.waiting or cancelled(ctx)) return error.OutputProtocol;
             // Only after the user approved the preceding remote fetch prompt.
@@ -677,6 +694,7 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
         .pair_host => "pair-host",
         .pair_join => "pair-join",
         .device_prepare => "device-prepare",
+        .owner_control => "service-control",
         else => @tagName(request.mode),
     });
     switch (request.mode) {
@@ -698,6 +716,11 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
     }
     switch (request.mode) {
         .discover, .interfaces => {},
+        .owner_control => {
+            try command.pair("--owner", request.peer.slice());
+            try command.pair("--action", request.source.slice());
+            if (request.paired.len != 0) try command.pair("--name", request.paired.slice());
+        },
         .device_prepare => {
             try command.pair("--store", request.store.slice());
             try command.pair("--spool", request.spool.slice());
@@ -1037,5 +1060,24 @@ test "WebDAV listing is local and bounded" {
     try std.testing.expectError(error.InvalidInput, request.validate());
     request.remote_password = .{};
     try request.peer.set("127.0.0.1:12345");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+}
+
+test "owner control admission uses the separate secret input channel" {
+    const request = try std.testing.allocator.create(Request);
+    defer std.testing.allocator.destroy(request);
+    request.* = .{};
+    defer request.clearRemoteCredentials();
+    request.mode = .owner_control;
+    try request.peer.set("127.0.0.1:12345");
+    try request.source.set("status");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.remote_password.set("0123456789abcdef" ** 4);
+    try request.validate();
+    try request.source.set("start");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.paired.set("local-web");
+    try request.validate();
+    try request.source.set("arbitrary");
     try std.testing.expectError(error.InvalidInput, request.validate());
 }

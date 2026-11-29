@@ -118,14 +118,15 @@ func queueEnqueue(ctx context.Context,root,store string,j queuedBatch)error{
 	fmt.Println("QUEUE",j.ID,"pending")
 	return nil
 }
-func runQueuedBatch(ctx context.Context,root,store string,j queuedBatch)error{
+func runQueuedBatch(ctx context.Context,root,store string,j queuedBatch)error{return runQueuedBatchChecked(ctx,root,store,j,nil)}
+func runQueuedBatchChecked(ctx context.Context,root,store string,j queuedBatch,extra batchCheck)error{
 	dir:=filepath.Join(root,j.ID)
 	if err:=ctx.Err();err!=nil{return err}
 	b,err:=bindLocalMode(j.Bind,j.Routed);if err!=nil{return err}
 	addr,err:=b.peer(j.Endpoint);if err!=nil{return err}
 	id,err:=loadStoredIdentity(store);if err!=nil{return err}
 	if id.pin!=j.Local{return errors.New("queued local identity changed")}
-	check:=func(ctx context.Context)error{return batchGrant(ctx,store,j.Label,id,j.Peer)}
+	check:=func(ctx context.Context)error{if extra!=nil{if err:=extra(ctx);err!=nil{return err}};return batchGrant(ctx,store,j.Label,id,j.Peer)}
 	if err=check(ctx);err!=nil{return err}
 	s,err:=scanBatch(ctx,strings.Split(j.Sources,"|"));if err!=nil{return err}
 	wire,err:=s.m.Encode();if err!=nil{return err}
@@ -134,6 +135,7 @@ func runQueuedBatch(ctx context.Context,root,store string,j queuedBatch)error{
 	link,err:=openBatchSender(ctx,b,addr,id,j.Peer,j.QUIC)
 	if err!=nil{return err} // no offer sent, remains pending
 	defer link.close()
+	if err=check(ctx);err!=nil{return err}
 	if err=markQueue(dir,"started");err!=nil{return err}
 	fmt.Println("QUEUE",j.ID,"started")
 	if err=batchSend(ctx,link,s,sharecore.Files,j.Peer,limit,check);err!=nil{
