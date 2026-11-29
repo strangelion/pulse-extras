@@ -14,7 +14,7 @@ const source = @import("vcs_native_source");
 const commands = @import("pulse_commands");
 const context = @import("pulse_context");
 const mount = @import("pulse_ui_mount");
-const owner_timer = @import("owner_timer.zig");
+const owner_timer = @import("pulse_owner_timer");
 const project_route = @import("project_route.zig");
 const settings_mod = @import("settings.zig");
 const vcs_panel = @import("vcs_panel");
@@ -629,7 +629,7 @@ fn activate(raw: ?*anyopaque) callconv(.c) abi.Status {
 fn deactivate(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
     self.poll_enabled = false;
-    self.timer.close();
+    self.timer.close() catch |err| diag.status("vcs-owner-timer-close-failed", @intFromError(err));
     if (self.settings) |settings| settings.close() catch |err| diag.status("vcs-settings-deactivate", @intFromError(err));
     self.stop() catch |err| {
         diag.status("vcs-deactivate-failed", @intFromError(err));
@@ -642,7 +642,10 @@ fn destroy(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
     self.menu_accepting = false;
     self.poll_enabled = false;
-    self.timer.close();
+    self.timer.close() catch |err| {
+        diag.status("vcs-owner-timer-destroy-failed", @intFromError(err));
+        return;
+    };
     if (self.settings) |settings| settings.retireAtHostDestroy();
     if (self.menu_id != 0) {
         if (self.menu_table) |table| {
