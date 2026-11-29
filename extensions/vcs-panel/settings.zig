@@ -707,7 +707,7 @@ const Content = struct {
             var empty = ui.node(ui.NodeKind.empty_state);
             empty.id = abi.view("settings.project.empty");
             empty.text = .{ .present = 1, .value = abi.view(tr(lang, "No matching projects", "没有匹配项目")) };
-            empty.detail = .{ .present = 1, .value = abi.view(tr(lang, "Add a project below (up to 64 records) or clear your search filter.", "请在下方添加项目（最多 64 项）或清空搜索词。")) };
+            empty.message = .{ .present = 1, .value = abi.view(tr(lang, "Add a project below (up to 64 records) or clear your search filter.", "请在下方添加项目（最多 64 项）或清空搜索词。")) };
             list_items[list_len] = empty;
             list_len += 1;
         }
