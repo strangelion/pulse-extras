@@ -93,18 +93,19 @@ fn countUsableTray(snapshot_ptr: [*c]const raw.PulseTraySnapshot) u32 {
     return usable;
 }
 
-fn selectFromTraySnapshot(snapshot_ptr: [*c]const raw.PulseTraySnapshot, buffer: []u8) handoff.Selection {
-    if (snapshot_ptr == null) return .{};
+fn selectFromTraySnapshot(snapshot_ptr: [*c]const raw.PulseTraySnapshot, buffer: []u8) error{InvalidSelection}!handoff.Selection {
+    if (snapshot_ptr == null) return error.InvalidSelection;
     const snap = snapshot_ptr.*;
-    if (snap.size < @sizeOf(raw.PulseTraySnapshot) or snap.entry_count == 0 or snap.entries == null) return .{};
+    if (snap.size < @sizeOf(raw.PulseTraySnapshot)) return error.InvalidSelection;
+    if (snap.entry_count == 0) return .{};
+    if (snap.entries == null) return error.InvalidSelection;
     const entries: [*]const raw.PulseTrayEntry = @ptrCast(snap.entries);
     var len: usize = 0;
     var count: u32 = 0;
     var first_is_folder = false;
     for (entries[0..snap.entry_count]) |*entry| {
         const path = usableTrayEntry(entry) orelse continue;
-        if (count >= 64) break;
-        if (std.mem.indexOfScalar(u8, path, '|') != null or path.len + len + 1 >= buffer.len) continue;
+        if (count >= 64 or !handoff.validPath(path) or path.len + len + 1 >= buffer.len) return error.InvalidSelection;
         if (count == 0) first_is_folder = (entry.flags & raw.PULSE_TRAY_ITEM_FOLDER) != 0;
         if (len != 0) {
             buffer[len] = '|';
@@ -125,19 +126,26 @@ fn selectFromTraySnapshot(snapshot_ptr: [*c]const raw.PulseTraySnapshot, buffer:
 const TrayReadContext = struct {
     buffer: []u8,
     selection: handoff.Selection = .{},
+    received: bool = false,
+    invalid: bool = false,
 };
 
 fn onTrayReadCallback(user: ?*anyopaque, snapshot: [*c]const raw.PulseTraySnapshot) callconv(.c) void {
     const ctx: *TrayReadContext = @ptrCast(@alignCast(user orelse return));
-    ctx.selection = selectFromTraySnapshot(snapshot, ctx.buffer);
+    ctx.received = true;
+    ctx.selection = selectFromTraySnapshot(snapshot, ctx.buffer) catch {
+        ctx.invalid = true;
+        return;
+    };
 }
 
-fn readTraySelection(self: *Instance, buffer: []u8) handoff.Selection {
-    const tray = self.tray orelse return .{};
-    const snapshot_fn = tray.snapshot orelse return .{};
+fn readTraySelection(self: *Instance, buffer: []u8) !handoff.Selection {
+    const tray = self.tray orelse return error.Unavailable;
+    const snapshot_fn = tray.snapshot orelse return error.Unavailable;
     var ctx: TrayReadContext = .{ .buffer = buffer };
     const status = snapshot_fn(tray.context, &onTrayReadCallback, &ctx);
-    if (status != abi.ok) return .{};
+    try host_mod.mapStatus(status);
+    if (!ctx.received or ctx.invalid) return error.InvalidSelection;
     return ctx.selection;
 }
 
@@ -208,7 +216,7 @@ fn onSettingsCommand(user: ?*anyopaque, page: u64, command: abi.StringView) call
     const id = abi.slice(command) orelse return;
     if (std.mem.eql(u8, id, settings_open)) {
         // Explicit settings launch never implicitly stages current tray files.
-        launchWithSelection(self, .{});
+        launchWithSelection(self, handoff.Selection{});
     } else if (std.mem.eql(u8, id, settings_refresh)) {
         if (self.tray) |tray| {
             const status = tray.snapshot.?(tray.context, &onTraySnapshot, self);
@@ -316,6 +324,11 @@ fn result(ctx: *const raw.PulseTaskContext, text: []const u8) void {
 fn launch(user: ?*anyopaque, value: [*c]const raw.PulseTaskContext) callconv(.c) raw.PulseTaskState {
     const self: *Instance = @ptrCast(@alignCast(user orelse return 4));
     if (value == null) return 4;
+    if (self.payload_len == 0) {
+        result(&value.*, "Share 选区无效、过大或已不可用，请重新选择文件");
+        diag.event("share-handoff-invalid");
+        return 4;
+    }
     managed.launchDesktop(desktop_digest.sha256, self.payload[0..self.payload_len], &value.*) catch |err| {
         result(&value.*, "无法打开 Share 窗口");
         diag.status("share-desktop-launch", @intFromError(err));
@@ -325,7 +338,7 @@ fn launch(user: ?*anyopaque, value: [*c]const raw.PulseTaskContext) callconv(.c)
     return 2;
 }
 
-fn launchWithSelection(self: *Instance, initial_selection: handoff.Selection) void {
+fn launchWithSelection(self: *Instance, initial_selection: ?handoff.Selection) void {
     if (!self.active) return;
     if (self.task == null) {
         const table = async_host.taskTable(self.host) catch |err| {
@@ -340,12 +353,13 @@ fn launchWithSelection(self: *Instance, initial_selection: handoff.Selection) vo
         if (!state.terminal()) return;
         task.releaseTerminal() catch return;
     }
-    var selection = initial_selection;
-    var preferences: [prefs.limit]u8 = undefined;
-    if (self.legacy.loaded) selection.preferences = self.legacy.saved.encode(&preferences) catch "";
-    self.payload_len = (selection.encode(&self.payload) catch blk: {
-        break :blk (handoff.Selection{ .preferences = selection.preferences }).encode(&self.payload) catch return;
-    }).len;
+    self.payload_len = 0;
+    if (initial_selection) |initial| {
+        var selection = initial;
+        var preferences: [prefs.limit]u8 = undefined;
+        if (self.legacy.loaded) selection.preferences = self.legacy.saved.encode(&preferences) catch "";
+        self.payload_len = (selection.encode(&self.payload) catch "").len;
+    }
     var descriptor = std.mem.zeroes(raw.PulseTaskDescriptor);
     descriptor.size = task_progress.descriptor_v1_size;
     descriptor.title = abi.view("打开 Pulse Share");
@@ -361,7 +375,10 @@ fn invoke(user: ?*anyopaque, _: commands.CommandId, snapshot: [*c]const commands
     var paths: [2048]u8 = undefined;
     var selection = selected(snapshot, &paths);
     if (selection.count == 0 and self.tray != null) {
-        selection = readTraySelection(self, &paths);
+        selection = readTraySelection(self, &paths) catch {
+            launchWithSelection(self, null);
+            return;
+        };
     }
     launchWithSelection(self, selection);
 }
@@ -370,8 +387,11 @@ fn invokeTray(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands.Se
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.active) return;
     var paths: [2048]u8 = undefined;
-    const selection = readTraySelection(self, &paths);
-    launchWithSelection(self, selection);
+    const selection = readTraySelection(self, &paths) catch {
+        launchWithSelection(self, null);
+        return;
+    };
+    launchWithSelection(self, if (selection.count == 0) null else selection);
 }
 
 fn statusOf(err: host_mod.Error) abi.Status {
@@ -579,7 +599,7 @@ test "selectFromTraySnapshot filters missing and in-flight entries and preserves
         .entries = &entries,
     };
     var buf: [2048]u8 = undefined;
-    const sel = selectFromTraySnapshot(&snap, &buf);
+    const sel = try selectFromTraySnapshot(&snap, &buf);
     try std.testing.expectEqual(@as(u32, 1), sel.count);
     try std.testing.expect(sel.single_file);
     try std.testing.expectEqualStrings("C:\\a.txt", sel.paths);
@@ -594,10 +614,20 @@ test "selectFromTraySnapshot filters missing and in-flight entries and preserves
         .total_bytes = 0,
         .entries = &dir_entry,
     };
-    const dir_sel = selectFromTraySnapshot(&dir_snap, &buf);
+    const dir_sel = try selectFromTraySnapshot(&dir_snap, &buf);
     try std.testing.expectEqual(@as(u32, 1), dir_sel.count);
     try std.testing.expect(!dir_sel.single_file);
     try std.testing.expectEqualStrings("C:\\folder", dir_sel.paths);
+    var extended = dir_entry;
+    extended[0].path = abi.view("\\\\?\\C:\\folder");
+    var extended_snap = dir_snap;
+    extended_snap.entries = &extended;
+    const extended_sel = try selectFromTraySnapshot(&extended_snap, &buf);
+    try std.testing.expectEqualStrings("\\\\?\\C:\\folder", extended_sel.paths);
+    var short: [4]u8 = undefined;
+    try std.testing.expectError(error.InvalidSelection, selectFromTraySnapshot(&extended_snap, &short));
+    extended[0].path = abi.view("\\\\?\\UNC\\server\\folder");
+    try std.testing.expectError(error.InvalidSelection, selectFromTraySnapshot(&extended_snap, &buf));
 }
 
 test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V1 hosts" {

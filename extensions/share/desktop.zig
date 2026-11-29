@@ -1446,9 +1446,13 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, flag, "--handoff")) {
             if (args.next()) |handle| {
                 const payload = managed.readHandoff(handle, &bytes) catch "";
-                if (payload.len != 0) selection = handoff.Selection.decode(payload) catch .{};
-                if (payload.len == 0) failure = "Pulse 选区读取失败，请在此窗口重新选择文件。";
-            }
+                if (payload.len != 0) {
+                    selection = handoff.Selection.decode(payload) catch blk: {
+                        failure = "Pulse 选区格式无效，请在此窗口重新选择文件。";
+                        break :blk .{};
+                    };
+                } else failure = "Pulse 选区读取失败，请在此窗口重新选择文件。";
+            } else failure = "Pulse 选区句柄缺失，请在此窗口重新选择文件。";
         } else failure = "启动参数无效，请在此窗口重新选择文件。";
     }
     var saved: [prefs.limit]u8 = undefined;

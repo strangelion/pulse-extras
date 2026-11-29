@@ -72,6 +72,10 @@ static int inspect_locked_node(const PulseUiModelNode *node, unsigned depth,
     unsigned *remaining, unsigned *locked, unsigned *check) {
     if (!node || depth > 32 || !*remaining || node->size != sizeof(*node)) return 0;
     --*remaining;
+    if (node->type == PULSE_UI_MODEL_BUTTON &&
+        (node->role.present || !node->kind.present ||
+         !(equals(node->kind.value, "standard") || equals(node->kind.value, "primary") ||
+           equals(node->kind.value, "danger") || equals(node->kind.value, "transparent")))) return 0;
     if (equals(node->id, "vcs.approval")) {
         if (!node->text.present ||
             !(equals(node->text.value, "Execution locked: production approval unavailable") ||

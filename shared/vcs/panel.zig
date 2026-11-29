@@ -362,10 +362,10 @@ pub const Content = struct {
         return node;
     }
 
-    fn makeButton(id: []const u8, label: []const u8, command: []const u8, role: ?[]const u8) ui.Node {
+    fn makeButton(id: []const u8, label: []const u8, command: []const u8, kind: ?[]const u8) ui.Node {
         var node = ui.button(label, command);
         node.id = abi.view(id);
-        if (role) |r| node.role = .{ .present = 1, .value = abi.view(r) };
+        if (kind) |k| node.kind = .{ .present = 1, .value = abi.view(k) };
         return node;
     }
 
@@ -1045,6 +1045,13 @@ test "model owns its text and never renders unknown counts as numeric zero" {
     try std.testing.expectEqualStrings("Workspace: repo", content.textFor("vcs.root").?);
     try std.testing.expectEqual(@as(u32, @intCast(content.top_len)), content.root.children.count);
     try std.testing.expect(content.len <= Content.capacity);
+}
+
+test "VCS panel buttons use the host kind field, never text role" {
+    const button = Content.makeButton("button.test", "Check", command_check, "primary");
+    try std.testing.expectEqual(@as(u32, 0), button.role.present);
+    try std.testing.expectEqual(@as(u32, 1), button.kind.present);
+    try std.testing.expectEqualStrings("primary", abi.slice(button.kind.value).?);
 }
 
 test "discovery phase offers cancel before a workspace and refresh after failure" {
