@@ -247,3 +247,7 @@ The optional effect mode now evaluates a real underdamped oscillator (damping ra
 ### S2 action catalog
 
 See packaged `ACTION-SDK.md`. The declaration SDK adds live local action discovery, exact-content consent, stable custom IDs and typed copy/select/refresh operations. Native panel exposes search, permission review/grant/revoke, enable/disable, bind, explicit invoke and export. Edit sources externally; the plugin never overwrites or deletes them. No arbitrary provider or script API is advertised. Actual host acceptance remains deferred.
+
+### S3 isolated Lua runtime
+
+Runtime definitions use `PULSE-SHELF-LUA/1` with reviewed source, allowed step names and approved worker SHA-256; the panel displays the exact capability list. Execute on click via one retained Pulse task. The packaged `pack_runtime.py` generates inert records and `RUNTIME-SDK.md` defines the versioned API. Isolated Lua returns a bounded plan; the owner checks grant, epoch, tray revision and selected IDs before actual broker operations. Independent process uses AppContainer with zero requested capabilities and private Job Object; no uncontained fallback. Runtime definitions use the 4096-byte catalog bound. Actual installed-host and isolation acceptance remain open.

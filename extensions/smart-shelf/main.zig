@@ -1776,7 +1776,7 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
 
 fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
-    if (!self.active or self.destroyed or self.panel == null) return;
+    if (!self.active or self.destroyed or self.runtime_committing or self.panel == null) return;
     if (event == 1) self.openWheel();
     if (event == 2) self.island.signal(4);
     if (event == 4) self.dragSelected();
@@ -1815,7 +1815,7 @@ fn onIslandDrop(user: ?*anyopaque, paths: [*]const abi.StringView, count: usize)
 
 fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32 {
     const self: *Instance = @ptrCast(@alignCast(user orelse return -1));
-    if (!self.active or self.destroyed or self.panel == null or self.reducer.surface == .hidden) return -1;
+    if (!self.active or self.destroyed or self.runtime_committing or self.panel == null or self.reducer.surface == .hidden) return -1;
     const layout = self.wheel_layout orelse return -1;
     if (event == 2) {
         const frame = self.scheduler.advance(native.nowMs());
@@ -1855,7 +1855,7 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
 
 fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
-    if (!self.active or self.destroyed or self.reducer.surface == .hidden) return;
+    if (!self.active or self.destroyed or self.runtime_committing or self.reducer.surface == .hidden) return;
     const panel = self.panel orelse return;
     if (panel.id != panel_id) return;
     const id = abi.slice(command) orelse return;
@@ -1987,7 +1987,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     catalog_job.close(&self.catalog_watch);
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or self.runtime_committing or timer_outcome == .callback_retained) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }
@@ -2500,4 +2500,51 @@ test "custom action requires exact grant, uses real clipboard provider and prese
     try std.testing.expectEqualStrings("user.copy-name", inst.wheel_config.inner[15]);
     try std.testing.expectEqual(catalog_mod.Result.refused, inst.invokeAction("user.copy-name"));
     try std.testing.expectEqual(@as(u32, 1), mock.copy_calls);
+}
+
+test "released Lua plans recheck digest, selection revision, permissions and cancellation before actual host calls" {
+    const entries = [_]raw.PulseTrayEntry{
+        .{ .item_id = 10, .batch_id = 1, .size_bytes = 50, .path = abi.view("C:\\work\\alpha.txt"), .name = abi.view("alpha.txt") },
+    };
+    var mock: MockHost = .{ .provide_tray = true, .tray_entries = &entries, .tray_revision = 7 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    inst.clipboard_writer = &MockHost.clipboardCapture;
+    inst.clipboard_ctx = &mock;
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+    const definition = "PULSE-SHELF-LUA/1\nuser.lua-demo\n1\nLua copy\nCopy display name\nTray\ncopy\ncopy.name\n" ++ ("0123456789abcdef" ** 4) ++ "\nreturn sdk.plan('copy.name')";
+    try inst.catalog.load("\x01" ++ definition ++ "\x00");
+    try std.testing.expect(inst.catalog_prefs.choose("C:\\actions"));
+    const entry = inst.catalog.find("user.lua-demo").?;
+    const digest = entry.digest;
+    try std.testing.expect(inst.catalog_prefs.authorize(digest));
+    try std.testing.expect(inst.runtime_work.prepare(entry.luaSource(), entry.lua_mask, entry.lua_worker, digest, inst.selection.count, inst.tray_view.items.len));
+    inst.runtime_ticket = inst.selection;
+    inst.runtime_epoch = inst.owner_epoch;
+    inst.runtime_revision = inst.tray_view.revision;
+    const denied = "PULSE-SHELF-RUNTIME-RESULT/1\ncopy.path\n";
+    @memcpy(inst.runtime_work.output[0..denied.len], denied);
+    inst.runtime_work.output_len = denied.len;
+    inst.finishRuntime(.completed, true);
+    try std.testing.expectEqual(@as(u32, 0), mock.copy_calls);
+    const output = "PULSE-SHELF-RUNTIME-RESULT/1\ncopy.name\n";
+    @memcpy(inst.runtime_work.output[0..output.len], output);
+    inst.runtime_work.output_len = output.len;
+    inst.finishRuntime(.completed, false);
+    try std.testing.expectEqual(@as(u32, 0), mock.copy_calls);
+    inst.runtime_revision += 1;
+    inst.finishRuntime(.completed, true);
+    try std.testing.expectEqual(@as(u32, 0), mock.copy_calls);
+    inst.runtime_revision = inst.tray_view.revision;
+    inst.catalog_prefs.revoke(digest);
+    inst.finishRuntime(.completed, true);
+    try std.testing.expectEqual(@as(u32, 0), mock.copy_calls);
+    try std.testing.expect(inst.catalog_prefs.authorize(digest));
+    inst.finishRuntime(.completed, true);
+    try std.testing.expectEqual(@as(u32, 1), mock.copy_calls);
+    try std.testing.expectEqualStrings("alpha.txt", mock.copied_buf[0..mock.copied_len]);
 }

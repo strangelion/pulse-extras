@@ -3,7 +3,7 @@
 This is the S2 declaration contract, not the isolated Lua execution API.
 Choose a local directory containing ordinary flat `*.shelf-action` files.
 UTF-8, LF or CRLF, exactly ten lines (optional final newline), at most
-1024 bytes per definition, at most 24 definitions, no nested discovery.
+4096 bytes per definition, at most 24 definitions, no nested discovery.
 Filename stems are ASCII letters/digits/underscore/hyphen, up to 64 bytes.
 Windows uses ordinary fixed-drive paths (no UNC, device, reparse point or
 hardlinked definition); directory length is bounded to 240 UTF-16 units
@@ -70,7 +70,7 @@ Provider availability: clipboard/selection and tray snapshot are real.
 Pulse Commands/Tasks do not expose arbitrary peer invocation or global task
 enumeration. Share/VCS calls, arbitrary file/network/script storage APIs
 require documented public provider contracts. S3 must negotiate this bounded
-allowlist via isolated Lua; the current Lua authoring helper remains inert.
+allowlist via isolated Lua; the legacy Lua authoring helper remains inert; live execution uses the distinct runtime contract.
 
 Code gates: schema/size/duplicate/permission tests, grant digest invalidation,
 stable bindings, local consent roundtrip, mock provider call and native
@@ -89,3 +89,7 @@ See `PULSE-SDK-BOUNDARIES.md` for all upstream interfaces, versions and methods.
 | search | name | host_search |
 
 Context copy uses the live loaded host directory or exactly one host selected path; copy collection is limited to one ordinary local selected path. Reveal/search use the currently selected tray item and validate the latched wheel selection when invoked from the wheel. `submitted` means host accepted a request, not final completion. SDK table availability is not authorization. Existing definitions remain compatible. Native query coverage is complete for the pinned published ABI; no arbitrary callback, raw pointer or unsupported script capability is exposed.
+
+## Live runtime
+
+The S3 runtime manifest uses `PULSE-SHELF-LUA/1`; see `RUNTIME-SDK.md`. Declarative definitions remain supported, and no portable profile carries consent. The Lua worker returns a bounded plan under AppContainer/Job Object isolation; the owner verifies the plan and exact grant/context again before execution. No raw ABI or interactive script RPC.
