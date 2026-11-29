@@ -133,6 +133,8 @@ const Instance = struct {
     market_detail: ?library.MarketDetail = null,
     // Session-only diagnostic. Never submit unknown remote content to the host.
     market_image_test: bool = false,
+    market_image_pending: bool = false,
+    market_image_source: library.PreviewSource = .{},
     market_browser_pending: bool = false,
     market_image_rejected: bool = false,
     market_outcome: library.MarketOutcome = .{},
@@ -615,10 +617,10 @@ fn fillMarket(instance: *const Instance, content: *Content) usize {
     );
     content.children[5] = captionLabel("market.notice", "官方图库 " ++ library.market_gallery_url ++ " · 素材许可请以来源页面的明确声明为准。");
     var count: usize = 6;
-    content.children[count] = styledAction("market.image-test", if (instance.market_image_rejected) "已回退文字" else if (instance.market_image_test) "关闭图片测试" else "离线图片测试", commands[77], !busy and !instance.market_image_rejected, "transparent", 144);
+    content.children[count] = styledAction("market.image-test", if (instance.market_image_rejected) "已回退文字" else if (instance.market_image_pending) "准备图片测试…" else if (instance.market_image_test) "关闭图片测试" else "离线图片测试", commands[77], instance.task_id == 0 and !instance.market_image_pending and !instance.market_image_rejected, "transparent", 144);
     count += 1;
     if (instance.market_image_test) {
-        content.children[count] = preview3Image("market.image-fixture", preview3_fixture, "SDK 测试图：蓝绿紫橙四格");
+        content.children[count] = preview3Image("market.image-fixture", instance.market_image_source.slice(), "SDK 测试图：蓝绿紫橙四格");
         count += 1;
         content.children[count] = action("market.image-fallback", "图片不可见？本次回退文字显示", commands[79], true);
         count += 1;
@@ -1404,7 +1406,7 @@ noinline fn fillSidePreview(instance: *const Instance, frame: *SidePreviewFrame)
         },
         .market => blk: {
             if (instance.market_image_test) {
-                frame.nodes[frame.line_count] = preview3Image("preview.market.img", preview3_fixture, "预览测试图");
+                frame.nodes[frame.line_count] = preview3Image("preview.market.img", instance.market_image_source.slice(), "预览测试图");
                 frame.line_count += 1;
             }
             if (instance.market_snapshot.result) |*result| {
@@ -1902,6 +1904,13 @@ fn readLibrary(user: ?*anyopaque, context: [*c]const raw.PulseTaskContext) callc
             return raw.PULSE_TASK_FAILED;
         };
         return raw.PULSE_TASK_COMPLETED;
+    }
+    if (instance.market_image_pending) {
+        library.preparePreviewDefault(config.runtime_sha256, preview3_fixture, &instance.market_image_source) catch |err| {
+            instance.work_error = err;
+            return raw.PULSE_TASK_FAILED;
+        };
+        return if (canceled(context[0].context) != 0) raw.PULSE_TASK_CANCELLED else raw.PULSE_TASK_COMPLETED;
     }
     if (instance.market_browser_pending) {
         library.openMarketGallery() catch |err| {
@@ -2421,6 +2430,18 @@ fn pollLibrary(instance: *Instance) void {
             instance.diagnostic_path_len = 0;
             instance.diagnostic_status = if (instance.work_error) |err| @errorName(err) else "诊断导出未确认";
         } else instance.diagnostic_status = "诊断已导出";
+        refresh(instance);
+        return;
+    }
+    if (instance.market_image_pending) {
+        instance.market_image_pending = false;
+        const ready = instance.task_state == raw.PULSE_TASK_COMPLETED and instance.work_done.load(.acquire) and instance.work_error == null and instance.market_image_source.len != 0;
+        instance.market_image_test = ready and instance.active and instance.section == .market;
+        if (!ready) {
+            instance.market_status = "无法准备本地测试图；保留文字显示";
+            if (instance.work_error) |err| diag.event(@errorName(err));
+        }
+        if (instance.active and instance.section == .library and !instance.library_loaded) startLibrary(instance, false);
         refresh(instance);
         return;
     }
@@ -3598,6 +3619,31 @@ fn startLibrary(instance: *Instance, capture_query: bool) void {
     refresh(instance);
 }
 
+fn startMarketImage(instance: *Instance) void {
+    if (!marketBrowserIdle(instance) or runtimeBusy(instance)) return;
+    const tasks = instance.tasks orelse return;
+    const create = tasks.create orelse return;
+    instance.market_image_pending = true;
+    instance.work_done.store(false, .release);
+    instance.work_error = null;
+    const descriptor: raw.PulseTaskDescriptor = .{
+        .size = task_progress.descriptor_v1_size,
+        .title = abi.view("准备本地图像测试"),
+        .type = abi.view("companion.market.image"),
+        .work = readLibrary,
+        .user = instance,
+    };
+    var id: u64 = 0;
+    if (create(tasks.context, &descriptor, &id) == abi.ok and id != 0) {
+        instance.task_id = id;
+        armTimer(instance);
+    } else {
+        instance.market_image_pending = false;
+        instance.market_status = "宿主拒绝图片测试任务";
+    }
+    refresh(instance);
+}
+
 fn openMarketGallery(instance: *Instance) void {
     if (!marketBrowserIdle(instance)) return;
     const tasks = instance.tasks orelse return;
@@ -3987,9 +4033,11 @@ fn onCommand(user: ?*anyopaque, panel: u64, command: abi.StringView) callconv(.c
             75 => startCustomProfile(instance),
             76 => startLocalDetail(instance),
             77 => {
-                if (instance.market_request != null or instance.market_image_rejected) return;
-                instance.market_image_test = !instance.market_image_test;
-                refresh(instance);
+                if (instance.task_id != 0 or instance.market_image_rejected) return;
+                if (instance.market_image_test) {
+                    instance.market_image_test = false;
+                    refresh(instance);
+                } else startMarketImage(instance);
             },
             78 => openMarketGallery(instance),
             79 => {
@@ -4919,6 +4967,9 @@ test "preview 3 image diagnostic is opt-in and uses verified field mapping" {
     var tree: ui.Tree = undefined;
     fill(instance, &content, &tree);
     try std.testing.expectEqual(@as(u32, 7), content.root.children.count);
+    const fixture_source = "file:C:\\cache\\fixture.png";
+    @memcpy(instance.market_image_source.bytes[0..fixture_source.len], fixture_source);
+    instance.market_image_source.len = fixture_source.len;
     instance.market_image_test = true;
     fill(instance, &content, &tree);
     try std.testing.expectEqual(@as(u32, 9), content.root.children.count);
@@ -4926,7 +4977,7 @@ test "preview 3 image diagnostic is opt-in and uses verified field mapping" {
     const image = &content.children[7];
     try std.testing.expectEqual(@as(u32, 44), image.type);
     try std.testing.expectEqual(@as(u32, @sizeOf(ui.Node)), image.size);
-    try std.testing.expectEqualStrings(preview3_fixture, abi.slice(image.glyph.value).?);
+    try std.testing.expectEqualStrings(fixture_source, abi.slice(image.glyph.value).?);
     try std.testing.expectEqualStrings("contain", abi.slice(image.kind.value).?);
     try std.testing.expectEqual(@as(i64, 64), image.min_height.value);
     try std.testing.expectEqual(@as(i64, 144), image.max_width.value);

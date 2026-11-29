@@ -461,6 +461,130 @@ pub fn importDefaultReported(runtime_hex: []const u8, helper_hex: []const u8, re
 pub const AssetDetailRequest = inventory.Record;
 pub const AssetDetail = local_import.Detail;
 
+const preview_cache_dir = "previews-v1";
+const preview_cache_limit = 64;
+pub const PreviewSource = struct {
+    bytes: [4096]u8 = @splat(0),
+    len: usize = 0,
+
+    pub fn slice(self: *const PreviewSource) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+fn validPreviewName(name: []const u8) bool {
+    if (name.len != 68 or !std.mem.endsWith(u8, name, ".png")) return false;
+    for (name[0..64]) |ch| {
+        if (!std.ascii.isDigit(ch) and !(ch >= 'a' and ch <= 'f')) return false;
+    }
+    return true;
+}
+
+fn previewFileSource(root: []const u8, name: []const u8, out: []u8) !usize {
+    // Pulse 1.0.62 accepts a plain drive-letter path, not a URL or an
+    // extended Win32 namespace. Do not blindly strip a namespace prefix.
+    if (root.len < 3 or !std.ascii.isAlphabetic(root[0]) or root[1] != ':' or root[2] != '\\' or
+        std.mem.indexOf(u8, root, "..") != null or std.mem.indexOfScalar(u8, root, 0) != null or
+        !validPreviewName(name)) return error.InvalidPreviewPath;
+    return (try std.fmt.bufPrint(out, "file:{s}\\" ++ preview_cache_dir ++ "\\{s}", .{ root, name })).len;
+}
+
+fn cachedPreviewMatches(io: std.Io, dir: std.Io.Dir, name: []const u8, png: []const u8) !bool {
+    const file = dir.openFile(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    defer file.close(io);
+    const info = try file.stat(io);
+    if (info.kind != .file or info.size != png.len) return error.InvalidPreviewCache;
+    var bytes: [3072]u8 = undefined;
+    if (try file.readPositionalAll(io, bytes[0..png.len], 0) != png.len or
+        !std.mem.eql(u8, bytes[0..png.len], png)) return error.InvalidPreviewCache;
+    return true;
+}
+
+// Called only while the verified private-root owner lease is held. No image
+// paths are taken from assets, remote metadata or user-entered strings.
+fn cachePreview(io: std.Io, private: [:0]const u16, source: []const u8, out: []u8) !usize {
+    const prefix = "data:image/png;base64,";
+    if (!std.mem.startsWith(u8, source, prefix)) return error.InvalidPreview;
+    const encoded = source[prefix.len..];
+    const decoder = std.base64.standard.Decoder;
+    var png: [3072]u8 = undefined;
+    const size = try decoder.calcSizeForSlice(encoded);
+    if (size < 33 or size > png.len) return error.InvalidPreview;
+    try decoder.decode(png[0..size], encoded);
+    if (!std.mem.eql(u8, png[0..8], &.{ 137, 80, 78, 71, 13, 10, 26, 10 })) return error.InvalidPreview;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(png[0..size], &digest, .{});
+    const name = std.fmt.bytesToHex(digest, .lower) ++ ".png";
+    var root_bytes: [4096]u8 = undefined;
+    const root_len = try std.unicode.utf16LeToUtf8(&root_bytes, private);
+    const root_path = root_bytes[0..root_len];
+    const uri_len = try previewFileSource(root_path, &name, out);
+    const root = try std.Io.Dir.openDirAbsolute(io, root_path, .{ .follow_symlinks = false });
+    defer root.close(io);
+    root.createDir(io, preview_cache_dir, .default_dir) catch |err| switch (err) {
+        error.PathAlreadyExists => {},
+        else => return err,
+    };
+    const dir = try root.openDir(io, preview_cache_dir, .{ .iterate = true, .follow_symlinks = false });
+    defer dir.close(io);
+    if (try cachedPreviewMatches(io, dir, &name, png[0..size])) return uri_len;
+
+    // Bound the persistent cache across restarts. Only delete a recognized
+    // regular cache entry; never traverse directories or follow links.
+    var iter = dir.iterate();
+    var count: usize = 0;
+    var victim: [68]u8 = undefined;
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .file or !validPreviewName(entry.name) or count >= preview_cache_limit)
+            return error.InvalidPreviewCache;
+        if (count == 0) @memcpy(&victim, entry.name);
+        count += 1;
+    }
+    if (count == preview_cache_limit) try dir.deleteFile(io, &victim);
+    // The content-derived name is not published until the exclusive writer
+    // closes. A failed write removes only the file this call created.
+    {
+        const file = try dir.createFile(io, &name, .{ .exclusive = true });
+        errdefer dir.deleteFile(io, &name) catch {};
+        defer file.close(io);
+        try file.writeStreamingAll(io, png[0..size]);
+    }
+    return uri_len;
+}
+
+pub fn preparePreviewDefault(runtime_hex: []const u8, source: []const u8, out: *PreviewSource) !void {
+    if (comptime builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    out.len = 0;
+    const digest = try parseDigest(runtime_hex);
+    var path: [1024]u16 = undefined;
+    const root = try packageRoot(&path);
+    var threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
+    defer threaded.deinit();
+    const owner = try std.heap.page_allocator.create(runtime.Owner);
+    @memcpy(std.mem.asBytes(owner), std.mem.asBytes(&initial_runtime_owner));
+    const outcome = blk: {
+        owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!usize, err);
+        const private = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!usize, err);
+        break :blk cachePreview(threaded.io(), private, source, &out.bytes);
+    };
+    owner.close() catch return error.CleanupFailed;
+    std.heap.page_allocator.destroy(owner);
+    out.len = try outcome;
+}
+
+test "preview source uses host-compatible absolute paths and content names" {
+    const name = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png";
+    var out: [4096]u8 = undefined;
+    const len = try previewFileSource("C:\\Users\\fixture", name, &out);
+    try std.testing.expectEqualStrings("file:C:\\Users\\fixture\\previews-v1\\" ++ name, out[0..len]);
+    try std.testing.expectError(error.InvalidPreviewPath, previewFileSource("\\\\?\\C:\\fixture", name, &out));
+    try std.testing.expectError(error.InvalidPreviewPath, previewFileSource("C:\\..\\fixture", name, &out));
+    try std.testing.expectError(error.InvalidPreviewPath, previewFileSource("C:\\fixture", "../other.png", &out));
+}
+
 pub fn describeDefault(runtime_hex: []const u8, helper_hex: []const u8, request: AssetDetailRequest, cancel: ImportCancel) !AssetDetail {
     if (comptime builtin.os.tag != .windows) return error.UnsupportedPlatform;
     const digest = try parseDigest(runtime_hex);
@@ -481,7 +605,15 @@ pub fn describeDefault(runtime_hex: []const u8, helper_hex: []const u8, request:
     const outcome = blk: {
         owner.open(root, digest, 1, 128 * 1024 * 1024) catch |err| break :blk @as(anyerror!AssetDetail, err);
         const private = openPrivateDefault(owner) catch |err| break :blk @as(anyerror!AssetDetail, err);
-        break :blk local_import.describeManaged(threaded.io(), owner, private, exe[0..len :0], helper_digest, request, cancel);
+        var detail = local_import.describeManaged(threaded.io(), owner, private, exe[0..len :0], helper_digest, request, cancel) catch |err| break :blk @as(anyerror!AssetDetail, err);
+        if (detail.preview_len != 0) {
+            var preview: PreviewSource = .{};
+            preview.len = cachePreview(threaded.io(), private, detail.previewSource(), &preview.bytes) catch 0;
+            @memset(&detail.preview, 0);
+            @memcpy(detail.preview[0..preview.len], preview.slice());
+            detail.preview_len = preview.len;
+        }
+        break :blk detail;
     };
     owner.close() catch return error.CleanupFailed;
     std.heap.page_allocator.destroy(owner);
