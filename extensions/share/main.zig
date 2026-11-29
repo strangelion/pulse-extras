@@ -696,15 +696,16 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             if (desc == null or out_id == null) return abi.error_argument;
             self.task_started += 1;
-            out_id.?.* = 77;
+            out_id.?.* = 76 + @as(u64, @intCast(self.task_started));
             return abi.ok;
         }
         fn taskCancel(_: ?*anyopaque, _: raw.PulseTaskId) callconv(.c) abi.Status {
             return abi.ok;
         }
-        fn taskGet(_: ?*anyopaque, _: raw.PulseTaskId, cb: raw.PulseTaskSnapshotFn, user: ?*anyopaque) callconv(.c) abi.Status {
+        fn taskGet(_: ?*anyopaque, id: raw.PulseTaskId, cb: raw.PulseTaskSnapshotFn, user: ?*anyopaque) callconv(.c) abi.Status {
             var snap = std.mem.zeroes(raw.PulseTaskSnapshot);
             snap.size = @sizeOf(raw.PulseTaskSnapshot);
+            snap.id = id;
             snap.state = raw.PULSE_TASK_COMPLETED;
             if (cb) |callback| callback(user, &snap);
             return abi.ok;
