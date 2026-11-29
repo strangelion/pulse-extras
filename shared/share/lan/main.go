@@ -161,9 +161,16 @@ func sender(ctx context.Context,c console,args []string) error {
 	routed:=f.Bool("routed",false,"explicit routed connection to a saved peer")
 	peer:=f.String("peer","","numeric receiver IP:port")
 	source:=f.String("source","","explicit local source file")
+	remoteSource:=f.String("remote-source","","explicit anonymous HTTPS/WebDAV file URL; no credentials or query")
+	sourceCache:=f.String("source-cache","","existing protected local spool for a remote source")
 	store:=f.String("store","","existing user-private device store")
 	paired:=f.String("paired","","explicit saved peer label")
 	if err:=noExtra(f,args);err!=nil{return err}
+	if *remoteSource!=""{
+		if !*batch||*sourceCache==""||*source!=""||*sources!=""||*queue!=""||*rootService||*syncClip||*clip!=""||*browse{
+			return errors.New("remote source requires an exclusive batch send and private cache")
+		}
+	}else if *sourceCache!=""{return errors.New("source cache requires a remote source")}
 	if *queue!=""{
 		if *rootService||*syncClip||*clip!=""||*browse{return errors.New("queue accepts only ordinary file selections")}
 		selected:=*sources;if selected==""{selected=*source}else if *source!=""{return errors.New("ambiguous queue source")}
@@ -184,6 +191,7 @@ func sender(ctx context.Context,c console,args []string) error {
 		if !*batch||*source!=""||*sources!=""||*browse{return errors.New("invalid clipboard sync options")}
 		return clipboardSyncCLI(ctx,c,b,addr,0,*store,*paired,*clip,*useQUIC,false)
 	}
+	if *remoteSource!=""{return sendRemoteBatchCLI(ctx,c,b,addr,*store,*paired,*remoteSource,*sourceCache,*useQUIC,*channels)}
 	if *batch{return sendBatchCLI(ctx,c,b,addr,*store,*paired,*source,*sources,*clip,*browse,*useQUIC,*channels)}
 	if *sources!=""||*clip!=""||*browse{return errors.New("content options require --batch")}
 	if err:=auditBatchSource(*source);err!=nil{return err}

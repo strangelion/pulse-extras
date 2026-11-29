@@ -280,3 +280,7 @@ Owner screenshot from the 4890279 candidate confirms ordinary file right-click h
 ### External storage sources (2026-11-29)
 
 The explicit send path now admits Windows drive types 2–6 and validated UNC/extended UNC paths, with identity, ancestor and digest checks preserved. CI #439 exposed a reserved-name gap in filepath.IsLocal; explicit DOS device-name checks now cover ordinary and extended components. The fixed-local private/receive and long-lived service policies are unchanged. Automated lexical/drive-type tests and existing file-scan tests do not prove SMB, removable or virtual filesystem interoperability. For a real read-only scan on any mounted source, run `$env:PULSE_SHARE_TEST_SOURCE = 'E:\fixture.txt'; go test -run TestExternalStorageSource -v` from shared/share/lan (or use an existing UNC test file). Without the environment variable this test explicitly skips. Actual paired transfer, disconnect behavior and external media/network compatibility remain pending host evidence.
+
+### HTTPS remote source adapter
+
+CI exercises URL admission, TLS trust, redirect rejection, known length/quota, incomplete body cleanup, verified manifest and actual staged byte reads; Windows tests verify deletion on handle close. Real-host GUI and paired HTTPS/WebDAV transfer remain pending. Test with a known non-secret HTTPS file URL, initialized spool and matching batch transport; cancel or decline confirmation and confirm no transfer or retained cache. Authenticated remote directory and other direct protocols remain out of scope of this adapter.

@@ -6,6 +6,14 @@ pub fn find(value: []const u8) ?Finding {
     const prefix = "Pulse Share: ";
     const error_text = if (std.mem.startsWith(u8, value, prefix)) value[prefix.len..] else value;
     const messages = [_]struct { code: []const u8, technical: []const u8, user: []const u8 }{
+        .{ .code = "REMOTE_SOURCE_URL", .technical = "remote source requires a plain HTTPS file URL", .user = "请输入不含账号、密码、查询参数或片段的 HTTPS 文件直链；不支持目录或明文协议。" },
+        .{ .code = "REMOTE_SOURCE_HTTP", .technical = "remote source HTTP status", .user = "远程服务器拒绝文件请求；请确认链接可直接读取，本版本不提交远程登录凭据或跟随跳转。" },
+        .{ .code = "REMOTE_SOURCE_TLS", .technical = "remote source HTTPS request failed", .user = "远程 HTTPS 连接、证书校验或请求超时失败；未降低证书验证要求。" },
+        .{ .code = "REMOTE_SOURCE_LIMIT", .technical = "remote source size or encoding unsupported", .user = "远程文件必须有明确大小，最多 4 GiB，并提供未经压缩的完整内容。" },
+        .{ .code = "REMOTE_SOURCE_SPACE", .technical = "remote source cache space insufficient", .user = "私有暂存目录空间不足，请释放磁盘空间后重新发送。" },
+        .{ .code = "REMOTE_SOURCE_CACHE", .technical = "remote source cache unavailable", .user = "无法建立受保护的本机临时缓存，请检查私有暂存目录是否已初始化。" },
+        .{ .code = "REMOTE_SOURCE_READ", .technical = "remote source body incomplete", .user = "远程文件读取中断或大小发生变化，未发送不完整文件。" },
+        .{ .code = "REMOTE_SOURCE_DECLINED", .technical = "remote source declined", .user = "未确认读取远程文件，本次发送取消。" },
         .{ .code = "ENDPOINT", .technical = "peer must be a permitted numeric address and port", .user = "请输入可达的对端数字 IP 和端口，例如 192.168.1.21:45843。IPv6 请加方括号。跨网段时请选择组网连接。" },
         .{ .code = "PEER_LABEL", .technical = "invalid UTF-8 device label", .user = "设备名称可用中文、英文或数字，最多 48 个字符，请去掉路径符号或控制字符。" },
         .{ .code = "LOCAL_ADDRESS", .technical = "bind a concrete supported local interface address", .user = "本机地址无效，请在「设备」页选择正在使用的网络。" },

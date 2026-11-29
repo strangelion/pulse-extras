@@ -4,7 +4,7 @@
 
 Source admission is read-only and explicitly user-selected. It does not change destination publication, private DACLs, peer pairing or transfer authorization. No remote peer supplies a local path, credentials or a mount command. Ordinary mounted drives and UNC use the existing Windows user session. Unknown volume types, unstable identity, reparse points, ambiguous names and unsupported file types fail closed. Existing manifest bounds, block hashing, cancellation and verified commits apply to every source.
 
-## Adapter contract (planned)
+## Adapter contract
 
 - Enumerate bounded entries with stable provider-scoped identity, length, version and capabilities; do not serialize credentials or source addresses into wire manifests.
 - Open a read-only stream or random-access reader; enforce limits, cancellation and deadlines, report the actual error, verify version/identity before reopening and hash the bytes used for transfer.
@@ -19,10 +19,15 @@ Source admission is read-only and explicitly user-selected. It does not change d
 | SMB mapped drive / UNC | Explicit source admission through Windows; no independent SMB login; real-server tests pending |
 | Mounted WebDAV / SFTP / FTP | Conditional on ordinary readable files and stable IDs; no guarantee |
 | Pulse VFS | Investigate consumer-side materialization API; provider registration/extract callbacks alone are not a consumer API |
-| Direct SFTP, HTTPS/WebDAV, FTPS | Planned opt-in adapters; authenticate server and validate certificates/host keys, bounded retries, no secret in logs or CLI arguments |
+| Direct HTTPS/WebDAV GET | Implemented anonymous explicit single-file read via verified TLS and bounded private snapshot; authenticated access and directory enumeration pending |
+| Direct SFTP, FTPS | Planned opt-in adapters; authenticate server and validate certificates/host keys, bounded retries, no secret in logs or CLI arguments |
 | Direct FTP | Not enabled; plaintext protocol compatibility only after explicit informed opt-in and separate policy |
 | MTP / cloud placeholder | Planned provider-specific materialization; do not follow arbitrary reparse points |
 
 ## Acceptance
 
 Test ordinary and extended paths, Unicode, long paths, multiple sources, removable media unplug/reinsert and same-drive-letter replacement, SMB share disconnect/reconnect and file mutation, read-only optical source, RAM disk, mounted virtual provider without stable file identity, UNC namespace rejection, quota exhaustion and cancellation. No silent omission, automatic credential forwarding, unbounded retries or claims of successful publication without peer acknowledgement. Network filesystem calls may block in the OS; the existing supervised worker cancellation is not a guarantee that every underlying I/O call immediately returns. Keep unsupported providers explicit until a real-host test confirms compatibility.
+
+## HTTPS/WebDAV first adapter
+
+The desktop Send > More sending methods > Remote file source entry uses the current paired device, private spool and configured batch transport. The worker supports a single anonymous HTTPS file GET, including a WebDAV server exposing a directly readable file URL. It never issues PROPFIND, PUT or DELETE, follows redirects, accepts URL credentials/query/fragment, disables TLS verification, or sends a peer-supplied URL. The address is entered explicitly and passed in a local process argument; never enter passwords, tokens or signed URLs (even in path segments). No URL or remote response is recorded in worker errors. A known uncompressed length up to 4 GiB is required. A fixed 64 MiB free-space reserve and private spool audit precede allocation. An exclusive Windows delete-on-close handle holds the complete verified snapshot, also released on worker termination; no persistent download queue or retry is created. HTTPS download has bounded connect, header and overall timeouts, cancellation, and no implicit proxy. The receiver must select batch mode and matching TCP/QUIC. This is not an authenticated WebDAV client or remote directory browser.

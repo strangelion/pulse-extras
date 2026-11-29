@@ -38,6 +38,7 @@ pub const Request = struct {
     browse: bool = false,
     channels: Field = .{},
     sources: Field = .{},
+    remote_source: Field = .{},
     resume_path: Field = .{},
     clipboard: Field = .{},
     delivery: Field = .{},
@@ -57,6 +58,11 @@ pub const Request = struct {
     fingerprint: Field = .{},
 
     pub fn validate(self: *const Request) !void {
+        if (self.remote_source.len != 0) {
+            const url = self.remote_source.slice();
+            if (self.mode != .send or !self.batch or self.spool.len == 0 or self.source.len != 0 or self.sources.len != 0 or self.clipboard.len != 0 or self.queue_action.len != 0 or self.browse or self.root_service or self.root_connect or self.sync_clipboard) return error.InvalidInput;
+            if (!std.mem.startsWith(u8, url, "https://") or url.len <= 8 or std.mem.indexOfAny(u8, url, "?#@\\") != null) return error.InvalidInput;
+        }
         switch (self.mode) {
             .interfaces => return,
             .device_prepare => {
@@ -94,7 +100,7 @@ pub const Request = struct {
             const n = std.fmt.parseInt(u8, self.channels.slice(), 10) catch return error.InvalidInput;
             if (n > 32) return error.InvalidInput;
         }
-        if (self.mode == .send and ((!self.root_service and self.peer.len == 0) or (self.source.len == 0 and self.sources.len == 0 and self.clipboard.len == 0))) return error.InvalidInput;
+        if (self.mode == .send and ((!self.root_service and self.peer.len == 0) or (self.source.len == 0 and self.sources.len == 0 and self.clipboard.len == 0 and self.remote_source.len == 0))) return error.InvalidInput;
         if (self.mode == .pair_host and self.port.len == 0) return error.InvalidInput;
         if (self.mode == .pair_join and self.peer.len == 0) return error.InvalidInput;
         if (self.root_service and self.port.len == 0) return error.InvalidInput;
@@ -651,6 +657,10 @@ fn runInner(request: *const Request, ctx: *const raw.PulseTaskContext, decisions
             }
             if (request.batch) {
                 if (request.sources.len != 0) try command.pair("--sources", request.sources.slice());
+                if (request.remote_source.len != 0) {
+                    try command.pair("--remote-source", request.remote_source.slice());
+                    try command.pair("--source-cache", request.spool.slice());
+                }
                 if (request.clipboard.len != 0) try command.pair("--clipboard", request.clipboard.slice());
                 if (request.browse) try command.arg("--share-root");
             } else try command.pair("--source", request.source.slice());
@@ -857,5 +867,23 @@ test "pair code exact digits and routed receive admission" {
     try request.allowed_source.set("100.64.1.2");
     try request.validate();
     request.advertise = true;
+    try std.testing.expectError(error.InvalidInput, request.validate());
+}
+
+test "remote HTTPS source is an explicit exclusive batch with a private cache" {
+    var request: Request = .{ .mode = .send, .batch = true };
+    try request.bind.set("127.0.0.1");
+    try request.peer.set("127.0.0.1:12345");
+    try request.store.set("identity");
+    try request.paired.set("peer");
+    try request.spool.set("spool");
+    try request.remote_source.set("https://example.test/file.bin");
+    try request.validate();
+    try request.sources.set("C:\\a");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    request.sources = .{};
+    try request.remote_source.set("https://user:password@example.test/file");
+    try std.testing.expectError(error.InvalidInput, request.validate());
+    try request.remote_source.set("https://example.test/file?token=secret");
     try std.testing.expectError(error.InvalidInput, request.validate());
 }

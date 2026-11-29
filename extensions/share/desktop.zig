@@ -687,6 +687,10 @@ const Instance = struct {
             if (std.mem.eql(u8, batch_action, "share-clipboard-send") or std.mem.eql(u8, batch_action, "share-sync-send")) {
                 try self.readClipboardKind("send-clipboard-kind", &next.clipboard);
                 if (next.clipboard.len == 0) return error.Argument;
+            } else if (std.mem.eql(u8, batch_action, "share-remote-send")) {
+                try self.readField("remote-source-url", &next.remote_source);
+                try self.readField("spool", &next.spool);
+                if (next.remote_source.len == 0 or next.spool.len == 0) return error.Argument;
             } else if (mode == .send and !queue_manage_only) next.sources = self.selected_batch;
             if (std.mem.eql(u8, batch_action, "share-clipboard-receive") or std.mem.eql(u8, batch_action, "share-sync-receive")) {
                 next.clipboard_receive = true;
@@ -993,11 +997,18 @@ const Instance = struct {
         send_queue_actions[0] = view.button("将选中项目加入队列", "share-queue-add", "standard", "state.idle");
         send_queue_actions[1] = view.button("查看发送队列", "share-queue-list", "standard", "state.idle");
         send_queue_actions[2] = view.button("发送队列中的待发项目", "share-queue-run", "standard", "state.idle");
-        const send_extras = try temporary.alloc(ui.Node, 4);
+        const remote_field = try temporary.create(view.FieldNodes);
+        remote_field.* = .{};
+        const remote_nodes = try temporary.alloc(ui.Node, 3);
+        remote_nodes[0] = remote_field.buildCustom("remote-source-field", "remote-source-label", "remote-source-url", "HTTPS / WebDAV 文件链接");
+        remote_nodes[1] = view.text("remote-source-help", "仅无凭据、无查询参数的 HTTPS 文件直链；需已初始化的私有暂存目录，最多 4 GiB。对端选择文件夹 / 多文件接收；高级协议设置须一致。", "caption");
+        remote_nodes[2] = view.button("获取远程文件并发送", "share-remote-send", "standard", "state.idle");
+        const send_extras = try temporary.alloc(ui.Node, 5);
         send_extras[0] = view.group("send-clipboard", "剪贴板", send_clipboard);
         send_extras[1] = view.group("send-directory", "目录共享", send_directory_actions);
         send_extras[2] = view.group("send-queue", "发送队列", send_queue_actions);
         send_extras[3] = view.bound("send-inventory", "state.inventory");
+        send_extras[4] = view.group("send-remote-source", "远程文件来源", remote_nodes);
         const send_content = try temporary.alloc(ui.Node, 4);
         send_content[0] = view.text("send-heading", "发送文件或文件夹", "section");
         send_content[1] = view.grid("send-cards", send_cards);
@@ -1251,6 +1262,11 @@ fn command(self: *Instance, name: []const u8) void {
     if (std.mem.eql(u8, name, "share-pick-file")) return self.pickSource(false);
     if (std.mem.eql(u8, name, "share-pick-folder")) return self.pickSource(true);
     if (std.mem.eql(u8, name, "share-clear-selection")) return self.clearSelection();
+    if (std.mem.eql(u8, name, "share-remote-send")) {
+        self.start(.send, false, false, false, 0, false, name) catch |err| return self.reportError(err);
+        self.set("remote-source-url", "");
+        return;
+    }
     if (std.mem.eql(u8, name, "share-send-selection")) {
         if (self.selected_batch.len == 0) return self.feedback("请先选择文件或文件夹。", true);
         self.start(.send, false, false, false, 0, false, if (self.selected.len > 0) "" else "share-send-selection") catch |err| self.reportError(err);
