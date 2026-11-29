@@ -563,7 +563,6 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.installArtifact(hello_panel);
-    b.installArtifact(hello_panel);
 
     const share_options = b.addOptions();
     const share_lan_digest = b.option([]const u8, "share-lan-sha256", "Approved bundled Share LAN executable digest") orelse "";
@@ -654,7 +653,9 @@ pub fn build(b: *std.Build) void {
             .imports = dll_modules.imports(),
         }),
     });
-    b.installArtifact(companion);
+    const install_companion = b.addInstallArtifact(companion, .{});
+    b.getInstallStep().dependOn(&install_companion.step);
+    b.step("companion-dll", "Build and install the Companion host extension DLL").dependOn(&install_companion.step);
 
     // Standalone companion uses the existing GNU Windows native ABI.
     // Explicit step: no demo in the default production DLL install.

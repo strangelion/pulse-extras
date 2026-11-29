@@ -554,7 +554,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $runtime = (Get-FileHash -Algorithm SHA256 zig-out/bin/pulse_companion_runtime.dll).Hash.ToLowerInvariant()
           $helper = (Get-FileHash -Algorithm SHA256 zig-out/bin/pulse-pet.exe).Hash.ToLowerInvariant()
-          zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe "-Dcompanion-runtime-sha256=$runtime" "-Dcompanion-helper-sha256=$helper" --prefix zig-out/bundled --summary all
+          zig build companion-dll -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe "-Dcompanion-runtime-sha256=$runtime" "-Dcompanion-helper-sha256=$helper" --prefix zig-out/bundled --summary all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dll = @(Get-ChildItem zig-out/bundled -Recurse -Filter pulse_companion.dll)
           if ($dll.Count -ne 1) { throw "Expected one bundled Companion DLL" }

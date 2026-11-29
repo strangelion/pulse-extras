@@ -1383,7 +1383,10 @@ pub const Settings = struct {
             if (self.line_count >= self.nodes.len or body.len == 0) return;
             // Side previews expose no set_states table. A different label
             // needs a new native control when Pulse retains an existing HWND.
-            const label_id = std.fmt.bufPrint(&self.ids[self.line_count], "{s}.{x}", .{ id, std.hash.Wyhash.hash(0, body) }) catch return;
+            // Use Fnv1a_64 rather than Wyhash here: instantiating Wyhash in
+            // ReleaseSafe perturbs LLVM's ZCU inlining and outlines stdlib
+            // loadDebugInfo as a separate 168 KiB stack frame.
+            const label_id = std.fmt.bufPrint(&self.ids[self.line_count], "{s}.{x}", .{ id, std.hash.Fnv1a_64.hash(body) }) catch return;
             self.nodes[self.line_count] = Content.textNode(label_id, body, role);
             self.line_count += 1;
         }
@@ -3734,4 +3737,22 @@ test "VCS settings V2 side preview and status pill reflect sections and status" 
     owner.status = .sync_failed;
     owner.syncSidePreview();
     try std.testing.expectEqual(@as(u32, raw.PULSE_SETTINGS_STATUS_ERROR), hook.last_kind);
+}
+
+test "side preview label IDs are deterministic, distinct per text, and skip empty labels" {
+    const frame = try std.testing.allocator.create(Settings.SidePreviewFrame);
+    defer std.testing.allocator.destroy(frame);
+    frame.* = .{};
+    frame.addText("vcs.preview.total", "", null);
+    try std.testing.expectEqual(@as(usize, 0), frame.line_count);
+    frame.addText("vcs.preview.total", "Bookmarks: 1/64", null);
+    frame.addText("vcs.preview.total", "Bookmarks: 1/64", null);
+    frame.addText("vcs.preview.total", "Bookmarks: 2/64", null);
+    try std.testing.expectEqual(@as(usize, 3), frame.line_count);
+    const id0 = abi.slice(frame.nodes[0].id).?;
+    const id1 = abi.slice(frame.nodes[1].id).?;
+    const id2 = abi.slice(frame.nodes[2].id).?;
+    try std.testing.expect(std.mem.startsWith(u8, id0, "vcs.preview.total."));
+    try std.testing.expectEqualStrings(id0, id1);
+    try std.testing.expect(!std.mem.eql(u8, id0, id2));
 }

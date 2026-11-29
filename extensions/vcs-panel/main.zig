@@ -642,9 +642,10 @@ fn destroy(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
     self.menu_accepting = false;
     self.poll_enabled = false;
+    var timer_closed = true;
     self.timer.close() catch |err| {
         diag.status("vcs-owner-timer-destroy-failed", @intFromError(err));
-        return;
+        timer_closed = false;
     };
     if (self.settings) |settings| settings.retireAtHostDestroy();
     if (self.menu_id != 0) {
@@ -686,8 +687,12 @@ fn destroy(raw: ?*anyopaque) callconv(.c) void {
             return;
         };
     };
-    if (self.settings) |settings| allocator.destroy(settings);
-    allocator.destroy(self);
+    if (self.settings) |settings| {
+        self.settings = null;
+        allocator.destroy(settings);
+    }
+    // Only free self once the Win32 timer subclass pointer is confirmed gone.
+    if (timer_closed) allocator.destroy(self);
 }
 
 export fn PulsePluginSdkPreview() callconv(.c) u32 {

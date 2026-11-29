@@ -110,6 +110,22 @@ class StackAudit(unittest.TestCase):
         with self.assertRaises(ValueError):
             regressions([], [LIMIT])
 
+    def test_repository_baseline_profiles(self):
+        baseline_path = Path(__file__).resolve().with_name("stack-baseline.json")
+        data = json.loads(baseline_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema"], 1)
+        normal = data["profiles"]["normal"]
+        bundled = data["profiles"]["bundled"]
+        for name in ("pulse_abi_probe.dll", "pulse_hello_panel.dll", "pulse_vcs_panel.dll", "pulse_companion.dll"):
+            self.assertIn(name, normal)
+            self.assertEqual(regressions(normal[name], normal[name]), [])
+        self.assertEqual(
+            set(bundled.keys()),
+            {"pulse-pet.exe", "pulse_companion_runtime.dll", "pulse_companion.dll"},
+        )
+        for values in bundled.values():
+            self.assertEqual(regressions(values, values), [])
+
 
 if __name__ == "__main__":
     unittest.main()

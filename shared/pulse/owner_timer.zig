@@ -115,10 +115,11 @@ pub const Timer = struct {
     fn receive(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, _: usize, reference: usize) callconv(.winapi) isize {
         const self: *Timer = @ptrFromInt(reference);
         if (message == wm_timer and wparam == tick_id) {
-            if (self.armed) self.callback(self.user);
+            if (self.armed and !self.closing) self.callback(self.user);
             return 0;
         }
-        return self.api.?.defSubclass(hwnd, message, wparam, lparam);
+        const api = self.api orelse return 0;
+        return api.defSubclass(hwnd, message, wparam, lparam);
     }
 };
 
