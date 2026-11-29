@@ -1,4 +1,8 @@
 const std = @import("std");
+const share_build = @import("extensions/share/build_support.zig");
+const shelf_build = @import("extensions/smart-shelf/build_support.zig");
+const vcs_build = @import("extensions/vcs-panel/build_support.zig");
+const companion_build = @import("extensions/companion/build_support.zig");
 
 const Modules = struct {
     raw: *std.Build.Module,
@@ -636,265 +640,17 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(hello_panel);
 
-    const share_options = b.addOptions();
-    const share_lan_digest = b.option([]const u8, "share-lan-sha256", "Approved bundled Share LAN executable digest") orelse "";
-    const share_local_digest = b.option([]const u8, "share-local-sha256", "Approved bundled Share local supervisor digest") orelse "";
-    const share_worker_digest = b.option([]const u8, "share-worker-sha256", "Approved bundled Share worker digest") orelse "";
-    const share_pake_digest = b.option([]const u8, "share-pake-sha256", "Approved bundled Share CPace executable digest") orelse "";
-    for ([_][]const u8{ share_lan_digest, share_local_digest, share_worker_digest, share_pake_digest }) |digest| {
-        if (digest.len != 0 and (digest.len != 64 or !isHexDigest(digest))) @panic("Share digest must be exactly 64 hex characters");
-    }
-    share_options.addOption([]const u8, "lan_sha256", share_lan_digest);
-    share_options.addOption([]const u8, "local_sha256", share_local_digest);
-    share_options.addOption([]const u8, "worker_sha256", share_worker_digest);
-    share_options.addOption([]const u8, "pake_sha256", share_pake_digest);
-    const share_config = share_options.createModule();
-
+    // Product recipes own their artifact and native-library declarations.
+    // The common module registry, options and test orchestration stay here.
     const desktop_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
     const desktop_modules = Modules.add(b, desktop_target, optimize, vcs_test_config, companion_config);
-    const desktop_root = b.createModule(.{
-        .root_source_file = b.path("extensions/share/desktop.zig"),
-        .target = desktop_target,
-        .optimize = optimize,
-        .imports = desktop_modules.imports(),
-        .link_libc = true,
-    });
-    desktop_root.addImport("share_config", share_config);
-    desktop_root.addCSourceFile(.{ .file = b.path("extensions/share/desktop_win32.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    desktop_root.addWin32ResourceFile(.{ .file = b.path("extensions/share/desktop.rc"), .include_paths = &.{b.path("extensions/share")} });
-    for ([_][]const u8{ "user32", "gdi32", "comctl32", "shell32", "ole32", "uuid", "iphlpapi", "bcrypt" }) |lib|
-        desktop_root.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
-    const desktop = b.addExecutable(.{
-        .name = "pulse-share-desktop",
-        .root_module = desktop_root,
-        .win32_manifest = b.path("extensions/share/desktop.manifest"),
-    });
-    desktop.subsystem = .windows;
-    const desktop_digest = b.addSystemCommand(&.{"python"});
-    desktop_digest.addFileArg(b.path("extensions/share/desktop_digest.py"));
-    desktop_digest.addFileArg(desktop.getEmittedBin());
-    const desktop_digest_source = desktop_digest.addOutputFileArg("desktop-digest.zig");
+    const share_config = share_build.add(b, target, desktop_target, optimize, dll_modules.imports(), desktop_modules.imports(), &isHexDigest);
+    shelf_build.add(b, target, optimize, dll_modules.imports());
+    vcs_build.add(b, target, optimize, dll_modules.imports());
 
-    // Share is experimental and intentionally absent from the default install.
-    const share = b.addLibrary(.{
-        .name = "pulse_share",
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("extensions/share/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = dll_modules.imports(),
-        }),
-    });
-    share.root_module.addImport("share_config", share_config);
-    share.root_module.addAnonymousImport("share_desktop_digest", .{ .root_source_file = desktop_digest_source });
-    const share_dev = b.step("share-dev", "Build the Share desktop application and Pulse adapter");
-    share_dev.dependOn(&b.addInstallArtifact(desktop, .{}).step);
-    share_dev.dependOn(&b.addInstallArtifact(share, .{}).step);
-
-    // Smart Shelf is provisional and intentionally absent from the default install.
-    const smart_shelf = b.addLibrary(.{
-        .name = "pulse_smart_shelf",
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("extensions/smart-shelf/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = dll_modules.imports(),
-        }),
-    });
-    if (target.result.os.tag == .windows) addShelfNative(b, smart_shelf.root_module);
-    const smart_shelf_dev = b.step("smart-shelf-dev", "Build the provisional Smart Shelf Pulse extension DLL");
-    smart_shelf_dev.dependOn(&b.addInstallArtifact(smart_shelf, .{}).step);
-
-    // Optional trusted provisioning implementation compiled into the DLL.
-    // The default is always locked. Never load an arbitrary runtime source.
-    const source_path = b.option([]const u8, "vcs-approval-source", "Trusted reviewed approval provisioning Zig source (relative to repository)") orelse "extensions/vcs-panel/default_source.zig";
-    const native_source = b.createModule(.{
-        .root_source_file = b.path(source_path),
-        .target = target,
-        .optimize = optimize,
-        .imports = dll_modules.imports(),
-    });
-    const vcs_panel_dll = b.addLibrary(.{
-        .name = "pulse_vcs_panel",
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("extensions/vcs-panel/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = dll_modules.imports(),
-        }),
-    });
-    vcs_panel_dll.root_module.addImport("vcs_native_source", native_source);
-    b.installArtifact(vcs_panel_dll);
-
-    // Experimental settings contribution; not a release-ready pet runtime.
-    const companion = b.addLibrary(.{
-        .name = "pulse_companion",
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("extensions/companion/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = dll_modules.imports(),
-        }),
-    });
-    const install_companion = b.addInstallArtifact(companion, .{});
-    b.getInstallStep().dependOn(&install_companion.step);
-    b.step("companion-dll", "Build and install the Companion host extension DLL").dependOn(&install_companion.step);
-
-    // Standalone companion uses the existing GNU Windows native ABI.
-    // Explicit step: no demo in the default production DLL install.
     const pet_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
-
-    // Explicit Share worker/harness only. No automatic network listener,
-    // normal install or release registration.
-    const share_worker_root = b.createModule(.{
-        .root_source_file = b.path("shared/share/worker.zig"),
-        .target = pet_target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    share_worker_root.addCSourceFiles(.{
-        .files = &.{"shared/share/worker_win32.c"},
-        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
-    });
-    share_worker_root.linkSystemLibrary("shell32", .{});
-    const share_worker = b.addExecutable(.{ .name = "pulse-share-worker", .root_module = share_worker_root });
-    const share_local_root = b.createModule(.{
-        .target = pet_target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    share_local_root.addCSourceFiles(.{
-        .files = &.{
-            "shared/share/local_copy_win32.c",
-            "shared/process/image_win32.c",
-            "shared/process/job_win32.c",
-        },
-        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
-    });
-    for ([_][]const u8{ "shell32", "bcrypt", "advapi32" }) |lib|
-        share_local_root.linkSystemLibrary(lib, .{});
-    const share_local = b.addExecutable(.{ .name = "pulse-share-local", .root_module = share_local_root });
-    const share_local_step = b.step("share-local", "Build the isolated Share worker and local developer harness");
-    share_local_step.dependOn(&b.addInstallArtifact(share_worker, .{}).step);
-    share_local_step.dependOn(&b.addInstallArtifact(share_local, .{}).step);
-
-    var pet_modules = Modules.add(b, pet_target, optimize, vcs_test_config, companion_config);
-    const pet_root = b.createModule(.{
-        .root_source_file = b.path("shared/companion/pet_demo.zig"),
-        .target = pet_target,
-        .optimize = optimize,
-        .imports = pet_modules.imports(),
-        .link_libc = true,
-    });
-    pet_root.addCSourceFiles(.{
-        .files = &.{
-            "shared/companion/pet_demo_win32.c",
-            "shared/companion/pet_decode_win32.c",
-            "shared/companion/pet_surface_win32.c",
-            "shared/companion/pet_config_win32.c",
-            "shared/companion/pet_crash_watch_win32.c",
-            "shared/companion/pet_private_root_win32.c",
-            "shared/fs/private_root_win32.c",
-            "shared/diagnostics/crash_win32.c",
-            "shared/diagnostics/store_win32.c",
-        },
-    });
-    for ([_][]const u8{ "user32", "gdi32", "shell32", "ole32", "windowscodecs", "uuid", "advapi32" }) |lib|
-        pet_root.linkSystemLibrary(lib, .{});
-    // Explicit experimental backend. The default WIC build is unchanged.
-    const pet_libwebp = b.option(bool, "pet-libwebp", "Use the pinned static WebP decoder for pulse-pet") orelse false;
-    if (pet_libwebp) {
-        const source = b.path(".local/deps/libwebp-1.6.0");
-        pet_root.addIncludePath(source);
-        pet_root.addCMacro("PULSE_PET_LIBWEBP", "1");
-        pet_root.addCSourceFiles(.{
-            .root = source,
-            .files = &.{
-                "src/dec/alpha_dec.c",           "src/dec/buffer_dec.c",               "src/dec/frame_dec.c",
-                "src/dec/idec_dec.c",            "src/dec/io_dec.c",                   "src/dec/quant_dec.c",
-                "src/dec/tree_dec.c",            "src/dec/vp8_dec.c",                  "src/dec/vp8l_dec.c",
-                "src/dec/webp_dec.c",            "src/dsp/alpha_processing.c",         "src/dsp/cpu.c",
-                "src/dsp/dec.c",                 "src/dsp/dec_clip_tables.c",          "src/dsp/filters.c",
-                "src/dsp/lossless.c",            "src/dsp/rescaler.c",                 "src/dsp/upsampling.c",
-                "src/dsp/yuv.c",                 "src/dsp/alpha_processing_sse2.c",    "src/dsp/dec_sse2.c",
-                "src/dsp/filters_sse2.c",        "src/dsp/lossless_sse2.c",            "src/dsp/rescaler_sse2.c",
-                "src/dsp/upsampling_sse2.c",     "src/dsp/yuv_sse2.c",                 "src/dsp/alpha_processing_sse41.c",
-                "src/dsp/dec_sse41.c",           "src/dsp/lossless_sse41.c",           "src/dsp/upsampling_sse41.c",
-                "src/dsp/yuv_sse41.c",           "src/dsp/lossless_avx2.c",            "src/utils/bit_reader_utils.c",
-                "src/utils/color_cache_utils.c", "src/utils/filters_utils.c",          "src/utils/huffman_utils.c",
-                "src/utils/palette.c",           "src/utils/quant_levels_dec_utils.c", "src/utils/rescaler_utils.c",
-                "src/utils/random_utils.c",      "src/utils/thread_utils.c",
-            },
-            .flags = &.{"-DWEBP_DSP_OMIT_C_CODE=0"},
-        });
-        pet_root.addCSourceFile(.{ .file = b.path("shared/companion/pet_webp_utils.c"), .flags = &.{"-DWEBP_DSP_OMIT_C_CODE=0"} });
-    }
-    const pet = b.addExecutable(.{ .name = "pulse-pet", .root_module = pet_root });
-    if (pet_libwebp) {
-        // Verify before the compiler attempts to open any third-party source.
-        // Never download implicitly during a build.
-        const verify_webp = b.addSystemCommand(&.{"python"});
-        verify_webp.addFileArg(b.path("scripts/install_pet_webp.py"));
-        verify_webp.addArg("--check");
-        pet.step.dependOn(&verify_webp.step);
-    }
-    const install_pet = b.addInstallArtifact(pet, .{});
-    const pet_step = b.step("pet", "Build and install the standalone Windows companion");
-    pet_step.dependOn(&install_pet.step);
-    const pet_demo_alias = b.step("pet-demo", "Alias for the standalone Windows companion step");
-    pet_demo_alias.dependOn(&install_pet.step);
-
-    // Separate, explicitly invoked crash collector; never installed with the default DLLs.
-    const dump_root = b.createModule(.{
-        .target = pet_target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    dump_root.addCSourceFiles(.{
-        .files = &.{ "shared/companion/pet_crash_capture_win32.c", "shared/process/job_win32.c", "shared/diagnostics/crash_win32.c" },
-        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
-    });
-    dump_root.linkSystemLibrary("shell32", .{});
-    dump_root.linkSystemLibrary("advapi32", .{});
-    const dump_capture = b.addExecutable(.{ .name = "pulse-pet-crash-capture", .root_module = dump_root });
-    b.step("pet-crash-capture", "Build the opt-in standalone child crash collector").dependOn(&b.addInstallArtifact(dump_capture, .{}).step);
-
-    // Optional GNU supervisor DLL; a versioned C table is the only exported
-    // contract. The MSVC settings extension need not link GNU CRT objects.
-    const runtime_root = b.createModule(.{
-        .target = pet_target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    runtime_root.addCSourceFiles(.{
-        .files = &.{ "shared/companion/pet_supervisor_win32.c", "shared/companion/pet_runtime_bridge_win32.c", "shared/companion/pet_private_root_win32.c", "shared/companion/pet_catalog_store_win32.c", "shared/companion/pet_market_http_win32.c", "shared/fs/private_root_win32.c", "shared/process/image_win32.c", "shared/process/job_win32.c", "shared/process/metrics_win32.c", "shared/network/https_win32.c" },
-        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
-    });
-    runtime_root.linkSystemLibrary("psapi", .{});
-    runtime_root.linkSystemLibrary("advapi32", .{});
-    runtime_root.linkSystemLibrary("winhttp", .{});
-    const runtime_bridge = b.addLibrary(.{
-        .name = "pulse_companion_runtime",
-        .linkage = .dynamic,
-        .root_module = runtime_root,
-    });
-    const runtime_step = b.step("companion-runtime-bridge", "Build the experimental versioned native supervisor bridge");
-    runtime_step.dependOn(&b.addInstallArtifact(runtime_bridge, .{}).step);
-
-    const bridge_probe = b.addExecutable(.{
-        .name = "companion-bridge-probe",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("shared/companion_bridge_probe.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = dll_modules.imports(),
-        }),
-    });
-    b.step("companion-bridge-probe", "Build the isolated MSVC runtime integration probe").dependOn(&b.addInstallArtifact(bridge_probe, .{}).step);
+    const pet_modules = Modules.add(b, pet_target, optimize, vcs_test_config, companion_config);
+    companion_build.add(b, target, pet_target, optimize, dll_modules.imports(), pet_modules.imports());
 
     // Every module also runs its own tests on the host target, so the wrappers
     // are checked even when the probe does not use them yet.
@@ -905,40 +661,11 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
         .imports = host_modules.imports(),
     });
-    const import_integration = b.step("test-companion-import", "Run Windows real-helper and durable inventory integration");
-    if (b.graph.host.result.os.tag == .windows and b.graph.host.result.cpu.arch == .x86_64) {
-        const import_root = b.createModule(.{
-            .root_source_file = b.path("shared/companion_import_integration.zig"),
-            .target = b.graph.host,
-            .optimize = .Debug,
-            .link_libc = true,
-            .imports = host_modules.imports(),
-        });
-        import_root.addCSourceFiles(.{
-            .files = &.{ "shared/companion/pet_catalog_store_win32.c", "tests/companion/pet_catalog_store_fixture.c", "shared/companion/pet_market_http_win32.c", "shared/companion/pet_private_root_win32.c", "shared/fs/private_root_win32.c", "shared/network/https_win32.c" },
-            .flags = &.{ "-std=c11", "-Wall", "-Wextra" },
-        });
-        import_root.linkSystemLibrary("winhttp", .{});
-        import_root.linkSystemLibrary("advapi32", .{});
-        const import_tests = b.addTest(.{ .root_module = import_root });
-        import_integration.dependOn(&b.addRunArtifact(import_tests).step);
-    }
+    companion_build.addImportIntegration(b, host_modules.imports());
     const test_sources = [_][]const u8{
         "extensions/abi-probe/main.zig",
         "extensions/hello-panel/main.zig",
-        "extensions/share/main.zig",
-        "extensions/smart-shelf/main.zig",
-        "shared/share/transfer.zig",
-        "shared/shelf/model.zig",
-        "shared/shelf/action.zig",
-        "shared/shelf/geometry.zig",
-        "shared/shelf/motion.zig",
-        "shared/shelf/reducer.zig",
-        "shared/shelf/shelf.zig",
-        "extensions/vcs-panel/main.zig",
-        "extensions/vcs-panel/default_source.zig",
         "shared/security/secret_protection.zig",
-        "extensions/companion/main.zig",
         "shared/diagnostics/probe_log.zig",
         "shared/process/run.zig",
         "shared/runtime/budget.zig",
@@ -956,7 +683,6 @@ pub fn build(b: *std.Build) void {
         "shared/pulse/host.zig",
         "shared/pulse/commands.zig",
         "shared/pulse/tray.zig",
-        "extensions/share/owner_protocol.zig",
         "shared/pulse/context.zig",
         "shared/fs/path_syntax.zig",
         "shared/pulse/async_host.zig",
@@ -966,54 +692,7 @@ pub fn build(b: *std.Build) void {
         "shared/pulse/dialogs_v2_compat.zig",
         "shared/pulse/ui_model.zig",
         "shared/pulse/ui_mount.zig",
-        "shared/vcs/capabilities.zig",
-        "shared/vcs/identity.zig",
-        "shared/vcs/git_index_transaction.zig",
-        "shared/vcs/risk.zig",
-        "shared/vcs/detect.zig",
-        "shared/vcs/provider.zig",
-        "shared/vcs/cli.zig",
-        "shared/vcs/snapshot.zig",
-        "shared/vcs/session.zig",
-        "shared/vcs/panel.zig",
-        "shared/vcs/host_integrations.zig",
-        "shared/vcs/host_query.zig",
-        "shared/vcs/approval.zig",
-        "shared/vcs/windows_evidence.zig",
-        "shared/vcs/providers/git.zig",
-        "shared/vcs/providers/jj.zig",
-        "shared/vcs/providers/svn.zig",
-        "shared/vcs/providers/hg.zig",
-        "shared/companion_extension.zig",
-        "shared/companion/openpets_protocol.zig",
-        "shared/companion/openpets_lease.zig",
-        "shared/companion/behavior.zig",
-        "shared/companion/pet_assets.zig",
-        "shared/companion/pet_activities.zig",
-        "shared/companion/pet_wardrobe.zig",
-        "shared/companion/pet_package.zig",
-        "shared/companion/pet_memory.zig",
-        "shared/companion/pet_manager.zig",
-        "shared/companion/pet_catalog.zig",
-        "shared/companion/pet_history.zig",
-        "shared/companion/pet_inventory.zig",
-        "shared/companion/pet_recovery_scan.zig",
-        "shared/companion/pet_removal_receipt.zig",
-        "shared/companion/pet_fingerprint.zig",
-        "shared/companion/pet_import.zig",
-        "shared/companion/pet_import_helper.zig",
-        "shared/companion/pet_market.zig",
-        "shared/companion/pet_market_cache.zig",
-        "shared/companion/pet_market_download.zig",
-        "shared/companion/pet_market_tasks.zig",
-        "shared/companion/pet_zip.zig",
-        "shared/companion/pet_formats.zig",
-        "shared/companion/pet_resources.zig",
-        "shared/companion/pet_decode_task.zig",
-        "shared/companion/pet_async_bridge.zig",
-        "shared/companion/animation.zig",
-        "shared/companion/native_dispatch.zig",
-    };
+    } ++ share_build.test_sources ++ shelf_build.test_sources ++ vcs_build.test_sources ++ companion_build.test_sources;
     const test_step = b.step("test", "Run native ABI, wrapper and lifecycle regression tests");
     const companion_tests = b.step("test-companion", "Run companion unit and shared runtime tests");
     const vcs_tests = b.step("test-vcs", "Run VCS unit and shared runtime tests");
@@ -1030,7 +709,7 @@ pub fn build(b: *std.Build) void {
                 .imports = host_modules.imports(),
             }),
         });
-        if (std.mem.eql(u8, source, "extensions/smart-shelf/main.zig") and b.graph.host.result.os.tag == .windows) addShelfNative(b, unit_tests.root_module);
+        if (std.mem.eql(u8, source, "extensions/smart-shelf/main.zig") and b.graph.host.result.os.tag == .windows) shelf_build.addNative(unit_tests.root_module);
         if (std.mem.eql(u8, source, "extensions/share/main.zig")) {
             unit_tests.root_module.addImport("share_config", share_config);
             unit_tests.root_module.addOptions("share_desktop_digest", test_desktop_digest);
@@ -1056,10 +735,4 @@ pub fn build(b: *std.Build) void {
 fn isHexDigest(value: []const u8) bool {
     for (value) |c| if (!std.ascii.isHex(c)) return false;
     return true;
-}
-
-fn addShelfNative(_: *std.Build, module: *std.Build.Module) void {
-    module.addCSourceFiles(.{ .files = &.{ "extensions/smart-shelf/win32_surface.c", "extensions/smart-shelf/island_win32.c" }, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32", "ole32", "shell32", "uuid" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
-    module.link_libc = true;
 }

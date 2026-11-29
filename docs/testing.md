@@ -350,3 +350,18 @@ CI #453 verified complete symbol coverage and unchanged production stack baselin
 Smart Shelf-only changes use the shelf scope. Full/shelf CI cross-builds its native DLL and runs the Windows isolated-desktop island fixture; this exercises native lifetime and captures resource observations but does not certify actual Pulse rendering, OLE Explorer drops or multi-monitor DPI. Lua and external SDK remain NOT RUN. See the feature architecture for remaining gaps.
 
 Smart Shelf full/shelf CI now builds and exercises a standalone Lua action-binding worker (valid, denied OS APIs, invalid result, infinite loop, allocation bound, binary input), uploads the Windows development inputs with Agent documentation, and retains native island and stack checks. Actual installed-host acceptance is separate; see extensions/smart-shelf/ACCEPTANCE.md. No claim of dynamic Lua execution or general cross-plugin SDK.
+
+### Product build recipe ownership
+
+Keep a single build entry point (`build.zig`), common module registration,
+shared ABI/runtime options and common test orchestration. Each existing product
+folder has at most one `build_support.zig` for its artifact recipes, native
+source/library declarations and explicit product test-source list. Do not
+create a separate build script per executable, dependency, fixture or test.
+All existing build step names and test groups remain intact. The Smart Shelf
+recipe and its staging script select the shelf lane; Share's existing
+main/PR full-gate policy is unchanged; Companion's recipe selects the
+companion-host lane. The VCS recipe remains full-scope because it configures
+reviewed approval provisioning and production installation. Changes to common
+`build.zig`, SDK, shared process/runtime or CI rules still require full CI.
+The first extraction itself requires full regression on the exact new SHA.

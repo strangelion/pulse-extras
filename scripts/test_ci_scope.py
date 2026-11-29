@@ -13,7 +13,8 @@ class ScopeTests(unittest.TestCase):
 
     def test_shelf_scope(self):
         paths = ["extensions/smart-shelf/main.zig", "shared/shelf/geometry.zig",
-                 "tests/shelf/native_surface_test.c", "docs/smart-shelf.md"]
+                 "tests/shelf/native_surface_test.c", "docs/smart-shelf.md",
+                 "extensions/smart-shelf/build_support.zig", "scripts/stage_shelf_test.py"]
         self.assertEqual(classify(paths), "shelf")
         self.assertEqual(event_scope(paths, "push", "refs/heads/main"), "shelf")
         for path in ("build.zig", "shared/pulse/tray.zig", "scripts/ci_scope.py",
@@ -23,6 +24,7 @@ class ScopeTests(unittest.TestCase):
     def test_share_only(self):
         for path in (
             "extensions/share/main.zig", "extensions/share/manifest.dev.json",
+            "extensions/share/build_support.zig",
             "shared/share/lan/internal/pairauth/auth.go",
             "shared/share/pake/Cargo.lock", "shared/share/worker_win32.c",
             "tests/share/test_lan_copy.py", "scripts/stage_share_test.py",
@@ -62,7 +64,8 @@ class ScopeTests(unittest.TestCase):
 
     def test_companion_host_only(self):
         for path in (
-            "extensions/companion/main.zig", "extensions/companion/format_errors.zig",
+            "extensions/companion/main.zig",
+            "extensions/companion/build_support.zig", "extensions/companion/format_errors.zig",
             "shared/companion_extension.zig",
             "shared/companion_runtime_owner.zig", "shared/companion_runtime_store.zig",
             "shared/companion_bridge_probe.zig", "shared/companion_local_import.zig",
@@ -106,6 +109,7 @@ class ScopeTests(unittest.TestCase):
             "build.zig", ".zig-version", ".gitattributes", ".gitignore",
             ".github/workflows/zig.yml", "sdk/upstream.toml",
             "scripts/ci_scope.py", "scripts/test_ci_scope.py",
+            "extensions/vcs-panel/build_support.zig",
             "shared/pulse/raw/pulse_all.zig", "shared/process/run.zig",
             "extensions/vcs/main.zig", "tests/abi/loader.c",
             "docs/example.py", "shared/vcs/fixture.json", "unknown",

@@ -1,0 +1,36 @@
+//! Smart Shelf product build recipe and native linking policy.
+//! Build paths are relative to the repository root.
+const std = @import("std");
+
+pub const test_sources = [_][]const u8{
+    "extensions/smart-shelf/main.zig",
+    "shared/shelf/model.zig",
+    "shared/shelf/action.zig",
+    "shared/shelf/geometry.zig",
+    "shared/shelf/motion.zig",
+    "shared/shelf/reducer.zig",
+    "shared/shelf/shelf.zig",
+};
+
+pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const std.Build.Module.Import) void {
+    // Smart Shelf is provisional and intentionally absent from the default install.
+    const smart_shelf = b.addLibrary(.{
+        .name = "pulse_smart_shelf",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("extensions/smart-shelf/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = imports,
+        }),
+    });
+    if (target.result.os.tag == .windows) addNative(smart_shelf.root_module);
+    const smart_shelf_dev = b.step("smart-shelf-dev", "Build the provisional Smart Shelf Pulse extension DLL");
+    smart_shelf_dev.dependOn(&b.addInstallArtifact(smart_shelf, .{}).step);
+}
+
+pub fn addNative(module: *std.Build.Module) void {
+    module.addCSourceFiles(.{ .files = &.{ "extensions/smart-shelf/win32_surface.c", "extensions/smart-shelf/island_win32.c" }, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    for ([_][]const u8{ "user32", "gdi32", "comctl32", "advapi32", "ole32", "shell32", "uuid" }) |lib| module.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
+    module.link_libc = true;
+}

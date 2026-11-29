@@ -17,6 +17,7 @@ def is_doc(path: str) -> bool:
 COMPANION_HOST_PATHS = frozenset({
     "extensions/companion/main.zig",
     "extensions/companion/format_errors.zig",
+    "extensions/companion/build_support.zig",
     "shared/companion_extension.zig",
     "shared/companion_runtime_owner.zig",
     "shared/companion_runtime_store.zig",
@@ -46,7 +47,9 @@ def is_share(path: str) -> bool:
 
 
 def is_shelf(path: str) -> bool:
-    return path.startswith(("extensions/smart-shelf/", "shared/shelf/", "tests/shelf/"))
+    return path.startswith(("extensions/smart-shelf/", "shared/shelf/", "tests/shelf/")) or path in (
+        "scripts/stage_shelf_test.py", "scripts/test_stage_shelf_test.py",
+    )
 
 
 def classify(paths: list[str]) -> str:

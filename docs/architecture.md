@@ -46,3 +46,10 @@ RT0 candidate adds optional Windows process-tree execution, approved executable 
 - shared/fs/path_syntax and shared/pulse/context: lexical host path classification and opt-in filesystem-only navigation tickets, without filesystem trust or authorization. Share handoff uses the shared parser. shared/pulse/async_host retains task ownership until release, with a terminal polling helper. See [Host lifecycle](host-lifecycle.md).
 
 - Smart Shelf (foundation implemented in source; opt-in `smart-shelf-dev` DLL, excluded from default install): [source-reviewed implementation architecture](smart-shelf-architecture.md). `shared/shelf/` provides the pure-Zig bounded tray model, typed action registry, logical-DIP wheel/island geometry, bounded motion scheduler, and orthogonal reducer (`zig build test-shelf`); `extensions/smart-shelf/main.zig` provides the provisional default-off host panel adapter with owner-local actions only. Experimental native dual-ring wheel, island and bounded OLE copy-reference admission are implemented in source; external SDK/Lua, full motion integration and installed-host acceptance remain pending. No unreviewed cross-DLL dispatch, generic global input hook or duplicate Share owner. Existing Share release acceptance remains independent.
+
+Build maintenance: `build.zig` is the only entry point and owns the common
+module graph, shared settings and common test registration. The four product
+recipes live in their existing extension directories as `build_support.zig`;
+no per-artifact build trees or duplicate dependency registry. Add product-only
+native sources, artifacts and test roots to the appropriate recipe, and keep
+shared changes in the central build. See testing.md for scope policy.
