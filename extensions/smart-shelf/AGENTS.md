@@ -78,3 +78,5 @@ The worker wire protocol uses binary stdin/stdout on Windows (LF output);
 the importer also accepts CRLF.
 
 Profile V2 wraps the V1 body with a first line PULSE-SHELF/2 and a comma-separated motion,theme,opacity,trigger,icons line. Use V1 for compatibility; the panel exports V2. Values: motion 0–3, theme 0–2, opacity 180–255, trigger 0–2, icons 0–1. A file/clipboard import cannot enable a global hotkey automatically. File export creates SmartShelf.shelf-profile in a chosen directory and refuses overwrite. No new script capabilities are granted.
+
+Profile V3 adds key, modifiers and effect to the V2 fields: motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect. Ctrl or Alt required; letters/digits/F1–F24/Space for global shortcuts. Host context command does not accept Space. Trigger 3 uses Commands V2; official Settings > Shortcuts registration is not exposed. External profile imports cannot enable global/host shortcut automatically. Effect 0 simple, 1 decorative morph. File tasks are host-owned, cancellation is not rollback.

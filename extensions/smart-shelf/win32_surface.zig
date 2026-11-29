@@ -63,6 +63,8 @@ pub const Surface = extern struct {
     hover_weights: [dual.slot_count]f32 = @splat(0),
     visual: Visual = .{},
     edit_mode: u32 = 0,
+    closing: u32 = 0,
+    exit_track: MotionTrack = .{},
 
     pub fn metrics() ?Metrics {
         if (comptime builtin.os.tag != .windows) return null;

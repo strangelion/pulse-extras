@@ -23,7 +23,7 @@ typedef struct {
     HWND window; void *user; Callback callback; Frame frame; int32_t hover,pressed;
     ShelfTrack hover_track;
     float hover_from[33],hover_weights[33];
-    ShelfVisual visual;uint32_t edit_mode;
+    ShelfVisual visual;uint32_t edit_mode,closing;ShelfTrack exit_track;
 } Surface;
 
 int shelf_native_metrics(Metrics *out) {
@@ -183,6 +183,12 @@ int shelf_native_animations(void) {
     return shelf_motion_enabled();
 }
 static void animate(Surface *s,HWND w) {
+    if(s->closing) {
+        (void)shelf_advance(&s->exit_track,GetTickCount64(),110);
+        if(!s->exit_track.active||!shelf_visual_motion(s->visual)) {DestroyWindow(w);return;}
+        SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,s->exit_track.current),LWA_ALPHA);
+        return;
+    }
     int alpha=s->callback?s->callback(s->user,2,0,0):-1;
     int enabled=shelf_visual_motion(s->visual);
     if(!enabled) shelf_snap(&s->hover_track,1.0f);
@@ -193,8 +199,17 @@ static void animate(Surface *s,HWND w) {
     else SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,(float)(alpha<64?64:alpha)/255.0f),LWA_ALPHA);
     if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active) KillTimer(w,WHEEL_TIMER);
 }
+static void dismiss(Surface *s,HWND w) {
+    s->closing=1;s->pressed=-1;s->callback=NULL;
+    if(GetCapture()==w) ReleaseCapture();
+    shelf_snap(&s->exit_track,1.0f);
+    shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
+    if(!s->exit_track.active||!SetTimer(w,WHEEL_TIMER,16,NULL)) {DestroyWindow(w);return;}
+    animate(s,w);
+}
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
     Surface *s=(Surface *)data;
+    if(s->closing&&(msg==WM_MOUSEMOVE||msg==WM_LBUTTONDOWN||msg==WM_LBUTTONUP||msg==WM_MOUSEWHEEL||msg==WM_KEYDOWN)) return 0;
     switch(msg) {
         case WM_PAINT: paint(s,w); return 0;
         case WM_TIMER: if(wp==WHEEL_TIMER) { animate(s,w);return 0; } break;
@@ -215,7 +230,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_CAPTURECHANGED: s->pressed=-1; InvalidateRect(w,NULL,FALSE); return 0;
         case WM_MOUSEWHEEL: cycle(s,w,(short)HIWORD(wp)>0?-1:1); return 0;
         case WM_KEYDOWN:
-            if(wp==VK_ESCAPE) { DestroyWindow(w); return 0; }
+            if(wp==VK_ESCAPE) { dismiss(s,w); return 0; }
             if(wp==VK_LEFT||wp==VK_UP) { cycle(s,w,-1); return 0; }
             if(wp==VK_RIGHT||wp==VK_DOWN||wp==VK_TAB) { cycle(s,w,1); return 0; }
             if((wp==VK_RETURN||wp==VK_SPACE)&&!(lp&(1L<<30))) { commit(s,s->hover); return 0; }
@@ -255,7 +270,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf",WS_POPUP,
         x,y,s->frame.width,s->frame.height,NULL,NULL,NULL,NULL);
     if(!w) return 0;
-    s->window=w; s->hover=-1; s->pressed=-1;
+    s->window=w; s->hover=-1; s->pressed=-1;s->closing=0;
     shelf_snap(&s->hover_track,1.0f);
     for(int j=0;j<=CENTER;j++) {s->hover_from[j]=0;s->hover_weights[j]=0;}
     HRGN region=CreateEllipticRgn(0,0,s->frame.width+1,s->frame.height+1);

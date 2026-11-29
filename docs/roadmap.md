@@ -660,3 +660,5 @@ Common standalone Zig test-root discovery and user-selected Lua authoring-direct
 - **S2 — Action management and SDK:** live discovery/reload, stable IDs, versioning, typed inputs/results, permissions, storage, task lifecycle and actual provider contracts.
 - **S3 — Dynamic Lua:** digest-bound async isolated process, capability broker, bounded IPC, cancellation/timeout, resource limits, crash recovery and OS isolation; current inert authoring helper is not this runtime.
 - **S4 — Official package and consolidated installed-host acceptance:** packaged Agent/SDK documentation and licenses, official verify/signing, upgrade/uninstall, DPI/OLE/input, 100 cycles and sustained resource metrics, coexistence. Quicker remains deferred.
+
+S1 follow-up source: configurable recorded shortcut and optional host-local command chord, async profile file tasks, real task state display, exit fade and bounded decorative morph. Outbound drag, full UIA and comprehensive host acceptance remain incomplete; exact-SHA CI required.

@@ -31,6 +31,8 @@ const island_mod = @import("island.zig");
 const action_sdk = @import("action_sdk.zig");
 const action_plan = @import("action_plan.zig");
 const pickers = @import("pulse_pickers");
+const async_host = @import("pulse_async_host");
+const file_job = @import("profile_job.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -59,6 +61,9 @@ const action_theme = "shelf.theme";
 const action_opacity = "shelf.opacity";
 const action_trigger = "shelf.trigger";
 const action_icons = "shelf.icons";
+const action_record = "shelf.record_shortcut";
+const action_effect = "shelf.effect";
+const action_cancel_file = "shelf.cancel_file";
 
 const panel_title = "Smart Shelf / 灵动架";
 const panel_commands = [_]abi.StringView{
@@ -86,6 +91,9 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_opacity),
     abi.view(action_trigger),
     abi.view(action_icons),
+    abi.view(action_record),
+    abi.view(action_effect),
+    abi.view(action_cancel_file),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -94,9 +102,10 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [30]ui_model.Node = undefined,
+    nodes: [33]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
+    shortcut_buf: [160]u8 = @splat(0),
     tree: ui_model.Tree = undefined,
     summary_buf: [256]u8 = @splat(0),
     selection_buf: [320]u8 = @splat(0),
@@ -212,10 +221,16 @@ const PanelFrame = struct {
         }, action_opacity);
         self.nodes[28] = ui_model.button(switch (inst.visual.trigger) {
             1 => "触发：灵动架中键",
-            2 => "触发：中键与 Ctrl+Alt+Space",
+            2 => "触发：中键与自定义全局快捷键",
+            3 => "触发：Pulse 宿主内快捷键",
             else => "触发：仅显式按钮",
         }, action_trigger);
         self.nodes[29] = ui_model.button(if (inst.visual.icons != 0) "图标：开启" else "图标：关闭", action_icons);
+        const key_text = std.fmt.bufPrint(&self.shortcut_buf, "录制快捷键 / Record ({s}{s}{s}VK {d})", .{ if (inst.visual.hotkey_mods & 2 != 0) "Ctrl+" else "", if (inst.visual.hotkey_mods & 1 != 0) "Alt+" else "", if (inst.visual.hotkey_mods & 4 != 0) "Shift+" else "", inst.visual.hotkey_key }) catch "录制快捷键";
+        self.nodes[30] = ui_model.button(key_text, action_record);
+        self.nodes[31] = ui_model.button(if (inst.visual.effect != 0) "效果：柔和回弹光效" else "效果：简洁", action_effect);
+        self.nodes[32] = ui_model.button("取消配置文件任务 / Cancel file task", action_cancel_file);
+        self.nodes[32].enabled = .{ .present = 1, .value = @intFromBool(inst.fileBusy()) };
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -247,6 +262,9 @@ const PanelFrame = struct {
             action_opacity,
             action_trigger,
             action_icons,
+            action_record,
+            action_effect,
+            action_cancel_file,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -303,6 +321,9 @@ pub const Instance = struct {
     picker: ?pickers.Table = null,
     picker_request: u64 = 0,
     picker_export: bool = false,
+    profile_task: ?async_host.Task = null,
+    profile_job: file_job.Job = .{},
+    profile_apply: bool = false,
     wheel_layout: ?dual.Layout = null,
     wheel_ticket: shelf.model.SelectionTicket = .{},
     native_surface: native.Surface = .{},
@@ -335,6 +356,7 @@ pub const Instance = struct {
     }
 
     fn profileAction(self: *Instance, operation: u32) void {
+        if (self.fileBusy()) return;
         self.closeWheel();
         switch (operation) {
             0, 2 => {
@@ -361,6 +383,7 @@ pub const Instance = struct {
                 self.visual = cfg.visual;
                 // Imported profiles cannot silently enable a global shortcut.
                 if (operation == 3) self.visual.trigger = @min(self.visual.trigger, 1);
+                _ = self.updateHostShortcut();
                 self.edit_slot = 0;
                 self.setStatus("已载入配置");
             },
@@ -370,7 +393,7 @@ pub const Instance = struct {
     }
 
     fn chooseProfileFile(self: *Instance, exporting: bool) void {
-        if (self.picker_request != 0) return;
+        if (self.picker_request != 0 or self.fileBusy()) return;
         self.closeWheel();
         const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse {
             self.setStatus("当前宿主不支持文件选择器，请使用剪贴板");
@@ -414,7 +437,101 @@ pub const Instance = struct {
         self.picker = null;
     }
 
+    fn fileBusy(self: *const Instance) bool {
+        return if (self.profile_task) |task| task.occupied() else false;
+    }
+
+    fn startProfileFile(self: *Instance, path: []const u8) void {
+        if (self.fileBusy()) return;
+        const table = async_host.taskTable(self.host) catch {
+            self.setStatus("宿主任务接口不可用，请使用剪贴板");
+            self.refreshPanel();
+            return;
+        };
+        const data: ?[]const u8 = if (self.picker_export) profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf) catch return else null;
+        if (!self.profile_job.prepare(path, data)) return;
+        self.profile_task = async_host.Task.init(table) catch return;
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf profile file");
+        desc.type = abi.view("smart-shelf.profile");
+        desc.work = &file_job.Job.work;
+        desc.user = &self.profile_job;
+        desc.on_cancel = &file_job.Job.cancel;
+        self.timer.set(true) catch {
+            self.setStatus("任务计时器不可用，未启动文件操作");
+            self.refreshPanel();
+            return;
+        };
+        self.profile_task.?.start(&desc) catch {
+            self.setStatus("宿主拒绝配置文件任务");
+            self.refreshPanel();
+            return;
+        };
+        self.profile_apply = true;
+        self.setStatus("配置文件任务运行中");
+        self.refreshPanel();
+    }
+
+    fn finishProfileFile(self: *Instance) void {
+        if (self.profile_task) |*task| {
+            if (!task.occupied()) return;
+            const state = (task.pollReleasedTerminal() catch return) orelse return;
+            const apply = self.profile_apply;
+            self.profile_apply = false;
+            if (!self.active or !apply) return;
+            if (state == .completed) {
+                if (self.profile_job.exporting) {
+                    self.setStatus("已导出 SmartShelf.shelf-profile");
+                } else {
+                    if (profile.decodeFull(self.profile_job.bytes[0..self.profile_job.len])) |cfg| {
+                        self.closeWheel();
+                        self.wheel_config = cfg.wheel;
+                        self.visual = cfg.visual;
+                        self.visual.trigger = @min(self.visual.trigger, 1);
+                        _ = self.updateHostShortcut();
+                        self.edit_slot = 0;
+                        self.setStatus("已导入配置，保存后持久化");
+                    } else |_| {
+                        self.setStatus("配置文件无效，保留原设置");
+                        self.island.signal(3);
+                        self.refreshPanel();
+                        return;
+                    }
+                }
+                self.island.signal(2);
+            } else {
+                self.setStatus(if (state == .cancelled) "配置文件任务已取消" else "配置文件任务失败");
+                self.island.signal(if (state == .cancelled) 4 else 3);
+            }
+            self.refreshPanel();
+        }
+    }
+
+    fn cancelProfileFile(self: *Instance) void {
+        if (self.profile_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-file-cancel", @intFromError(err));
+    }
+
+    fn updateHostShortcut(self: *Instance) bool {
+        if (self.open_command_id == 0) return false;
+        const table = (self.host.queryOptional(raw.PulseCommandsV2, commands.interface_name, raw.PULSE_COMMANDS_VERSION_2) catch null) orelse return false;
+        const update = table.update_command orelse return false;
+        var desc = commands.descriptor(command_open, "Smart Shelf: 打开灵动架 / Open Smart Shelf", &onOpenCommand);
+        desc.kinds = commands.Kind.files | commands.Kind.directories | commands.Kind.background;
+        desc.max_selection = 4096;
+        desc.user = self;
+        if (self.visual.trigger == 3) {
+            if (self.visual.hotkey_key == 0x20) return false;
+            desc.virtual_key = self.visual.hotkey_key;
+            desc.modifiers = (if (self.visual.hotkey_mods & 2 != 0) commands.Modifier.ctrl else @as(u32, 0)) |
+                (if (self.visual.hotkey_mods & 1 != 0) commands.Modifier.alt else @as(u32, 0)) |
+                (if (self.visual.hotkey_mods & 4 != 0) commands.Modifier.shift else @as(u32, 0));
+        }
+        return update(table.context, self.open_command_id, &desc) == abi.ok;
+    }
+
     fn updateIsland(self: *Instance) void {
+        self.island.task_active = @intFromBool(self.fileBusy());
         self.island.visual = self.visual;
         self.island.count = @intCast(self.tray_view.items.len);
         self.island.selected = @intCast(self.selection.count);
@@ -572,7 +689,16 @@ pub const Instance = struct {
             220 => 180,
             else => 255,
         };
-        if (std.mem.eql(u8, id, action_trigger)) self.visual.trigger = (self.visual.trigger + 1) % 3;
+        if (std.mem.eql(u8, id, action_trigger)) {
+            const previous = self.visual;
+            self.visual.trigger = (self.visual.trigger + 1) % 4;
+            if (self.visual.trigger == 3 and self.visual.hotkey_key == 0x20) self.visual.hotkey_key = 'K';
+            if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
+                self.visual = previous;
+                self.setStatus("Pulse 快捷键更新失败或当前宿主不支持");
+            }
+        }
+        if (std.mem.eql(u8, id, action_effect)) self.visual.effect = 1 - self.visual.effect;
         if (std.mem.eql(u8, id, action_icons)) self.visual.icons = 1 - self.visual.icons;
         self.refreshPanel();
     }
@@ -842,6 +968,7 @@ pub const Instance = struct {
                 if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
                     self.wheel_config = cfg.wheel;
                     self.visual = cfg.visual;
+                    if (self.visual.trigger == 3 and !self.updateHostShortcut()) self.visual.trigger = 1;
                 } else |_| {
                     self.setStatus("已保存配置无效，保留默认值");
                 }
@@ -883,6 +1010,8 @@ pub const Instance = struct {
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.closeWheel();
         self.cancelPicker();
+        self.profile_apply = false;
+        self.cancelProfileFile();
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         var first_err: ?host_mod.Error = null;
         if (self.panel) |*panel| {
@@ -972,7 +1101,8 @@ fn onOwnerTick(user: *anyopaque) void {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-disarm", @intFromError(err));
         return;
     }
-    if (!self.scheduler.needsTimer()) {
+    self.finishProfileFile();
+    if (!self.scheduler.needsTimer() and !self.fileBusy()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -987,7 +1117,9 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
     if (!self.active or self.destroyed) return;
     self.openPanel() catch |err| {
         diag.status("smart-shelf-open-failed", @intFromError(err));
+        return;
     };
+    if (self.visual.trigger == 3) self.openWheel();
 }
 
 fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
@@ -1007,28 +1139,7 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
         self.refreshPanel();
         return;
     }
-    if (self.picker_export) {
-        const bytes = profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf) catch return;
-        const ok = native.fileProfile(path, self.profile_buf[0..bytes.len], true) != null;
-        self.setStatus(if (ok) "已导出 SmartShelf.shelf-profile" else "导出失败：文件已存在或目录不可写");
-    } else {
-        const len = native.fileProfile(path, &self.profile_buf, false) orelse {
-            self.setStatus("读取配置文件失败");
-            self.refreshPanel();
-            return;
-        };
-        const cfg = profile.decodeFull(self.profile_buf[0..len]) catch {
-            self.setStatus("配置文件无效，保留原设置");
-            self.refreshPanel();
-            return;
-        };
-        self.wheel_config = cfg.wheel;
-        self.visual = cfg.visual;
-        self.visual.trigger = @min(self.visual.trigger, 1);
-        self.edit_slot = 0;
-        self.setStatus("已导入配置，保存后持久化");
-    }
-    self.refreshPanel();
+    self.startProfileFile(path);
 }
 
 fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
@@ -1036,6 +1147,16 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (!self.active or self.destroyed or self.panel == null) return;
     if (event == 1) self.openWheel();
     if (event == 2) self.island.signal(4);
+    if (event == 3) {
+        const previous = self.visual;
+        self.visual.hotkey_key = self.island.visual.hotkey_key;
+        self.visual.hotkey_mods = self.island.visual.hotkey_mods;
+        if (self.visual.trigger == 3 and !self.updateHostShortcut()) {
+            self.visual = previous;
+            self.setStatus("宿主快捷键不支持或冲突，保留旧设置");
+        } else self.setStatus("快捷键已修改，保存后持久化");
+        self.refreshPanel();
+    }
 }
 
 fn onIslandDrop(user: ?*anyopaque, paths: [*]const abi.StringView, count: usize) callconv(.c) c_int {
@@ -1107,13 +1228,19 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.executeSelectNext();
     } else if (std.mem.eql(u8, id, action_refresh)) {
         self.executeRefresh();
+    } else if (std.mem.eql(u8, id, action_record)) {
+        if (self.island.window == null) self.toggleIsland();
+        if (!self.island.recordShortcut()) self.setStatus("录制不可用，请打开并聚焦灵动架");
+        self.refreshPanel();
+    } else if (std.mem.eql(u8, id, action_cancel_file)) {
+        self.cancelProfileFile();
     } else if (std.mem.eql(u8, id, action_file_import)) {
         self.chooseProfileFile(false);
     } else if (std.mem.eql(u8, id, action_file_export)) {
         self.chooseProfileFile(true);
     } else if (std.mem.eql(u8, id, action_editor)) {
         self.openWheelMode(true);
-    } else if (std.mem.eql(u8, id, action_motion) or std.mem.eql(u8, id, action_theme) or std.mem.eql(u8, id, action_opacity) or std.mem.eql(u8, id, action_trigger) or std.mem.eql(u8, id, action_icons)) {
+    } else if (std.mem.eql(u8, id, action_motion) or std.mem.eql(u8, id, action_theme) or std.mem.eql(u8, id, action_opacity) or std.mem.eql(u8, id, action_trigger) or std.mem.eql(u8, id, action_icons) or std.mem.eql(u8, id, action_effect)) {
         self.changeVisual(id);
     } else if (std.mem.eql(u8, id, action_import_plan)) {
         self.importActionPlan();
@@ -1150,7 +1277,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
-    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -1213,6 +1340,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     if (self.destroyed) return;
     deactivate(raw_ptr);
     const timer_outcome = self.timer.retireAtHostDestroy();
+    if (self.profile_task) |*task| task.retireAtHostDestroy();
     self.destroyed = true;
     // Free Instance only when every host callback and Win32 timer callback is proven detached.
     if (self.panel != null or self.native_surface.window != null or self.island.window != null or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or timer_outcome == .callback_retained) {
@@ -1690,4 +1818,5 @@ test "Smart Shelf dual-ring settings bind real actions and preserve hidden slots
 test "Smart Shelf action SDK policy is included in adapter regression" {
     std.testing.refAllDecls(action_sdk);
     std.testing.refAllDecls(action_plan);
+    std.testing.refAllDecls(file_job);
 }

@@ -11,9 +11,12 @@ typedef struct {
     uint32_t active;
 } ShelfTrack;
 
-typedef struct { uint32_t motion,theme,opacity,trigger,icons; } ShelfVisual;
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect; } ShelfVisual;
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
+}
+static inline int shelf_valid_chord(uint32_t key,uint32_t mods) {
+    return mods<=7&&(mods&3)!=0&&(key==VK_SPACE||(key>='A'&&key<='Z')||(key>='0'&&key<='9')||(key>=VK_F1&&key<=VK_F24));
 }
 static inline float shelf_unit(float x) { return x<0?0:x>1?1:x; }
 static inline void shelf_snap(ShelfTrack *t,float value) {
@@ -27,6 +30,12 @@ static inline int shelf_advance(ShelfTrack *t,uint64_t now,uint32_t duration) {
     float eased=1.0f-inv*inv*inv;
     t->current=t->from+(t->target-t->from)*eased;
     return 1;
+}
+/* Bounded visual-only spring: no overshoot in the authoritative geometry.
+ * A damped bump affects decorative glow/corner radius, not hit targets. */
+static inline float shelf_spring_glow(float p) {
+    p=shelf_unit(p);
+    return 4.0f*p*(1.0f-p);
 }
 static inline void shelf_retarget(ShelfTrack *t,float target,uint64_t now,uint32_t duration,int enabled) {
     (void)shelf_advance(t,now,duration);

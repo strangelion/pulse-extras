@@ -77,9 +77,17 @@ pub const Visual = extern struct {
     opacity: u32 = 255,
     trigger: u32 = 0, // 0 explicit only, 1 middle button on island, 2 + Ctrl Alt Space
     icons: u32 = 1,
+    hotkey_key: u32 = 0x20,
+    hotkey_mods: u32 = 3, // Win32 ALT=1 CTRL=2 SHIFT=4
+    effect: u32 = 1, // 0 cubic, 1 bounded spring
 
     pub fn valid(self: Visual) bool {
-        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 2 and self.icons <= 1;
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 3 and self.icons <= 1 and self.effect <= 1 and validChord(self.hotkey_key, self.hotkey_mods);
+    }
+
+    pub fn validChord(key: u32, mods: u32) bool {
+        const supported = key == 0x20 or (key >= 'A' and key <= 'Z') or (key >= '0' and key <= '9') or (key >= 0x70 and key <= 0x87);
+        return supported and mods <= 7 and (mods & 3) != 0;
     }
 
     pub fn durationScale(self: Visual) f32 {
@@ -95,7 +103,7 @@ pub const Full = struct { wheel: dual.Config, visual: Visual = .{} };
 
 pub fn encodeFull(cfg: *const dual.Config, visual: Visual, out: []u8) ![]const u8 {
     if (!visual.valid()) return error.InvalidProfile;
-    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/2\n{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons });
+    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/3\n{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect });
     const body = try encode(cfg, out[prefix.len..]);
     return out[0 .. prefix.len + body.len];
 }
@@ -104,7 +112,8 @@ pub fn decodeFull(bytes: []const u8) !Full {
     if (bytes.len > capacity) return error.InvalidProfile;
     if (std.mem.startsWith(u8, bytes, "PULSE-SHELF/1")) return .{ .wheel = try decode(bytes) };
     const first = std.mem.indexOfScalar(u8, bytes, '\n') orelse return error.InvalidProfile;
-    if (!std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
+    const version3 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/3");
+    if (!version3 and !std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
     const rest = bytes[first + 1 ..];
     const next = std.mem.indexOfScalar(u8, rest, '\n') orelse return error.InvalidProfile;
     var values = std.mem.splitScalar(u8, trim(rest[0..next]), ',');
@@ -114,6 +123,11 @@ pub fn decodeFull(bytes: []const u8) !Full {
     v.opacity = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     v.trigger = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     v.icons = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    if (version3) {
+        v.hotkey_key = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.hotkey_mods = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.effect = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    } else if (v.trigger > 2) return error.InvalidProfile;
     if (values.next() != null or !v.valid()) return error.InvalidProfile;
     return .{ .wheel = try decode(rest[next + 1 ..]), .visual = v };
 }
@@ -129,4 +143,12 @@ test "visual profile validates bounds and imports legacy without enabling shortc
     const legacy = try decodeFull(try encode(&cfg, &bytes));
     try std.testing.expectEqual(@as(u32, 0), legacy.visual.trigger);
     try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .opacity = 1 }, &bytes));
+}
+
+test "shortcut chords require Ctrl or Alt and reject Windows modifier and arbitrary VKs" {
+    try std.testing.expect(Visual.validChord('K', 3));
+    try std.testing.expect(Visual.validChord(0x87, 6));
+    try std.testing.expect(!Visual.validChord('K', 4));
+    try std.testing.expect(!Visual.validChord('K', 9));
+    try std.testing.expect(!Visual.validChord(0x1b, 3));
 }

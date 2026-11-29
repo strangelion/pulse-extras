@@ -15,6 +15,8 @@ typedef struct {
     ShelfTrack expansion,opacity;
     ShelfVisual visual;uint32_t feedback;ShelfTrack feedback_track;
     uint32_t hotkey_registered,drag_active,focus_part;
+    uint32_t recording,registered_key,registered_mods,closing,task_active;
+    ShelfTrack task_phase;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -39,7 +41,7 @@ int main(void) {
     CHECK(SetThreadDesktop(desktop));
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
-        Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){1,0,255,0,1};
+        Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};
         CHECK(shelf_island_open(&s)&&IsWindow(s.window));
         CHECK(s.target!=NULL);
         IDropTarget *drop=(IDropTarget *)s.target;

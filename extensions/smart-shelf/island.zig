@@ -26,6 +26,12 @@ pub const Island = extern struct {
     hotkey_registered: u32 = 0,
     drag_active: u32 = 0,
     focus_part: u32 = 0,
+    recording: u32 = 0,
+    registered_key: u32 = 0,
+    registered_mods: u32 = 0,
+    closing: u32 = 0,
+    task_active: u32 = 0,
+    task_phase: MotionTrack = .{},
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
@@ -35,6 +41,11 @@ pub const Island = extern struct {
     pub fn close(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return true;
         return shelf_island_close(self) != 0;
+    }
+
+    pub fn recordShortcut(self: *Island) bool {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
+        return shelf_island_record(self) != 0;
     }
 
     pub fn signal(self: *Island, kind: u32) void {
@@ -53,3 +64,5 @@ extern fn shelf_island_close(*Island) c_int;
 extern fn shelf_island_update(*Island) void;
 
 extern fn shelf_island_signal(*Island, u32) void;
+
+extern fn shelf_island_record(*Island) c_int;
