@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import unittest
 
-from stack_audit import LIMIT, PE, apply_symbols, regressions, source_location
+from stack_audit import LIMIT, PE, apply_symbols, ranked_regressions, regressions, source_location
 
 
 def image(codes, *, flags=0, count=None):
@@ -86,6 +86,22 @@ class StackAudit(unittest.TestCase):
         self.assertNotIn("symbol", rows[1])
         self.assertEqual(source_location("C:/zig/lib/std/Io.zig", root), ("zig-stdlib", "std/Io.zig"))
         self.assertEqual(source_location("C:/private/path/foo.c", root), ("other", "foo.c"))
+
+    def test_rank_diagnostics_preserve_limits_and_report_exact_symbols(self):
+        rows = [
+            {"bytes": LIMIT + 8, "rva": "0x00002000"},
+            {"bytes": LIMIT + 24, "rva": "0x00001000",
+             "symbol": {"origin": "zig-stdlib", "function": "loadDebugInfo",
+                        "source": "std/debug/SelfInfo/Windows.zig", "line": 402}},
+            {"bytes": LIMIT, "rva": "0x00003000"},
+        ]
+        baseline = [LIMIT + 16]
+        failures = ranked_regressions(rows, baseline)
+        self.assertEqual([value.split(" [", 1)[0] for value in failures],
+                         regressions([LIMIT + 24, LIMIT + 8], baseline))
+        self.assertIn("0x00001000 zig-stdlib loadDebugInfo", failures[0])
+        self.assertIn("0x00002000 unknown <unresolved>", failures[1])
+        self.assertEqual(ranked_regressions(rows, [LIMIT + 24, LIMIT + 8]), [])
 
     def test_rank_baseline(self):
         self.assertEqual(regressions([LIMIT + 8], [LIMIT + 16]), [])

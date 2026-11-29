@@ -771,8 +771,12 @@ pub const Binding = struct {
         }
         self.model = .{ .table = table, .id = id };
         for (frame.tree.commands[0..frame.tree.command_count]) |command| {
-            const name = abi.slice(command) orelse unreachable;
-            _ = self.model.?.subscribeCommand(name, &onCommand, self) catch |err| {
+            const name = abi.slice(command);
+            const subscription = if (name) |value|
+                self.model.?.subscribeCommand(value, &onCommand, self)
+            else
+                error.Abi;
+            _ = subscription catch |err| {
                 self.last_error = err;
                 // Close invalidates all subscriptions, including any partial
                 // registration. Keep the original panel if cleanup fails.

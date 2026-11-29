@@ -204,6 +204,25 @@ def regressions(current: list[int], baseline: list[int]) -> list[str]:
     ]
 
 
+def ranked_regressions(rows: list[dict], baseline: list[int]) -> list[str]:
+    """Keep exactly the old rank limits; attach the actual failing frame."""
+    ranked = sorted((row for row in rows if row["bytes"] > LIMIT),
+                    key=lambda row: (-row["bytes"], row["rva"]))
+    errors = regressions([row["bytes"] for row in ranked], baseline)
+    result = []
+    for message in errors:
+        rank = int(message.split(":", 1)[0].split()[1])
+        row = ranked[rank - 1]
+        symbol = row.get("symbol", {})
+        location = (f"{row['rva']} {symbol.get('origin', 'unknown')} "
+                    f"{symbol.get('function', '<unresolved>')} "
+                    f"{symbol.get('source', '')}:{symbol.get('line', 0)}")
+        location = location.replace("\r", " ").replace("\n", " ").encode(
+            "ascii", errors="backslashreplace").decode("ascii")
+        result.append(f"{message} [{location}]")
+    return result
+
+
 def find_symbolizer() -> str | None:
     # No network install or extra compiler invocation. Prefer the existing
     # runner tool, then the standard LLVM installation on Windows.
@@ -326,7 +345,7 @@ def audit(directory: Path, baseline: dict, profile: str, symbolizer: str | None 
                     failures.append(f"{path.name}: oversized DLL export {row['exports']} ({row['bytes']} bytes)")
             if path.name in expected:
                 failures.extend(f"{path.name}: {msg}" for msg in
-                                regressions(info["over_limit"], expected[path.name]))
+                                ranked_regressions(info["frames"], expected[path.name]))
             elif info["over_limit"]:
                 print(f"  BASELINE PENDING: {path.name}; review measured frames before recording")
         except (OSError, ValueError) as exc:
