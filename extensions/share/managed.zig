@@ -1072,7 +1072,7 @@ test "owner control admission uses the separate secret input channel" {
     try request.peer.set("127.0.0.1:12345");
     try request.source.set("status");
     try std.testing.expectError(error.InvalidInput, request.validate());
-    try request.remote_password.set("0123456789abcdef" ** 4);
+    try request.remote_password.set("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     try request.validate();
     try request.source.set("start");
     try std.testing.expectError(error.InvalidInput, request.validate());
