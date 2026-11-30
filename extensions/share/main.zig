@@ -775,13 +775,18 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
             return abi.ok;
         }
         fn checkTree(tree: [*c]const ui.Tree) bool {
-            if (tree == null or tree.*.size != @sizeOf(ui.Tree) or tree.*.root == null or tree.*.command_count != 2) return false;
+            if (tree == null or tree.*.size != @sizeOf(ui.Tree) or tree.*.root == null or tree.*.command_count != settings_commands.len or tree.*.commands == null) return false;
             const root = tree.*.root.*;
-            if (root.children.present == 0 or root.children.count != 5 or root.children.data == null) return false;
-            const nodes = root.children.data[0..5];
+            if (root.children.present == 0 or root.children.count != 7 or root.children.data == null) return false;
+            const nodes = root.children.data[0..7];
+            for (settings_commands, 0..) |command, i| {
+                if (!std.mem.eql(u8, abi.slice(tree.*.commands[i]) orelse "", abi.slice(command) orelse "")) return false;
+            }
             return nodes[3].type == ui.NodeKind.button and nodes[3].kind.present == 1 and nodes[3].role.present == 0 and
                 std.mem.eql(u8, abi.slice(nodes[3].command.value) orelse "", settings_open) and
-                nodes[4].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[4].command.value) orelse "", settings_refresh);
+                nodes[4].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[4].command.value) orelse "", settings_refresh) and
+                nodes[5].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[5].command.value) orelse "", settings_peer_toggle) and
+                nodes[6].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[6].command.value) orelse "", settings_peer_review);
         }
         fn pageCreate(ctx: ?*anyopaque, _: abi.StringView, tree: [*c]const ui.Tree, out: [*c]u64) callconv(.c) abi.Status {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
@@ -892,7 +897,7 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     try std.testing.expectEqual(abi.ok, out.activate.?(out.instance));
     try std.testing.expectEqual(@as(usize, 1), mock.tray_subscribed);
     try std.testing.expectEqual(@as(usize, 1), mock.page_created);
-    try std.testing.expectEqual(@as(usize, 2), mock.page_subscribed);
+    try std.testing.expectEqual(@as(usize, settings_commands.len), mock.page_subscribed);
 
     // Non-empty tray snapshot unhides command and updates title with item count.
     const entries = [_]raw.PulseTrayEntry{
@@ -920,6 +925,11 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     mock.open_cb.?(mock.open_user, 800, abi.view(settings_open));
     try std.testing.expectEqual(@as(usize, 2), mock.task_started);
     try std.testing.expectEqual(@as(u32, 0), (try handoff.Selection.decode(inst.payload[0..inst.payload_len])).count);
+
+    // No explicit opt-in or received hint: confirmation cannot launch Share.
+    mock.open_cb.?(mock.open_user, 800, abi.view(settings_peer_review));
+    try std.testing.expectEqual(@as(usize, 2), mock.task_started);
+    try std.testing.expect(!inst.peer.enabled() and !inst.peer.pending_open);
 
     // Empty tray hides command again.
     const empty_snap = raw.PulseTraySnapshot{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 0, .revision = 2, .total_bytes = 0, .entries = null };

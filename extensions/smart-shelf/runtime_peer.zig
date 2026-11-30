@@ -59,8 +59,8 @@ pub const Client = struct {
     }
     pub fn admits(self: *const Client, request: rpc.Request) bool {
         const arg = request.arg orelse return false;
-        const query = std.mem.eql(u8, request.method, "peer.query");
-        return self.channel.len != 0 and self.attempts < max_send_attempts and (std.mem.eql(u8, request.method, "peer.send") or (query and arg < 8));
+        const is_query = std.mem.eql(u8, request.method, "peer.query");
+        return self.channel.len != 0 and self.attempts < max_send_attempts and (std.mem.eql(u8, request.method, "peer.send") or (is_query and arg < 8));
     }
     pub fn query(self: *Client, key: u32, cancel: Cancel, user: ?*anyopaque) ?[3]u32 {
         if (self.channel.len == 0 or self.attempts >= max_send_attempts or key >= 8 or cancel(user) != 0) return null;
