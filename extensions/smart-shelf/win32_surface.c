@@ -189,6 +189,17 @@ static void paint(Surface *s,HWND w) {
     PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
     if(!dc)return;
     const Frame *f=&s->frame;
+    if(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP){
+        ShelfCache *cache=NULL;
+        int gpu=shelf_begin_gpu(w,f->width,f->height,f->width,(BYTE)s->layer_alpha,shelf_dpi_scale(w,14),&cache);
+        if(gpu>0){
+            wheel_scene(s,w,dc,1,&cache->gpu->vector);
+            gpu=shelf_end_gpu(cache,f->width,f->height);
+        }
+        if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
+        if(!shelf_gpu_fallback(w,&s->layer_mode)){EndPaint(w,&ps);if(IsWindow(w))DestroyWindow(w);return;}
+        EndPaint(w,&ps);InvalidateRect(w,NULL,FALSE);return;
+    }
     ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
     if(buffer.skip){EndPaint(w,&ps);return;}
     dc=buffer.dc;int q=buffer.scale,drawn=0;
@@ -402,7 +413,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(s->window || !s->callback || s->frame.width<1 || s->frame.width>4096 ||
        s->frame.width!=s->frame.height || s->frame.inner_count<2 || s->frame.inner_count>N ||
        s->frame.outer_count<2 || s->frame.outer_count>N) return 0;
-    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf",WS_POPUP,
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|shelf_render_window_style(),L"STATIC",s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf",WS_POPUP,
         x,y,s->frame.width,s->frame.height,NULL,NULL,NULL,NULL);
     if(!w) return 0;
     s->window=w; s->hover=-1; s->pressed=-1;s->closing=0;

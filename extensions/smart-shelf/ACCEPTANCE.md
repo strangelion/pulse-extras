@@ -73,3 +73,5 @@ GPU fixture: report hardware versus WARP, exact D3D texture clear/readback resul
 Additional rendering gates: target recreation retains factory/format; alpha-only reuse rejects invalid/pending images and defers destruction; GPU fixture reports DXGI vector drawing, premultiplied pixel, DComp surface draw and commit independently, and Vulkan VkResult per attempted operation. Installed-host GPU visual attachment and performance are not yet accepted.
 
 R2 HWND fixture reports attach, update/reuse, resize, detach/reattach independently; hidden fixture is not visible-host acceptance. Vulkan extension advertisement alone must never set interop readiness. Live alpha mask interior/stride checks remain required.
+
+Experimental live GPU acceptance: launch Pulse with PULSE_SHELF_GPU=1; verify wheel/island appearance and click-through corners, focus, drag/drop, opacity, mixed DPI, resize and close; test forced present failure and remote/high contrast fallback. CI exercises the actual island and simulated failure, but hardware availability on CI is optional; no default activation until visible host validation.

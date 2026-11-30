@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include "../../shared/render/policy.h"
 #include "../../shared/render/d2d_win32.h"
+#include "../../shared/shelf/gpu_win32.h"
 
 typedef struct {
     uint64_t start_ms;
@@ -155,6 +156,7 @@ typedef struct {
     int alpha_width,alpha_height,alpha_valid;
     PulseRenderStats stats;
     PulseD2D d2d;
+    ShelfGpu *gpu;
 } ShelfCache;
 typedef struct {
     HDC target,dc;
@@ -180,6 +182,7 @@ static inline void shelf_cache_reset(ShelfCache *c) {
     pulse_render_note_bytes(&c->stats,0);
 }
 static inline void shelf_cache_free(ShelfCache *c) {
+    if(c->gpu)shelf_gpu_release(c->gpu);
     shelf_cache_reset(c);pulse_d2d_dispose(&c->d2d);HeapFree(GetProcessHeap(),0,c);
 }
 static inline void shelf_cache_destroy(HWND w) {
@@ -208,18 +211,66 @@ static inline int shelf_bitmap_allocate(ShelfBitmap *b,HDC target,int width,int 
 static inline int shelf_cache_fits(int w,int h,int scale) {
     return w>0&&h>0&&pulse_render_bitmap_fits((uint32_t)w,(uint32_t)h,(uint32_t)scale);
 }
+static inline ShelfCache *shelf_cache_get(HWND w) {
+    ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
+    if(c)return c;
+    c=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*c));
+    if(!c)return NULL;
+    if(!SetPropW(w,SHELF_CACHE_PROP,c)){HeapFree(GetProcessHeap(),0,c);return NULL;}
+    return c;
+}
+/* Returns 1 with a borrowed cache on success, 0 for ordinary CPU paint,
+ * -1 for reentrant/retired paint. No style switch while GPU is attached. */
+static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE alpha,
+                                  int font_height,ShelfCache **out) {
+    *out=NULL;
+    LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
+    if(!(style&WS_EX_NOREDIRECTIONBITMAP)||(style&WS_EX_LAYERED))return 0;
+    ShelfCache *c=shelf_cache_get(w);
+    if(!c)return 0;
+    if(c->busy)return -1;
+    c->busy=1;
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
+    if(!high&&!GetSystemMetrics(SM_REMOTESESSION)&&width>0&&height>0&&
+       width<=2048&&height<=2048&&(uint64_t)width*height<=1048576u){
+        if(!c->gpu)c->gpu=shelf_gpu_create(w);
+        if(c->gpu&&!c->retired&&shelf_gpu_begin(c->gpu,width,height,roundness,alpha,font_height)){
+            *out=c;return 1;
+        }
+    }
+    if(c->gpu){shelf_gpu_release(c->gpu);c->gpu=NULL;}
+    c->busy=0;
+    if(c->retired){shelf_cache_free(c);return -1;}
+    return 0;
+}
+static inline int shelf_end_gpu(ShelfCache *c,int width,int height) {
+    int ok=!c->retired&&shelf_gpu_present(c->gpu,width,height);
+    if(!ok||c->retired){shelf_gpu_release(c->gpu);c->gpu=NULL;}
+    c->busy=0;
+    if(c->retired){shelf_cache_free(c);return -1;}
+    return ok;
+}
+static inline int shelf_gpu_fallback(HWND w,uint32_t *mode) {
+    if(!IsWindow(w))return 0;
+    LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
+    if(style&WS_EX_NOREDIRECTIONBITMAP){
+        SetLastError(0);
+        LONG_PTR old=SetWindowLongPtrW(w,GWL_EXSTYLE,(style&~(LONG_PTR)WS_EX_NOREDIRECTIONBITMAP)|WS_EX_LAYERED);
+        if(!old&&GetLastError()!=0)return 0;
+        if(!SetWindowPos(w,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED))return 0;
+    }
+    if(!IsWindow(w))return 0;
+    *mode=0;return 1;
+}
 static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {
     ShelfPaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
     if(width<=0||height<=0||width>4096||height>4096||!shelf_cache_fits(width,height,1))return b;
     int scale=shelf_cache_fits(width,height,2)?2:1;
     int cw=(width+63)&~63,ch=(height+63)&~63;
     if(!shelf_cache_fits(cw,ch,scale)){cw=width;ch=height;}
-    ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
-    if(!c){
-        c=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*c));
-        if(!c)return b;
-        if(!SetPropW(w,SHELF_CACHE_PROP,c)){HeapFree(GetProcessHeap(),0,c);return b;}
-    }
+    ShelfCache *c=shelf_cache_get(w);
+    if(!c)return b;
     if(c->busy){pulse_render_inc(&c->stats.skipped);b.skip=1;return b;}
     if(c->color.width<cw*scale||c->color.height<ch*scale||
        c->alpha.width<cw||c->alpha.height<ch||

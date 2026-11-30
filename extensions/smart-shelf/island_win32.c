@@ -309,6 +309,18 @@ static void paint(Island *s,HWND w) {
     PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
     if(!dc)return;
     RECT rc={0};GetClientRect(w,&rc);
+    int roundness=36+(s->visual.effect?(int)(8.0f*shelf_spring_glow(s->expansion.current)):0);
+    if(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP){
+        ShelfCache *cache=NULL;
+        int gpu=shelf_begin_gpu(w,rc.right,rc.bottom,scaled(w,roundness),(BYTE)s->layer_alpha,scaled(w,14),&cache);
+        if(gpu>0){
+            island_scene(s,w,dc,rc,1,&cache->gpu->vector);
+            gpu=shelf_end_gpu(cache,rc.right,rc.bottom);
+        }
+        if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
+        if(!shelf_gpu_fallback(w,&s->layer_mode)){EndPaint(w,&ps);if(IsWindow(w))DestroyWindow(w);return;}
+        EndPaint(w,&ps);InvalidateRect(w,NULL,FALSE);return;
+    }
     ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
     if(buffer.skip){EndPaint(w,&ps);return;}
     dc=buffer.dc;int q=buffer.scale;
@@ -329,7 +341,6 @@ static void paint(Island *s,HWND w) {
         island_scene(s,w,dc,rc,q,NULL);
         SelectObject(dc,old);
     }
-    int roundness=36+(s->visual.effect?(int)(8.0f*shelf_spring_glow(s->expansion.current)):0);
     shelf_present(&buffer,w,scaled(w,roundness),0,(BYTE)s->layer_alpha,&s->layer_mode);EndPaint(w,&ps);publish_access(s,w);
 }
 static void animate(Island *s,HWND w) {
@@ -572,7 +583,7 @@ int shelf_island_close(Island *s) {
 int shelf_island_open(Island *s) {
     if(s->dragging)return 0;
     if(s->window) return 1;
-    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",L"Smart Shelf Island",
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|shelf_render_window_style(),L"STATIC",L"Smart Shelf Island",
         WS_POPUP,0,0,220,42,NULL,NULL,NULL,NULL);
     if(!w) return 0;
     s->window=w;s->expanded=0;s->feedback=0;s->drag_active=0;s->focus_part=0;s->closing=0;s->recording=0;

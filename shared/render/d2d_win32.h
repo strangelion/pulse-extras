@@ -20,19 +20,28 @@ typedef HRESULT (WINAPI *PulseDWCreate)(DWRITE_FACTORY_TYPE,REFIID,IUnknown **);
 typedef struct {
     HMODULE d2d,dwrite;
     ID2D1Factory *factory;
-    ID2D1DCRenderTarget *target;
+    ID2D1RenderTarget *target;
     ID2D1SolidColorBrush *brush;
     IDWriteFactory *writer;
     IDWriteTextFormat *format;
-    int height,failed,active,scene_failed;
+    int height,failed,active,scene_failed,gpu,layer_active;
+    int scene_width,scene_height;
+    ID2D1Layer *layer;
+    ID2D1RoundedRectangleGeometry *mask;
+    int mask_width,mask_height,mask_roundness;
     struct {float c,r0,r1,start,sweep;ID2D1PathGeometry *path;} sectors[64];
     unsigned sector_next;
 } PulseD2D;
 static inline void pulse_d2d_release_target(PulseD2D *d) {
-    if(d->active&&d->target)ID2D1DCRenderTarget_EndDraw(d->target,NULL,NULL);
+    if(d->layer_active&&d->target)ID2D1RenderTarget_PopLayer(d->target);
+    d->layer_active=0;
+    if(d->active&&d->target)ID2D1RenderTarget_EndDraw(d->target,NULL,NULL);
+    if(d->layer)ID2D1Layer_Release(d->layer);
+    if(d->mask)ID2D1RoundedRectangleGeometry_Release(d->mask);
+    d->layer=NULL;d->mask=NULL;d->mask_width=0;d->gpu=0;
     d->active=0;
     if(d->brush)ID2D1SolidColorBrush_Release(d->brush);
-    if(d->target)ID2D1DCRenderTarget_Release(d->target);
+    if(d->target)ID2D1RenderTarget_Release(d->target);
     d->brush=NULL;d->target=NULL;
 }
 static inline void pulse_d2d_dispose(PulseD2D *d) {
@@ -48,9 +57,9 @@ static inline void pulse_d2d_dispose(PulseD2D *d) {
 static inline D2D1_COLOR_F pulse_d2d_color(COLORREF c) {
     return (D2D1_COLOR_F){GetRValue(c)/255.0f,GetGValue(c)/255.0f,GetBValue(c)/255.0f,1.0f};
 }
-static inline int pulse_d2d_init(PulseD2D *d) {
+static inline int pulse_d2d_factories(PulseD2D *d) {
     if(d->failed)return 0;
-    if(d->target)return 1;
+    if(d->factory&&d->writer)return 1;
     /* Local GUID values avoid requiring a new import library. */
     static const GUID factory_iid={0x06152247,0x6f50,0x465a,{0x92,0x45,0x11,0x8b,0xfd,0x3b,0x60,0x07}};
     static const GUID writer_iid={0xb859ee5a,0xd838,0x4b5b,{0xa2,0xe8,0x1a,0xdc,0x7d,0x93,0xdb,0x48}};
@@ -64,22 +73,28 @@ static inline int pulse_d2d_init(PulseD2D *d) {
     if(FAILED(create(D2D1_FACTORY_TYPE_SINGLE_THREADED,&factory_iid,NULL,(void **)&d->factory)))goto failed;
     if(FAILED(write(DWRITE_FACTORY_TYPE_ISOLATED,&writer_iid,(IUnknown **)&d->writer)))goto failed;
     }
+    return 1;
+failed:
+    pulse_d2d_dispose(d);d->failed=1;return 0;
+}
+static inline int pulse_d2d_init(PulseD2D *d) {
+    if(d->target)return !d->gpu;
+    if(!pulse_d2d_factories(d))return 0;
     D2D1_RENDER_TARGET_PROPERTIES props={0};
     props.type=D2D1_RENDER_TARGET_TYPE_SOFTWARE;
     props.pixelFormat.format=DXGI_FORMAT_B8G8R8A8_UNORM;
     props.pixelFormat.alphaMode=D2D1_ALPHA_MODE_IGNORE;
     props.dpiX=96.0f;props.dpiY=96.0f;
-    if(FAILED(ID2D1Factory_CreateDCRenderTarget(d->factory,&props,&d->target)))goto failed;
+    if(FAILED(ID2D1Factory_CreateDCRenderTarget(d->factory,&props,(ID2D1DCRenderTarget **)&d->target)))goto failed;
     D2D1_COLOR_F color=pulse_d2d_color(RGB(0,0,0));
-    if(FAILED(ID2D1DCRenderTarget_CreateSolidColorBrush(d->target,&color,NULL,&d->brush)))goto failed;
-    ID2D1DCRenderTarget_SetTextAntialiasMode(d->target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    if(FAILED(ID2D1RenderTarget_CreateSolidColorBrush(d->target,&color,NULL,&d->brush)))goto failed;
+    ID2D1RenderTarget_SetTextAntialiasMode(d->target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     return 1;
 failed:
     pulse_d2d_dispose(d);d->failed=1;return 0;
 }
-static inline int pulse_d2d_begin(PulseD2D *d,HDC dc,int w,int h,int font_height) {
-    /* Extra internal DC target allocation is bounded to four MiB of pixels. */
-    if(w<=0||h<=0||(uint64_t)w*h>1048576u||font_height<=0||!pulse_d2d_init(d))return 0;
+static inline int pulse_d2d_format(PulseD2D *d,int font_height) {
+    if(font_height<=0)return 0;
     if(!d->format||d->height!=font_height){
         if(d->format){d->format->lpVtbl->Release(d->format);d->format=NULL;}
         if(FAILED(d->writer->lpVtbl->CreateTextFormat(d->writer,L"Segoe UI",NULL,DWRITE_FONT_WEIGHT_NORMAL,
@@ -95,18 +110,25 @@ static inline int pulse_d2d_begin(PulseD2D *d,HDC dc,int w,int h,int font_height
         }
         d->height=font_height;
     }
+    return 1;
+failed:
+    pulse_d2d_dispose(d);d->failed=1;return 0;
+}
+static inline int pulse_d2d_begin(PulseD2D *d,HDC dc,int w,int h,int font_height) {
+    if(w<=0||h<=0||(uint64_t)w*h>1048576u||!pulse_d2d_init(d)||!pulse_d2d_format(d,font_height))return 0;
     RECT bounds={0,0,w,h};
     GdiFlush();
-    if(FAILED(ID2D1DCRenderTarget_BindDC(d->target,dc,&bounds)))goto failed;
-    ID2D1DCRenderTarget_BeginDraw(d->target);d->active=1;d->scene_failed=0;
+    if(FAILED(ID2D1DCRenderTarget_BindDC((ID2D1DCRenderTarget *)d->target,dc,&bounds)))goto failed;
+    ID2D1RenderTarget_BeginDraw(d->target);d->active=1;d->scene_failed=0;
     return 1;
 failed:
     pulse_d2d_dispose(d);d->failed=1;return 0;
 }
 static inline int pulse_d2d_end(PulseD2D *d) {
     if(!d->active)return 0;
+    if(d->layer_active){ID2D1RenderTarget_PopLayer(d->target);d->layer_active=0;}
     d->active=0;
-    HRESULT hr=ID2D1DCRenderTarget_EndDraw(d->target,NULL,NULL);
+    HRESULT hr=ID2D1RenderTarget_EndDraw(d->target,NULL,NULL);
     if(SUCCEEDED(hr)&&!d->scene_failed)return 1;
     /* No repeated device creation in a failing window. Next window retries. */
     pulse_d2d_dispose(d);d->failed=1;return 0;
@@ -121,24 +143,27 @@ static inline D2D1_RECT_F pulse_d2d_rect(RECT r) {
 }
 static inline void pulse_d2d_clear(PulseD2D *d,COLORREF color) {
     D2D1_COLOR_F value=pulse_d2d_color(color);
-    ID2D1DCRenderTarget_Clear(d->target,&value);
+    if(d->layer_active){
+        D2D1_RECT_F rect={0,0,(float)d->scene_width,(float)d->scene_height};
+        ID2D1RenderTarget_FillRectangle(d->target,&rect,pulse_d2d_brush(d,color));
+    }else ID2D1RenderTarget_Clear(d->target,&value);
 }
 static inline void pulse_d2d_fill(PulseD2D *d,RECT box,COLORREF color) {
     if(box.right<=box.left||box.bottom<=box.top)return;
     D2D1_RECT_F rect=pulse_d2d_rect(box);
-    ID2D1DCRenderTarget_FillRectangle(d->target,&rect,pulse_d2d_brush(d,color));
+    ID2D1RenderTarget_FillRectangle(d->target,&rect,pulse_d2d_brush(d,color));
 }
 static inline void pulse_d2d_round(PulseD2D *d,RECT box,float radius,COLORREF color,float stroke) {
     if(box.right<=box.left||box.bottom<=box.top)return;
     D2D1_ROUNDED_RECT rect={pulse_d2d_rect(box),radius,radius};
     ID2D1Brush *brush=pulse_d2d_brush(d,color);
-    if(stroke>0)ID2D1DCRenderTarget_DrawRoundedRectangle(d->target,&rect,brush,stroke,NULL);
-    else ID2D1DCRenderTarget_FillRoundedRectangle(d->target,&rect,brush);
+    if(stroke>0)ID2D1RenderTarget_DrawRoundedRectangle(d->target,&rect,brush,stroke,NULL);
+    else ID2D1RenderTarget_FillRoundedRectangle(d->target,&rect,brush);
 }
 static inline void pulse_d2d_text(PulseD2D *d,const WCHAR *text,RECT box,COLORREF color) {
     if(box.right<=box.left||box.bottom<=box.top)return;
     D2D1_RECT_F rect=pulse_d2d_rect(box);
-    ID2D1DCRenderTarget_DrawText(d->target,text,(UINT32)lstrlenW(text),d->format,&rect,
+    ID2D1RenderTarget_DrawText(d->target,text,(UINT32)lstrlenW(text),d->format,&rect,
         pulse_d2d_brush(d,color),D2D1_DRAW_TEXT_OPTIONS_CLIP,DWRITE_MEASURING_MODE_NATURAL);
 }
 static inline void pulse_d2d_push_clip(PulseD2D *d,RECT box) {
@@ -195,5 +220,45 @@ static inline void pulse_d2d_sector(PulseD2D *d,float c,float r0,float r1,float 
         d->sectors[i].start=start;d->sectors[i].sweep=sweep;
     }
     ID2D1RenderTarget_FillGeometry((ID2D1RenderTarget *)d->target,(ID2D1Geometry *)path,pulse_d2d_brush(d,color),NULL);
+}
+/* GPU rendering into a premultiplied DXGI surface. Use a single masked
+ * opacity layer so overlaps are blended before applying window opacity. */
+static inline int pulse_d2d_gpu_target(PulseD2D *d,IDXGISurface *surface) {
+    if(d->target||!pulse_d2d_factories(d))return 0;
+    D2D1_RENDER_TARGET_PROPERTIES props={0};
+    props.type=D2D1_RENDER_TARGET_TYPE_HARDWARE;
+    props.pixelFormat.format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    props.pixelFormat.alphaMode=D2D1_ALPHA_MODE_PREMULTIPLIED;
+    props.dpiX=96;props.dpiY=96;
+    if(FAILED(ID2D1Factory_CreateDxgiSurfaceRenderTarget(d->factory,surface,&props,&d->target)))goto failed;
+    D2D1_COLOR_F color={0,0,0,1};
+    if(FAILED(ID2D1RenderTarget_CreateSolidColorBrush(d->target,&color,NULL,&d->brush)))goto failed;
+    if(FAILED(ID2D1RenderTarget_CreateLayer(d->target,NULL,&d->layer)))goto failed;
+    ID2D1RenderTarget_SetTextAntialiasMode(d->target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    d->gpu=1;return 1;
+failed:
+    pulse_d2d_dispose(d);d->failed=1;return 0;
+}
+static inline int pulse_d2d_gpu_begin(PulseD2D *d,int w,int h,int roundness,BYTE alpha,int font_height) {
+    if(!d->gpu||!d->target||d->active||w<=0||h<=0||!pulse_d2d_format(d,font_height))return 0;
+    if(!d->mask||d->mask_width!=w||d->mask_height!=h||d->mask_roundness!=roundness){
+        if(d->mask){ID2D1RoundedRectangleGeometry_Release(d->mask);d->mask=NULL;}
+        float r=fminf((float)roundness*.5f,(float)(w<h?w:h)*.5f);
+        D2D1_ROUNDED_RECT rounded={{0,0,(float)w,(float)h},r,r};
+        if(FAILED(ID2D1Factory_CreateRoundedRectangleGeometry(d->factory,&rounded,&d->mask)))return 0;
+        d->mask_width=w;d->mask_height=h;d->mask_roundness=roundness;
+    }
+    ID2D1RenderTarget_BeginDraw(d->target);
+    D2D1_COLOR_F transparent={0,0,0,0};
+    ID2D1RenderTarget_Clear(d->target,&transparent);
+    D2D1_LAYER_PARAMETERS params={0};
+    params.contentBounds=(D2D1_RECT_F){0,0,(float)w,(float)h};
+    params.geometricMask=(ID2D1Geometry *)d->mask;
+    params.maskAntialiasMode=D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+    params.maskTransform._11=1;params.maskTransform._22=1;
+    params.opacity=(float)alpha/255.0f;
+    ID2D1RenderTarget_PushLayer(d->target,&params,d->layer);
+    d->active=1;d->layer_active=1;d->scene_failed=0;
+    d->scene_width=w;d->scene_height=h;return 1;
 }
 #endif

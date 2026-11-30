@@ -166,6 +166,30 @@ int main(void) {
     for(unsigned i=0;i<4*8;i++)solid[i]=0x00abcdefu;
     shelf_apply_mask_stride(solid,4,8,4,2.0f);
     for(unsigned y=2;y<6;y++)for(unsigned x=0;x<4;x++)CHECK(solid[y*4+x]==0xffabcdefu);
+    /* Explicit opt-in exercises the real island paint and fallback on the
+     * isolated desktop; default fixture below still tests the CPU path. */
+    WCHAR old_gpu[8]={0};
+    DWORD old_gpu_len=GetEnvironmentVariableW(L"PULSE_SHELF_GPU",old_gpu,8);
+    CHECK(SetEnvironmentVariableW(L"PULSE_SHELF_GPU",L"1"));
+    Island gpu_island={0};gpu_island.count=3;gpu_island.visual=(ShelfVisual){.opacity=255};
+    CHECK(shelf_island_open(&gpu_island));
+    for(int i=0;i<3;i++){InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);}
+    if(gpu_island.layer_mode==3){
+        ShelfCache *gpu_cache=(ShelfCache *)GetPropW(gpu_island.window,SHELF_CACHE_PROP);
+        CHECK(gpu_cache&&gpu_cache->gpu&&gpu_cache->gpu->presenter.rooted);
+        SendMessageW(gpu_island.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        UpdateWindow(gpu_island.window);
+        CHECK(gpu_island.expanded==1);
+        gpu_cache->gpu->presenter.failed=1;
+        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
+        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
+        CHECK(GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE)&WS_EX_LAYERED);
+        CHECK(!(GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP));
+        CHECK(!gpu_cache->gpu&&gpu_island.layer_mode!=3);
+        puts("live island GPU draw and forced CPU fallback passed");
+    }else puts("live island GPU unavailable; CPU fallback retained");
+    CHECK(shelf_island_close(&gpu_island));
+    CHECK(SetEnvironmentVariableW(L"PULSE_SHELF_GPU",old_gpu_len>0&&old_gpu_len<8?old_gpu:NULL));
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};
