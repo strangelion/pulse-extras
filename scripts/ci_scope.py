@@ -51,6 +51,8 @@ def is_share(path: str) -> bool:
 # Unknown/new shared paths remain full-scope.
 SHELF_RENDER_PATHS = frozenset({
     "shared/render/policy.h",
+    "shared/render/motion.h",
+    "shared/render/surface_win32.h",
     "shared/render/window_win32.h",
     "shared/render/backdrop_win32.h",
     "shared/render/liquid_win32.h",

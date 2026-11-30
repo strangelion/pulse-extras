@@ -15,8 +15,16 @@
 #pragma pop_macro("DECLARE_INTERFACE")
 #include <stdint.h>
 #include <math.h>
+#include <string.h>
 typedef HRESULT (WINAPI *PulseD2DCreate)(D2D1_FACTORY_TYPE,REFIID,const D2D1_FACTORY_OPTIONS *,void **);
 typedef HRESULT (WINAPI *PulseDWCreate)(DWRITE_FACTORY_TYPE,REFIID,IUnknown **);
+enum { PULSE_D2D_TEXT_SLOTS=32,PULSE_D2D_TEXT_LIMIT=128 };
+typedef struct {
+    IDWriteTextLayout *layout;
+    UINT32 length;
+    int width,height;
+    WCHAR text[PULSE_D2D_TEXT_LIMIT];
+} PulseD2DTextEntry;
 typedef struct {
     HMODULE d2d,dwrite;
     ID2D1Factory *factory;
@@ -33,7 +41,17 @@ typedef struct {
     int mask_width,mask_height,mask_roundness;
     struct {float c,r0,r1,start,sweep;ID2D1PathGeometry *path;} sectors[64];
     unsigned sector_next;
+    PulseD2DTextEntry text_cache[PULSE_D2D_TEXT_SLOTS];
+    unsigned text_next;
+    uint64_t text_hits,text_misses;
 } PulseD2D;
+static inline void pulse_d2d_clear_text_cache(PulseD2D *d){
+    for(unsigned i=0;i<PULSE_D2D_TEXT_SLOTS;i++){
+        if(d->text_cache[i].layout)d->text_cache[i].layout->lpVtbl->Release(d->text_cache[i].layout);
+        d->text_cache[i]=(PulseD2DTextEntry){0};
+    }
+    d->text_next=0;
+}
 static inline void pulse_d2d_release_target(PulseD2D *d) {
     if(d->layer_active&&d->target)ID2D1RenderTarget_PopLayer(d->target);
     d->layer_active=0;
@@ -51,6 +69,7 @@ static inline void pulse_d2d_release_target(PulseD2D *d) {
 static inline void pulse_d2d_dispose(PulseD2D *d) {
     pulse_d2d_release_target(d);
     for(unsigned i=0;i<64;i++)if(d->sectors[i].path)ID2D1PathGeometry_Release(d->sectors[i].path);
+    pulse_d2d_clear_text_cache(d);
     if(d->format)d->format->lpVtbl->Release(d->format);
     if(d->writer)d->writer->lpVtbl->Release(d->writer);
     if(d->factory)ID2D1Factory_Release(d->factory);
@@ -100,6 +119,7 @@ failed:
 static inline int pulse_d2d_format(PulseD2D *d,int font_height) {
     if(font_height<=0)return 0;
     if(!d->format||d->height!=font_height){
+        pulse_d2d_clear_text_cache(d);
         if(d->format){d->format->lpVtbl->Release(d->format);d->format=NULL;}
         if(FAILED(d->writer->lpVtbl->CreateTextFormat(d->writer,L"Segoe UI",NULL,DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)font_height,L"en-US",&d->format)))goto failed;
@@ -198,7 +218,33 @@ static inline void pulse_d2d_round(PulseD2D *d,RECT box,float radius,COLORREF co
 static inline void pulse_d2d_text(PulseD2D *d,const WCHAR *text,RECT box,COLORREF color) {
     if(box.right<=box.left||box.bottom<=box.top)return;
     D2D1_RECT_F rect=pulse_d2d_rect(box);
-    ID2D1RenderTarget_DrawText(d->target,text,(UINT32)lstrlenW(text),d->format,&rect,
+    UINT32 len=(UINT32)lstrlenW(text);
+    if(!len)return;
+    int width=box.right-box.left,height=box.bottom-box.top;
+    IDWriteTextLayout *layout=NULL;
+    if(len<=PULSE_D2D_TEXT_LIMIT){
+        for(unsigned i=0;i<PULSE_D2D_TEXT_SLOTS;i++){
+            PulseD2DTextEntry *e=&d->text_cache[i];
+            if(e->layout&&e->length==len&&e->width==width&&e->height==height&&
+               !memcmp(e->text,text,len*sizeof(WCHAR))){
+                layout=e->layout;if(d->text_hits<UINT64_MAX)++d->text_hits;break;
+            }
+        }
+        if(!layout){
+            if(d->text_misses<UINT64_MAX)++d->text_misses;
+            IDWriteTextLayout *fresh=NULL;
+            if(SUCCEEDED(d->writer->lpVtbl->CreateTextLayout(d->writer,text,len,d->format,(float)width,(float)height,&fresh))&&fresh){
+                PulseD2DTextEntry *e=&d->text_cache[d->text_next++%PULSE_D2D_TEXT_SLOTS];
+                if(e->layout)e->layout->lpVtbl->Release(e->layout);
+                e->layout=fresh;e->length=len;e->width=width;e->height=height;
+                memcpy(e->text,text,len*sizeof(WCHAR));layout=fresh;
+            }
+        }
+    }
+    if(layout){
+        D2D1_POINT_2F origin={(float)box.left,(float)box.top};
+        d->target->lpVtbl->DrawTextLayout(d->target,origin,layout,pulse_d2d_brush(d,color),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }else ID2D1RenderTarget_DrawText(d->target,text,len,d->format,&rect,
         pulse_d2d_brush(d,color),D2D1_DRAW_TEXT_OPTIONS_CLIP,DWRITE_MEASURING_MODE_NATURAL);
 }
 static inline void pulse_d2d_push_clip(PulseD2D *d,RECT box) {

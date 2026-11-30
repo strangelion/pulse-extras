@@ -119,6 +119,11 @@ int main(void) {
         RECT box={4,4,32,32};
         pulse_d2d_round(d,box,4,RGB(240,20,20),0);
         pulse_d2d_text(d,L"Test",(RECT){40,40,120,90},RGB(255,255,255));
+        CHECK(d->text_misses==1&&d->text_hits==0);
+        pulse_d2d_text(d,L"Test",(RECT){41,41,121,91},RGB(240,240,240));
+        CHECK(d->text_misses==1&&d->text_hits==1);
+        pulse_d2d_text(d,L"Test",(RECT){40,40,121,90},RGB(255,255,255));
+        CHECK(d->text_misses==2&&d->text_hits==1);
         pulse_d2d_sector(d,65,30,50,0,90,RGB(20,230,40));
         unsigned next=d->sector_next;
         pulse_d2d_sector(d,65,30,50,0,90,RGB(20,230,40));
@@ -128,7 +133,10 @@ int main(void) {
         CHECK((cached->color.pixels[0]&0xffffffu)==0x0c2238u);
         CHECK((cached->color.pixels[16u*(unsigned)cached->color.width+16u]&0xffffffu)==0xf01414u);
         CHECK((cached->color.pixels[90u*(unsigned)cached->color.width+95u]&0xffffffu)==0x14e628u);
-        puts("Direct2D DC + DirectWrite fixture rendered");
+        CHECK(pulse_d2d_format(d,29));
+        CHECK(d->text_next==0);
+        for(unsigned i=0;i<PULSE_D2D_TEXT_SLOTS;i++)CHECK(!d->text_cache[i].layout);
+        puts("Direct2D DC + DirectWrite fixture rendered; layout cache hit/size/font invalidation verified");
     }else puts("Direct2D DC unavailable; exercising GDI fallback");
     HFONT cached_font=shelf_paint_font(&p,cache_window,14);CHECK(cached_font!=NULL);
     shelf_release_buffer(&p);
