@@ -154,6 +154,7 @@ typedef struct {
     int font_height;
     uint32_t busy,retired;
     int alpha_width,alpha_height,alpha_valid;
+    int gpu_disabled;
     PulseRenderStats stats;
     PulseD2D d2d;
     ShelfGpu *gpu;
@@ -229,6 +230,7 @@ static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE
     ShelfCache *c=shelf_cache_get(w);
     if(!c)return 0;
     if(c->busy)return -1;
+    if(c->gpu_disabled)return 0;
     c->busy=1;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
@@ -239,6 +241,7 @@ static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE
             *out=c;return 1;
         }
     }
+    c->gpu_disabled=1;
     if(c->gpu){shelf_gpu_release(c->gpu);c->gpu=NULL;}
     c->busy=0;
     if(c->retired){shelf_cache_free(c);return -1;}
@@ -246,21 +249,34 @@ static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE
 }
 static inline int shelf_end_gpu(ShelfCache *c,int width,int height) {
     int ok=!c->retired&&shelf_gpu_present(c->gpu,width,height);
-    if(!ok||c->retired){shelf_gpu_release(c->gpu);c->gpu=NULL;}
+    if(!ok||c->retired){c->gpu_disabled=1;shelf_gpu_release(c->gpu);c->gpu=NULL;}
     c->busy=0;
     if(c->retired){shelf_cache_free(c);return -1;}
     return ok;
+}
+/* Commit and verify each style transition separately. The redirection
+ * style must be removed before asking USER32 for a layered surface. */
+static inline int shelf_render_set_style(HWND w,LONG_PTR style) {
+    SetLastError(0);
+    LONG_PTR old=SetWindowLongPtrW(w,GWL_EXSTYLE,style);
+    if(!old&&GetLastError()!=0)return 0;
+    if(!IsWindow(w))return 0;
+    return SetWindowPos(w,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED)!=0;
 }
 static inline int shelf_gpu_fallback(HWND w,uint32_t *mode) {
     if(!IsWindow(w))return 0;
     LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
     if(style&WS_EX_NOREDIRECTIONBITMAP){
-        SetLastError(0);
-        LONG_PTR old=SetWindowLongPtrW(w,GWL_EXSTYLE,(style&~(LONG_PTR)WS_EX_NOREDIRECTIONBITMAP)|WS_EX_LAYERED);
-        if(!old&&GetLastError()!=0)return 0;
-        if(!SetWindowPos(w,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED))return 0;
+        if(!shelf_render_set_style(w,style&~(LONG_PTR)WS_EX_NOREDIRECTIONBITMAP))return 0;
+        style=GetWindowLongPtrW(w,GWL_EXSTYLE);
+        if(style&WS_EX_NOREDIRECTIONBITMAP)return 0;
+    }
+    if(!(style&WS_EX_LAYERED)){
+        if(!shelf_render_set_style(w,style|WS_EX_LAYERED))return 0;
     }
     if(!IsWindow(w))return 0;
+    style=GetWindowLongPtrW(w,GWL_EXSTYLE);
+    if(!(style&WS_EX_LAYERED)||(style&WS_EX_NOREDIRECTIONBITMAP))return 0;
     *mode=0;return 1;
 }
 static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {

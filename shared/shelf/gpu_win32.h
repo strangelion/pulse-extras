@@ -51,7 +51,7 @@ failed:
     shelf_gpu_release(g);return NULL;
 }
 static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height) {
-    if(w<=0||h<=0||w>2048||h>2048||(uint64_t)w*h>1048576u||
+    if(g->presenter.failed||w<=0||h<=0||w>2048||h>2048||(uint64_t)w*h>1048576u||
        FAILED(g->device->lpVtbl->GetDeviceRemovedReason(g->device)))return 0;
     UINT cw=((UINT)w+63u)&~63u,ch=((UINT)h+63u)&~63u;
     if((uint64_t)cw*ch>1048576u){cw=(UINT)w;ch=(UINT)h;}

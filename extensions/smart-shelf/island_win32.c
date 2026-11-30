@@ -318,8 +318,12 @@ static void paint(Island *s,HWND w) {
             gpu=shelf_end_gpu(cache,rc.right,rc.bottom);
         }
         if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
-        if(!shelf_gpu_fallback(w,&s->layer_mode)){EndPaint(w,&ps);if(IsWindow(w))DestroyWindow(w);return;}
-        EndPaint(w,&ps);InvalidateRect(w,NULL,FALSE);return;
+        /* End the GPU paint before changing USER32 redirection state.
+         * A synchronous WM_PAINT during SWP_FRAMECHANGED must not retry GPU. */
+        EndPaint(w,&ps);
+        if(!shelf_gpu_fallback(w,&s->layer_mode)){if(IsWindow(w))DestroyWindow(w);return;}
+        if(IsWindow(w))InvalidateRect(w,NULL,FALSE);
+        return;
     }
     ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
     if(buffer.skip){EndPaint(w,&ps);return;}

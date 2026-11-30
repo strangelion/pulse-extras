@@ -33,7 +33,7 @@ void shelf_island_update(Island *);
 static int reject(void *ctx,const void *paths,size_t n) {
     (void)ctx;(void)paths;(void)n;return 0;
 }
-#define CHECK(x) do { if(!(x)) { fprintf(stderr,"FAIL line %d\n",__LINE__);return 1; } } while(0)
+#define CHECK(x) do { if(!(x)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1; } } while(0)
 int main(void) {
     uint32_t mask[16*16];
     for(unsigned n=0;n<16*16;n++)mask[n]=0x00abcdefu;
@@ -181,11 +181,16 @@ int main(void) {
         UpdateWindow(gpu_island.window);
         CHECK(gpu_island.expanded==1);
         gpu_cache->gpu->presenter.failed=1;
-        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
-        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
+        for(unsigned attempt=0;attempt<4&&gpu_island.window;attempt++){
+            InvalidateRect(gpu_island.window,NULL,FALSE);
+            UpdateWindow(gpu_island.window);
+            printf("forced GPU fallback attempt=%u hwnd=%p style=%llx mode=%u\n",attempt+1,(void *)gpu_island.window,
+                (unsigned long long)GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE),gpu_island.layer_mode);
+        }
+        CHECK(gpu_island.window&&IsWindow(gpu_island.window));
         CHECK(GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE)&WS_EX_LAYERED);
         CHECK(!(GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP));
-        CHECK(!gpu_cache->gpu&&gpu_island.layer_mode!=3);
+        CHECK(!gpu_cache->gpu&&gpu_cache->gpu_disabled&&gpu_island.layer_mode!=3);
         puts("live island GPU draw and forced CPU fallback passed");
     }else puts("live island GPU unavailable; CPU fallback retained");
     CHECK(shelf_island_close(&gpu_island));
