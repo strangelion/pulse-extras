@@ -180,6 +180,7 @@ int main(void) {
         SendMessageW(gpu_island.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         UpdateWindow(gpu_island.window);
         CHECK(gpu_island.expanded==1);
+        HWND original=gpu_island.window;
         gpu_cache->gpu->presenter.failed=1;
         for(unsigned attempt=0;attempt<4&&gpu_island.window;attempt++){
             InvalidateRect(gpu_island.window,NULL,FALSE);
@@ -190,7 +191,12 @@ int main(void) {
         CHECK(gpu_island.window&&IsWindow(gpu_island.window));
         CHECK(GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE)&WS_EX_LAYERED);
         CHECK(!(GetWindowLongPtrW(gpu_island.window,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP));
-        CHECK(!gpu_cache->gpu&&gpu_cache->gpu_disabled&&gpu_island.layer_mode!=3);
+        CHECK(gpu_island.window!=original&&!IsWindow(original));
+        CHECK(gpu_island.expanded==1&&gpu_island.count==3);
+        ShelfCache *recovered=(ShelfCache *)GetPropW(gpu_island.window,SHELF_CACHE_PROP);
+        CHECK(recovered&&!recovered->gpu&&gpu_island.layer_mode!=3);
+        SendMessageW(gpu_island.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        CHECK(gpu_island.expanded==0);
         puts("live island GPU draw and forced CPU fallback passed");
     }else puts("live island GPU unavailable; CPU fallback retained");
     CHECK(shelf_island_close(&gpu_island));

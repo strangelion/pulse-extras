@@ -185,6 +185,7 @@ static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
     } else label(d,dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),RGB(245,248,255));
 }
 
+static void recover_cpu(Surface *,HWND);
 static void paint(Surface *s,HWND w) {
     PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
     if(!dc)return;
@@ -197,11 +198,8 @@ static void paint(Surface *s,HWND w) {
             gpu=shelf_end_gpu(cache,f->width,f->height);
         }
         if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
-        /* End the GPU paint before changing USER32 redirection state.
-         * A synchronous WM_PAINT during SWP_FRAMECHANGED must not retry GPU. */
         EndPaint(w,&ps);
-        if(!shelf_gpu_fallback(w,&s->layer_mode)){if(IsWindow(w))DestroyWindow(w);return;}
-        if(IsWindow(w))InvalidateRect(w,NULL,FALSE);
+        if(s->window==w&&IsWindow(w))recover_cpu(s,w);
         return;
     }
     ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
@@ -383,7 +381,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             break;
         case WM_SETFOCUS:case WM_KILLFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_CANCELMODE: s->pressed=-1; DestroyWindow(w); return 0;
-        case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE) { DestroyWindow(w); return 0; } break;
+        case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE&&!s->closing) { DestroyWindow(w); return 0; } break;
         case WM_SETTINGCHANGE: InvalidateRect(w,NULL,FALSE); animate(s,w); return 0;
         case WM_DPICHANGED: case WM_DISPLAYCHANGE: DestroyWindow(w); return 0;
         case WM_CLOSE: DestroyWindow(w); return 0;
@@ -398,6 +396,41 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
     return DefSubclassProc(w,msg,wp,lp);
 }
 
+/* Disarm confirmation on HWND replacement: no stale action dispatch. */
+static void recover_cpu(Surface *s,HWND old) {
+    if(s->window!=old)return;
+    if(s->closing||!s->callback){DestroyWindow(old);return;}
+    HWND fresh=shelf_create_cpu_replacement(old,s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf");
+    if(!fresh){DestroyWindow(old);return;}
+    HRGN region=CreateEllipticRgn(0,0,s->frame.width+1,s->frame.height+1);
+    if(!region||!SetWindowRgn(fresh,region,FALSE)){
+        if(region)DeleteObject(region);
+        DestroyWindow(fresh);DestroyWindow(old);return;
+    }
+    int32_t old_hover=s->hover;
+    s->closing=1;s->pressed=-1;s->auto_state=(ShelfConfirm){.candidate=-1};
+    if(GetCapture()==old)ReleaseCapture();
+    if(!DestroyWindow(old)&&IsWindow(old)){
+        DestroyWindow(fresh);ShowWindow(old,SW_HIDE);
+        HMODULE retained=NULL;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                          (LPCWSTR)(uintptr_t)&proc,&retained);
+        return;
+    }
+    s->window=fresh;s->closing=0;s->layer_mode=0;s->hover=old_hover;
+    if(!SetWindowSubclass(fresh,proc,1,(DWORD_PTR)s)){
+        DestroyWindow(fresh);s->window=NULL;return;
+    }
+    ShowWindow(fresh,SW_SHOW);SetForegroundWindow(fresh);SetFocus(fresh);
+    if(s->window!=fresh)return;
+    if((s->hover_track.active||s->layer_alpha<255)&&shelf_visual_motion(s->visual)){
+        if(!SetTimer(fresh,WHEEL_TIMER,shelf_frame_interval(fresh),NULL)){
+            shelf_snap(&s->hover_track,1.0f);sample_hover(s,GetTickCount64());
+            s->layer_alpha=shelf_alpha(s->visual,1.0f);
+        }
+    }
+    InvalidateRect(fresh,NULL,FALSE);UpdateWindow(fresh);
+}
 int shelf_native_close(Surface *s) {
     if(!s->window) return 1;
     s->pressed=-1; s->callback=NULL;
@@ -434,6 +467,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
         DestroyWindow(w); s->window=NULL; return 0;
     }
     ShowWindow(w,SW_SHOW);
+    if(s->window!=w)return s->window!=NULL;
     SetForegroundWindow(w);
     SetFocus(w);
     if(!s->edit_mode&&s->visual.confirm>0&&s->visual.confirm<=3&&GetForegroundWindow()==w){

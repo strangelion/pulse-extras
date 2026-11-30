@@ -45,6 +45,7 @@ static const UINT_PTR subclass_id=92;
 static const int hotkey_id=94;
 static void signal_feedback(Island *,uint32_t);
 static void hotkey(Island *,HWND);
+static void recover_cpu(Island *,HWND);
 
 static void retain_module(void) {
     HMODULE module=NULL;
@@ -318,11 +319,8 @@ static void paint(Island *s,HWND w) {
             gpu=shelf_end_gpu(cache,rc.right,rc.bottom);
         }
         if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
-        /* End the GPU paint before changing USER32 redirection state.
-         * A synchronous WM_PAINT during SWP_FRAMECHANGED must not retry GPU. */
         EndPaint(w,&ps);
-        if(!shelf_gpu_fallback(w,&s->layer_mode)){if(IsWindow(w))DestroyWindow(w);return;}
-        if(IsWindow(w))InvalidateRect(w,NULL,FALSE);
+        if(s->window==w&&IsWindow(w))recover_cpu(s,w);
         return;
     }
     ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
@@ -571,6 +569,32 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
     }
     return DefSubclassProc(w,msg,wp,lp);
 }
+/* Retire old HWND-specific resources before binding the replacement.
+ * Preserve logical content and tracks; discard transient input state. */
+static void recover_cpu(Island *s,HWND old) {
+    if(s->window!=old)return;
+    if(s->closing||s->dragging){DestroyWindow(old);return;}
+    HWND fresh=shelf_create_cpu_replacement(old,L"Smart Shelf Island");
+    if(!fresh){DestroyWindow(old);return;}
+    int restore_focus=GetFocus()==old;
+    s->drag_armed=0;s->drag_active=0;s->hovered=0;
+    shelf_snap(&s->drop_track,0);shelf_snap(&s->hover_track,0);
+    if(GetCapture()==old)ReleaseCapture();
+    if(!DestroyWindow(old)&&IsWindow(old)){
+        DestroyWindow(fresh);ShowWindow(old,SW_HIDE);retain_module();return;
+    }
+    s->window=fresh;s->layer_mode=0;
+    if(!SetWindowSubclass(fresh,proc,subclass_id,(DWORD_PTR)s)){
+        DestroyWindow(fresh);s->window=NULL;return;
+    }
+    if(s->drop_ready)(void)attach(s,fresh);
+    hotkey(s,fresh);
+    resize(s,fresh);schedule(s,fresh);
+    if(s->window!=fresh)return;
+    ShowWindow(fresh,SW_SHOWNOACTIVATE);
+    if(restore_focus){SetForegroundWindow(fresh);SetFocus(fresh);}
+    InvalidateRect(fresh,NULL,FALSE);UpdateWindow(fresh);
+}
 int shelf_island_close(Island *s) {
     s->event=NULL;s->drop=NULL;s->drop_ready=0;s->drag_ready=0;s->drag_armed=0;
     if(s->dragging)retain_module();
@@ -605,7 +629,8 @@ int shelf_island_open(Island *s) {
     if(s->drop_ready) (void)attach(s,w);
     hotkey(s,w);
     shelf_retarget(&s->opacity,1.0f,GetTickCount64(),shelf_duration(s->visual,150),shelf_visual_motion(s->visual));
-    schedule(s,w);ShowWindow(w,SW_SHOWNOACTIVATE);UpdateWindow(w);
+    schedule(s,w);
+    if(s->window==w){ShowWindow(w,SW_SHOWNOACTIVATE);UpdateWindow(w);}
     return s->window!=NULL;
 }
 void shelf_island_update(Island *s) {

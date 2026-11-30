@@ -254,30 +254,15 @@ static inline int shelf_end_gpu(ShelfCache *c,int width,int height) {
     if(c->retired){shelf_cache_free(c);return -1;}
     return ok;
 }
-/* Commit and verify each style transition separately. The redirection
- * style must be removed before asking USER32 for a layered surface. */
-static inline int shelf_render_set_style(HWND w,LONG_PTR style) {
-    SetLastError(0);
-    LONG_PTR old=SetWindowLongPtrW(w,GWL_EXSTYLE,style);
-    if(!old&&GetLastError()!=0)return 0;
-    if(!IsWindow(w))return 0;
-    return SetWindowPos(w,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED)!=0;
-}
-static inline int shelf_gpu_fallback(HWND w,uint32_t *mode) {
-    if(!IsWindow(w))return 0;
-    LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
-    if(style&WS_EX_NOREDIRECTIONBITMAP){
-        if(!shelf_render_set_style(w,style&~(LONG_PTR)WS_EX_NOREDIRECTIONBITMAP))return 0;
-        style=GetWindowLongPtrW(w,GWL_EXSTYLE);
-        if(style&WS_EX_NOREDIRECTIONBITMAP)return 0;
-    }
-    if(!(style&WS_EX_LAYERED)){
-        if(!shelf_render_set_style(w,style|WS_EX_LAYERED))return 0;
-    }
-    if(!IsWindow(w))return 0;
-    style=GetWindowLongPtrW(w,GWL_EXSTYLE);
-    if(!(style&WS_EX_LAYERED)||(style&WS_EX_NOREDIRECTIONBITMAP))return 0;
-    *mode=0;return 1;
+/* A hidden layered replacement is created before retiring the old
+ * DirectComposition HWND; never change its redirection mode in place. */
+static inline HWND shelf_create_cpu_replacement(HWND old,const WCHAR *title) {
+    RECT bounds={0};
+    if(!IsWindow(old)||!GetWindowRect(old,&bounds)||
+       bounds.right<=bounds.left||bounds.bottom<=bounds.top)return NULL;
+    return CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",title,
+        WS_POPUP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+        NULL,NULL,NULL,NULL);
 }
 static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {
     ShelfPaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
