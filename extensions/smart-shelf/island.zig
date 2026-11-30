@@ -37,6 +37,17 @@ pub const Island = extern struct {
     dragging: u32 = 0,
     drag_start: [2]i32 = @splat(0),
     access: ?*anyopaque = null,
+    hover_track: MotionTrack = .{},
+    drop_track: MotionTrack = .{},
+    count_track: MotionTrack = .{},
+    wheel_track: MotionTrack = .{},
+    hovered: u32 = 0,
+    shown_count: u32 = 0,
+    shown_selected: u32 = 0,
+    previous_count: u32 = 0,
+    previous_selected: u32 = 0,
+    layer_mode: u32 = 0,
+    layer_alpha: u32 = 0,
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

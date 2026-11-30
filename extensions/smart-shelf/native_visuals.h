@@ -16,7 +16,8 @@ typedef struct {
 } ShelfTrack;
 _Static_assert(sizeof(ShelfTrack)==40 && offsetof(ShelfTrack,velocity)==24,"motion ABI");
 
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect; } ShelfVisual;
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==44,"visual ABI");
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
 }
@@ -95,34 +96,119 @@ static inline int shelf_dpi_scale(HWND w,int dip) {
     UINT dpi=GetDpiForWindow(w);
     return MulDiv(dip,(int)(dpi?dpi:96),96);
 }
-static inline HFONT shelf_font(HWND w,int dip) {
-    return CreateFontW(-shelf_dpi_scale(w,dip),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+static inline HFONT shelf_font_scaled(HWND w,int dip,int scale) {
+    return CreateFontW(-shelf_dpi_scale(w,dip)*scale,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
                        DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
-                       CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
+                       ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
 }
+static inline HFONT shelf_font(HWND w,int dip) {return shelf_font_scaled(w,dip,1);}
 static inline COLORREF shelf_blend(COLORREF a,COLORREF b,float factor) {
     float p=shelf_unit(factor);
     return RGB((BYTE)(GetRValue(a)+(GetRValue(b)-GetRValue(a))*p),
                (BYTE)(GetGValue(a)+(GetGValue(b)-GetGValue(a))*p),
                (BYTE)(GetBValue(a)+(GetBValue(b)-GetBValue(a))*p));
 }
-typedef struct { HDC target,dc; HBITMAP bitmap; HGDIOBJ old; int width,height; } ShelfPaint;
+typedef struct { HDC target,dc; HBITMAP bitmap; HGDIOBJ old; int width,height,scale; } ShelfPaint;
 static inline ShelfPaint shelf_begin_buffer(HDC target,int width,int height) {
-    ShelfPaint b={.target=target,.dc=target,.width=width,.height=height};
+    ShelfPaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
     /* <= 16 MiB at 32bpp. If unavailable, paint directly rather than fail. */
     if(width<=0||height<=0||(uint64_t)width*(uint64_t)height>4194304u) return b;
     HDC mem=CreateCompatibleDC(target);
     if(!mem) return b;
-    HBITMAP bitmap=CreateCompatibleBitmap(target,width,height);
+    /* Supersample when the physical allocation stays within 16 MiB. */
+    int scale=(uint64_t)width*(uint64_t)height<=1048576u?2:1;
+    HBITMAP bitmap=CreateCompatibleBitmap(target,width*scale,height*scale);
     if(!bitmap) {DeleteDC(mem);return b;}
     HGDIOBJ old=SelectObject(mem,bitmap);
     if(!old||old==HGDI_ERROR) {DeleteObject(bitmap);DeleteDC(mem);return b;}
-    b.dc=mem;b.bitmap=bitmap;b.old=old;
+    b.dc=mem;b.bitmap=bitmap;b.old=old;b.scale=scale;
     return b;
+}
+/* Per-pixel edge coverage: sample four horizontal subscanlines; premultiply
+ * the native-resolution DIB before ULW_ALPHA. The supersampled color buffer
+ * and output DIB together stay under 20 MiB, even on high DPI displays. */
+static inline float shelf_edge_left(int width,int height,float radius,float y) {
+    float cy=y<radius?radius:y>height-radius?(float)height-radius:y;
+    float dy=y-cy;
+    return radius-sqrtf(fmaxf(0.0f,radius*radius-dy*dy))+(width<2*radius?((float)width-2*radius)*.5f:0.0f);
+}
+static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float radius) {
+    for(int y=0;y<height;y++){
+        float edge[4],small=(float)width,large=0;
+        for(int j=0;j<4;j++){
+            edge[j]=shelf_edge_left(width,height,radius,(float)y+((float)j+.5f)*.25f);
+            if(edge[j]<small)small=edge[j];
+            if(edge[j]>large)large=edge[j];
+        }
+        int first=(int)floorf(small),last=(int)ceilf(large);
+        uint32_t *row=pixels+(size_t)y*(size_t)width;
+        for(int x=0;x<width;x++){
+            int d=x<width-1-x?x:width-1-x;
+            if(d<first){row[x]=0;continue;}
+            if(d>=last){row[x]|=0xff000000u;continue;}
+            float coverage=0;
+            for(int j=0;j<4;j++)coverage+=shelf_unit((float)d+1.0f-edge[j]);
+            uint32_t a=(uint32_t)(coverage*63.75f+.5f),v=row[x];
+            uint32_t red=((v>>16)&255u)*a/255u,green=((v>>8)&255u)*a/255u,blue=(v&255u)*a/255u;
+            row[x]=(a<<24)|(red<<16)|(green<<8)|blue;
+        }
+    }
+}
+static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE alpha) {
+    if(b->dc==b->target||b->width<=0||b->height<=0||
+       (uint64_t)b->width*(uint64_t)b->height*(uint64_t)(b->scale*b->scale+1)>5242880u)return 0;
+    HDC dc=CreateCompatibleDC(b->target);if(!dc)return 0;
+    BITMAPINFO info={0};info.bmiHeader.biSize=sizeof(info.bmiHeader);info.bmiHeader.biWidth=b->width;
+    info.bmiHeader.biHeight=-b->height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    uint32_t *pixels=NULL;HBITMAP dib=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void **)&pixels,NULL,0);
+    if(!dib||!pixels){if(dib)DeleteObject(dib);DeleteDC(dc);return 0;}
+    HGDIOBJ old=SelectObject(dc,dib);int ok=0;
+    if(old&&old!=HGDI_ERROR){
+        SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
+        if(StretchBlt(dc,0,0,b->width,b->height,b->dc,0,0,b->width*b->scale,b->height*b->scale,SRCCOPY)){
+            GdiFlush();
+            float radius=fminf((float)roundness*.5f,(float)(b->height<b->width?b->height:b->width)*.5f);
+            shelf_apply_mask(pixels,b->width,b->height,radius);
+            SIZE size={b->width,b->height};POINT origin={0,0};BLENDFUNCTION blend={AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
+            ok=UpdateLayeredWindow(w,NULL,NULL,&size,dc,&origin,0,&blend,ULW_ALPHA)!=0;
+        }
+        SelectObject(dc,old);
+    }
+    DeleteObject(dib);DeleteDC(dc);return ok;
+}
+static inline void shelf_release_buffer(ShelfPaint *b) {
+    if(b->dc==b->target)return;
+    SelectObject(b->dc,b->old);DeleteObject(b->bitmap);DeleteDC(b->dc);
 }
 static inline void shelf_end_buffer(ShelfPaint *b) {
     if(b->dc==b->target) return;
-    BitBlt(b->target,0,0,b->width,b->height,b->dc,0,0,SRCCOPY);
-    SelectObject(b->dc,b->old);DeleteObject(b->bitmap);DeleteDC(b->dc);
+    if(b->scale>1){
+        int old_mode=SetStretchBltMode(b->target,HALFTONE);POINT previous={0};
+        SetBrushOrgEx(b->target,0,0,&previous);
+        StretchBlt(b->target,0,0,b->width,b->height,b->dc,0,0,b->width*b->scale,b->height*b->scale,SRCCOPY);
+        SetBrushOrgEx(b->target,previous.x,previous.y,NULL);
+        if(old_mode)SetStretchBltMode(b->target,old_mode);
+    }else BitBlt(b->target,0,0,b->width,b->height,b->dc,0,0,SRCCOPY);
+    shelf_release_buffer(b);
+}
+/* Do not mix ULW and SetLayeredWindowAttributes. On presentation failure,
+ * remain in legacy mode for this HWND; retry only when a new HWND opens. */
+static inline void shelf_present(ShelfPaint *b,HWND w,int roundness,int circle,BYTE alpha,uint32_t *mode) {
+    if(*mode!=2&&shelf_layered_present(b,w,roundness,alpha)){
+        if(*mode!=1)SetWindowRgn(w,NULL,FALSE);
+        *mode=1;shelf_release_buffer(b);return;
+    }
+    if(*mode!=2){
+        if(*mode==1){
+            LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
+            SetWindowLongPtrW(w,GWL_EXSTYLE,style&~(LONG_PTR)WS_EX_LAYERED);
+            SetWindowLongPtrW(w,GWL_EXSTYLE,style|WS_EX_LAYERED);
+        }
+        HRGN region=circle?CreateEllipticRgn(0,0,b->width+1,b->height+1):CreateRoundRectRgn(0,0,b->width+1,b->height+1,roundness,roundness);
+        if(region&&!SetWindowRgn(w,region,FALSE))DeleteObject(region);
+        *mode=2;
+    }
+    SetLayeredWindowAttributes(w,0,alpha,LWA_ALPHA);
+    shelf_end_buffer(b);
 }
 #endif

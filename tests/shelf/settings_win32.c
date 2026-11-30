@@ -1,0 +1,42 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef void (*SettingsCallback)(void *,uint32_t);
+typedef struct {
+    HWND window;void *user;SettingsCallback callback;
+    HWND navigation,heading,status;HFONT font;
+    HWND controls[26];uint32_t group,closing;
+} Settings;
+int shelf_settings_open(Settings *);
+int shelf_settings_close(Settings *);
+void shelf_settings_label(Settings *,uint32_t,const unsigned char *,size_t,int);
+#define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d\n",__LINE__);return 1;}}while(0)
+static void called(void *user,uint32_t index){*(uint32_t *)user=index;}
+int main(void){
+    HDESK desktop=CreateDesktopW(L"PulseShelfSettingsFixture",NULL,NULL,0,DESKTOP_CREATEWINDOW|DESKTOP_READOBJECTS|DESKTOP_WRITEOBJECTS|DESKTOP_SWITCHDESKTOP,NULL);
+    CHECK(desktop&&SetThreadDesktop(desktop));
+    DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    for(int i=0;i<16;i++){
+        uint32_t result=0;
+        Settings s={.user=&result,.callback=called};
+        CHECK(shelf_settings_open(&s)&&s.window&&s.navigation&&s.controls[25]);
+        HWND original=s.window;
+        CHECK(shelf_settings_open(&s)&&s.window==original);
+        const unsigned char label[]="Wheel layout";
+        shelf_settings_label(&s,1,label,sizeof(label)-1,1);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(801,BN_CLICKED),(LPARAM)s.controls[1]);
+        CHECK(result==1);
+        SendMessageW(s.navigation,LB_SETCURSEL,1,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
+        CHECK(s.group==1&&!IsWindowVisible(s.controls[1])&&IsWindowVisible(s.controls[8]));
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(801,BN_CLICKED),(LPARAM)s.controls[1]);
+        CHECK(result==1);
+        shelf_settings_label(&s,8,label,sizeof(label)-1,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(808,BN_CLICKED),(LPARAM)s.controls[8]);
+        CHECK(result==1);
+        CHECK(shelf_settings_close(&s)&&!s.window&&!s.callback&&!s.font);
+    }
+    CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=before+8);
+    return 0;
+}

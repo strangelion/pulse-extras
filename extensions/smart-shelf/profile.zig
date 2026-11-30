@@ -82,9 +82,12 @@ pub const Visual = extern struct {
     hotkey_key: u32 = 0x20,
     hotkey_mods: u32 = 3, // Win32 ALT=1 CTRL=2 SHIFT=4
     effect: u32 = 1, // 0 cubic, 1 bounded spring
+    confirm: u32 = 1, // 0 click, 1 release, 2 dwell, 3 gesture
+    dwell_ms: u32 = 300,
+    gesture_dip: u32 = 24,
 
     pub fn valid(self: Visual) bool {
-        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 3 and self.icons <= 1 and self.effect <= 1 and validChord(self.hotkey_key, self.hotkey_mods);
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 3 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and validChord(self.hotkey_key, self.hotkey_mods);
     }
 
     pub fn validChord(key: u32, mods: u32) bool {
@@ -105,7 +108,7 @@ pub const Full = struct { wheel: dual.Config, visual: Visual = .{} };
 
 pub fn encodeFull(cfg: *const dual.Config, visual: Visual, out: []u8) ![]const u8 {
     if (!visual.valid()) return error.InvalidProfile;
-    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/3\n{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect });
+    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/4\n{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect, visual.confirm, visual.dwell_ms, visual.gesture_dip });
     const body = try encode(cfg, out[prefix.len..]);
     return out[0 .. prefix.len + body.len];
 }
@@ -115,7 +118,8 @@ pub fn decodeFull(bytes: []const u8) !Full {
     if (std.mem.startsWith(u8, bytes, "PULSE-SHELF/1")) return .{ .wheel = try decode(bytes) };
     const first = std.mem.indexOfScalar(u8, bytes, '\n') orelse return error.InvalidProfile;
     const version3 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/3");
-    if (!version3 and !std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
+    const version4 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/4");
+    if (!version3 and !version4 and !std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
     const rest = bytes[first + 1 ..];
     const next = std.mem.indexOfScalar(u8, rest, '\n') orelse return error.InvalidProfile;
     var values = std.mem.splitScalar(u8, trim(rest[0..next]), ',');
@@ -125,11 +129,16 @@ pub fn decodeFull(bytes: []const u8) !Full {
     v.opacity = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     v.trigger = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     v.icons = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
-    if (version3) {
+    if (version3 or version4) {
         v.hotkey_key = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.hotkey_mods = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.effect = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     } else if (v.trigger > 2) return error.InvalidProfile;
+    if (version4) {
+        v.confirm = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.dwell_ms = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.gesture_dip = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    }
     if (values.next() != null or !v.valid()) return error.InvalidProfile;
     return .{ .wheel = try decode(rest[next + 1 ..]), .visual = v };
 }
@@ -161,4 +170,20 @@ test "missing custom binding remains an inert ID even in hidden slot" {
     var bytes: [capacity]u8 = undefined;
     const restored = try decode(try encode(&cfg, &bytes));
     try std.testing.expectEqualStrings("user.copy-name", restored.inner[15]);
+}
+
+test "V4 confirmation controls roundtrip and reject unsafe bounds" {
+    var cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    const visual: Visual = .{ .confirm = 3, .dwell_ms = 500, .gesture_dip = 48 };
+    const restored = try decodeFull(try encodeFull(&cfg, visual, &bytes));
+    try std.testing.expectEqualDeep(visual, restored.visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .confirm = 4 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .dwell_ms = 0 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .gesture_dip = 65 }, &bytes));
+    const old = "PULSE-SHELF/3\n1,0,255,0,1,32,3,1\n";
+    @memcpy(bytes[0..old.len], old);
+    const body = try encode(&cfg, bytes[old.len..]);
+    const legacy = try decodeFull(bytes[0 .. old.len + body.len]);
+    try std.testing.expectEqual(@as(u32, 1), legacy.visual.confirm);
 }

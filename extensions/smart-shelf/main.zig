@@ -28,6 +28,7 @@ const native = @import("win32_surface.zig");
 const dual = shelf.geometry.dual;
 const profile = @import("profile.zig");
 const island_mod = @import("island.zig");
+const settings_mod = @import("settings_window.zig");
 const action_sdk = @import("action_sdk.zig");
 const action_plan = @import("action_plan.zig");
 const pickers = @import("pulse_pickers");
@@ -76,6 +77,12 @@ const action_trigger = "shelf.trigger";
 const action_icons = "shelf.icons";
 const action_record = "shelf.record_shortcut";
 const action_effect = "shelf.effect";
+const action_confirm = "shelf.confirm";
+const action_dwell = "shelf.dwell";
+const action_gesture = "shelf.gesture";
+const action_settings_window = "shelf.settings_window";
+const settings_nodes = [_]usize{ 9, 11, 12, 13, 14, 15, 24, 10, 28, 30, 49, 50, 51, 25, 26, 27, 29, 31, 20, 16, 17, 18, 19, 22, 23, 32 };
+const settings_commands = [_][]const u8{ "", action_inner, action_outer, action_slot, action_bind, action_lines, action_editor, action_wheel, action_trigger, action_record, action_confirm, action_dwell, action_gesture, action_motion, action_theme, action_opacity, action_icons, action_effect, action_island, action_save_profile, action_load_profile, action_export_profile, action_import_profile, action_file_import, action_file_export, action_cancel_file };
 const action_cancel_file = "shelf.cancel_file";
 const action_catalog_dir = "shelf.catalog_dir";
 const action_catalog_reload = "shelf.catalog_reload";
@@ -129,6 +136,10 @@ const panel_commands = [_]abi.StringView{
     abi.view(action_catalog_export),
     abi.view(action_catalog_forget),
     abi.view(action_sdk_report),
+    abi.view(action_confirm),
+    abi.view(action_dwell),
+    abi.view(action_gesture),
+    abi.view(action_settings_window),
 };
 
 const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
@@ -137,10 +148,13 @@ const ClipboardWriterFn = *const fn (ctx: ?*anyopaque, path: []const u8) bool;
 /// large `PulseUiModelNode` arrays or text buffers on the host stack.
 const PanelFrame = struct {
     root: ui_model.Node = undefined,
-    nodes: [49]ui_model.Node = undefined,
+    nodes: [53]ui_model.Node = undefined,
+    visible_nodes: [30]ui_model.Node = undefined,
     wheel_buf: [128]u8 = @splat(0),
     binding_buf: [160]u8 = @splat(0),
     shortcut_buf: [160]u8 = @splat(0),
+    dwell_buf: [80]u8 = @splat(0),
+    gesture_buf: [80]u8 = @splat(0),
     catalog_info: [256]u8 = @splat(0),
     action_info: [512]u8 = @splat(0),
     runtime_info: [896]u8 = @splat(0),
@@ -296,6 +310,15 @@ const PanelFrame = struct {
         self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
         self.nodes[47] = ui_model.button("复制宿主 SDK 接口及版本报告", action_sdk_report);
         self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua SDK {d} · {s} · 允许权限：{s}\nWorker SHA-256：{s}", .{ @as(u32, if (selected.?.lua_rpc) 3 else 2), if (selected.?.lua_rpc) "RPC 查询；存储、事件和界面资源均独立授权" else "计划模式", std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
+        self.nodes[49] = ui_model.button(switch (inst.visual.confirm) {
+            1 => "执行：按住快捷键，松开执行",
+            2 => "执行：悬停延时（仅低风险动作）",
+            3 => "执行：快速手势（仅低风险动作）",
+            else => "执行：点击或回车",
+        }, action_confirm);
+        self.nodes[50] = ui_model.button(std.fmt.bufPrint(&self.dwell_buf, "悬停时间：{d} ms / 循环", .{inst.visual.dwell_ms}) catch "悬停时间", action_dwell);
+        self.nodes[51] = ui_model.button(std.fmt.bufPrint(&self.gesture_buf, "手势距离：{d} DIP / 循环", .{inst.visual.gesture_dip}) catch "手势距离", action_gesture);
+        self.nodes[52] = ui_model.button("打开独立设置窗口 / Settings", action_settings_window);
         const ids = [_][]const u8{
             "shelf.heading",
             "shelf.summary",
@@ -346,6 +369,10 @@ const PanelFrame = struct {
             action_catalog_forget,
             action_sdk_report,
             "shelf.runtime.permissions",
+            action_confirm,
+            action_dwell,
+            action_gesture,
+            action_settings_window,
         };
         for (&self.nodes, ids) |*n, id| n.id = abi.view(id);
         self.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
@@ -357,7 +384,11 @@ const PanelFrame = struct {
         self.root = ui_model.node(ui_model.NodeKind.stack);
         self.root.id = abi.view("shelf.root");
         self.root.gap = .{ .present = 1, .value = 8 };
-        ui_model.withChildren(&self.root, &self.nodes);
+        // Keep the host surface focused on tray actions and the action catalog.
+        // Settings controls are shared with the native window but not embedded.
+        const visible = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 52, 10, 20, 21, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48 };
+        for (&self.visible_nodes, visible) |*node, index| node.* = self.nodes[index];
+        ui_model.withChildren(&self.root, &self.visible_nodes);
 
         self.tree = std.mem.zeroes(ui_model.Tree);
         self.tree.size = @sizeOf(ui_model.Tree);
@@ -401,6 +432,7 @@ pub const Instance = struct {
     profile_loaded: bool = false,
     visual: profile.Visual = .{},
     editor_mode: bool = false,
+    settings_window: settings_mod.Window = .{},
     picker: ?pickers.Table = null,
     picker_request: u64 = 0,
     picker_export: bool = false,
@@ -507,7 +539,10 @@ pub const Instance = struct {
                 const previous = self.visual;
                 self.visual = cfg.visual;
                 // Imported profiles cannot silently enable a global shortcut.
-                if (operation == 3) self.visual.trigger = @min(self.visual.trigger, 1);
+                if (operation == 3) {
+                    self.visual.trigger = @min(self.visual.trigger, 1);
+                    if (self.visual.confirm >= 2) self.visual.confirm = 1;
+                }
                 if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
                     self.visual = previous;
                     self.setStatus("快捷键更新失败，配置保持不变");
@@ -634,6 +669,7 @@ pub const Instance = struct {
                         const previous = self.visual;
                         self.visual = cfg.visual;
                         self.visual.trigger = @min(self.visual.trigger, 1);
+                        if (self.visual.confirm >= 2) self.visual.confirm = 1;
                         if (previous.trigger == 3 and !self.updateHostShortcut()) {
                             self.visual = previous;
                             self.setStatus("快捷键更新失败，配置保持不变");
@@ -1578,7 +1614,13 @@ pub const Instance = struct {
     }
 
     fn openWheelMode(self: *Instance, editing: bool) void {
+        self.openWheelFrom(editing, 0);
+    }
+
+    fn openWheelFrom(self: *Instance, editing: bool, invocation: u32) void {
+        if (self.native_surface.window != null and invocation != 0) return;
         self.closeWheel();
+        if (!self.active or self.destroyed or self.panel == null) return;
         self.editor_mode = editing;
         if (self.native_surface.window != null) return;
         const m = native.Surface.metrics() orelse {
@@ -1625,6 +1667,7 @@ pub const Instance = struct {
         f.slots[dual.center_slot].set(if (editing) "完成编辑" else "设置", true);
         self.native_surface.visual = self.visual;
         self.native_surface.edit_mode = @intFromBool(editing);
+        self.native_surface.invocation = if (editing) 0 else invocation;
         self.native_surface.user = self;
         self.native_surface.callback = &onNativeWheel;
         self.scheduler.updateSettings(.{ .enabled = self.visual.motion != 0, .duration_scale = self.visual.durationScale(), .system_reduced_motion = !native.animationsEnabled() });
@@ -1674,6 +1717,9 @@ pub const Instance = struct {
             }
         }
         if (std.mem.eql(u8, id, action_effect)) self.visual.effect = 1 - self.visual.effect;
+        if (std.mem.eql(u8, id, action_confirm)) self.visual.confirm = (self.visual.confirm + 1) % 4;
+        if (std.mem.eql(u8, id, action_dwell)) self.visual.dwell_ms = if (self.visual.dwell_ms >= 1000) 150 else @min(1000, self.visual.dwell_ms + 50);
+        if (std.mem.eql(u8, id, action_gesture)) self.visual.gesture_dip = if (self.visual.gesture_dip >= 64) 12 else @min(64, self.visual.gesture_dip + 4);
         if (std.mem.eql(u8, id, action_icons)) self.visual.icons = 1 - self.visual.icons;
         self.refreshPanel();
     }
@@ -1841,6 +1887,28 @@ pub const Instance = struct {
         self.refreshPanel();
     }
 
+    fn updateSettingsWindow(self: *Instance) void {
+        if (self.settings_window.window == null) return;
+        for (settings_nodes, 0..) |index, row| {
+            const node = &self.panel_frame.nodes[index];
+            const text = abi.slice(node.text.value) orelse "";
+            if (self.destroyed or self.settings_window.window == null) return;
+            self.settings_window.label(@intCast(row), text, node.enabled.present == 0 or node.enabled.value != 0);
+        }
+        const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
+        self.settings_window.label(settings_mod.status_index, status, true);
+    }
+
+    fn openSettingsWindow(self: *Instance) void {
+        if (!self.active or self.destroyed or self.panel == null) return;
+        self.settings_window.user = self;
+        self.settings_window.callback = &onSettingsCommand;
+        if (!self.settings_window.open()) {
+            self.setStatus("独立设置窗口不可用");
+        }
+        self.refreshPanel();
+    }
+
     fn refreshPanel(self: *Instance) void {
         if (!self.active or self.destroyed or self.panel_refreshing) return;
         self.panel_refreshing = true;
@@ -1849,6 +1917,8 @@ pub const Instance = struct {
         if (!self.active or self.destroyed) return;
         const panel = &(self.panel orelse return);
         self.panel_frame.build(self);
+        self.updateSettingsWindow();
+        if (!self.active or self.destroyed) return;
         panel.update(&self.panel_frame.tree) catch |err| {
             diag.status("smart-shelf-panel-update", @intFromError(err));
         };
@@ -2050,6 +2120,7 @@ pub const Instance = struct {
     }
 
     fn closePanel(self: *Instance) host_mod.Error!void {
+        if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
         self.closeWheel();
         if (self.destroyed) return error.State;
         self.cancelPicker();
@@ -2102,7 +2173,7 @@ pub const Instance = struct {
     fn canFreeDestroyed(self: *const Instance) bool {
         return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
             !self.timer.delivering and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and
-            self.island.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
+            self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
     }
 
     fn freeDestroyed(self: *Instance) void {
@@ -2404,7 +2475,7 @@ fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands
         diag.status("smart-shelf-open-failed", @intFromError(err));
         return;
     };
-    if (self.active and !self.destroyed and self.visual.trigger == 3) self.openWheel();
+    if (self.active and !self.destroyed and self.visual.trigger == 3) self.openWheelFrom(false, 1);
 }
 
 fn onRuntimeFilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
@@ -2475,6 +2546,8 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     defer self.leaveCallback(false);
     if (!self.active or self.destroyed or self.runtime_committing or self.panel == null) return;
     if (event == 1) self.openWheel();
+    if (event == 5) self.openWheelFrom(false, 1);
+    if (event == 6) self.openWheelFrom(false, 2);
     if (event == 2) self.island.signal(4);
     if (event == 4) self.dragSelected();
     if (event == 3) {
@@ -2529,6 +2602,15 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
         const hit = layout.hit((@as(f32, @floatFromInt(x)) - radius) * scale, (@as(f32, @floatFromInt(y)) - radius) * scale) orelse return -1;
         return @intCast(hit);
     }
+    // Dwell and gesture never invoke an arbitrary script or external provider.
+    if (event == 3) {
+        if (self.editor_mode or x < 0 or x >= dual.center_slot) return -1;
+        const id = self.wheel_config.idAt(@intCast(x));
+        if (self.catalog.find(id)) |entry| {
+            return if (entry.operation == .copy or entry.operation == .select or entry.operation == .refresh) 1 else 0;
+        }
+        return if (action_sdk.Action.parse(id) != null) 1 else 0;
+    }
     if (event != 1 or x < 0 or x > dual.center_slot) return -1;
     const slot: usize = @intCast(x);
     if (self.native_surface.frame.slots[slot].enabled == 0) return -1;
@@ -2536,9 +2618,20 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
         self.editWheelSlot(slot);
         return 0;
     }
+    if (y != 0) {
+        _ = self.wheel_ticket.revalidateForSurface(self.owner_epoch, self.reducer.surface_generation, &self.tray_view) catch {
+            self.closeWheel();
+            return -1;
+        };
+        if (!std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) {
+            self.closeWheel();
+            return -1;
+        }
+    }
+    const was_editing = self.editor_mode;
     self.closeWheel();
     if (slot == dual.center_slot) {
-        self.refreshPanel();
+        if (!was_editing) self.openSettingsWindow() else self.refreshPanel();
         return 0;
     }
     const id = self.wheel_config.idAt(slot);
@@ -2562,7 +2655,21 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
     const panel = self.panel orelse return;
     if (panel.id != panel_id) return;
     const id = abi.slice(command) orelse return;
-    if (std.mem.eql(u8, id, action_sdk_report)) {
+    handlePanelCommand(self, id);
+}
+
+fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(false);
+    if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing or self.panel == null or index == 0 or index >= settings_commands.len) return;
+    handlePanelCommand(self, settings_commands[index]);
+}
+
+fn handlePanelCommand(self: *Instance, id: []const u8) void {
+    if (std.mem.eql(u8, id, action_settings_window)) {
+        self.openSettingsWindow();
+    } else if (std.mem.eql(u8, id, action_sdk_report)) {
         self.copySdkReport();
     } else if (std.mem.startsWith(u8, id, "shelf.catalog_")) {
         self.catalogCommand(id);
@@ -2584,7 +2691,7 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
         self.chooseProfileFile(true);
     } else if (std.mem.eql(u8, id, action_editor)) {
         self.openWheelMode(true);
-    } else if (std.mem.eql(u8, id, action_motion) or std.mem.eql(u8, id, action_theme) or std.mem.eql(u8, id, action_opacity) or std.mem.eql(u8, id, action_trigger) or std.mem.eql(u8, id, action_icons) or std.mem.eql(u8, id, action_effect)) {
+    } else if (std.mem.eql(u8, id, action_motion) or std.mem.eql(u8, id, action_theme) or std.mem.eql(u8, id, action_opacity) or std.mem.eql(u8, id, action_trigger) or std.mem.eql(u8, id, action_icons) or std.mem.eql(u8, id, action_effect) or std.mem.eql(u8, id, action_confirm) or std.mem.eql(u8, id, action_dwell) or std.mem.eql(u8, id, action_gesture)) {
         self.changeVisual(id);
     } else if (std.mem.eql(u8, id, action_import_plan)) {
         self.importActionPlan();
@@ -2627,7 +2734,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
-    if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     self.finishConsentSession();
 
@@ -2696,7 +2803,7 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
-    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and self.island.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {

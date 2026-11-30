@@ -23,6 +23,9 @@ typedef struct {
     uint32_t drag_ready,drag_armed,dragging;
     POINT drag_start;
     ShelfAccess *access;
+    ShelfTrack hover_track,drop_track,count_track,wheel_track;
+    uint32_t hovered,shown_count,shown_selected,previous_count,previous_selected;
+    uint32_t layer_mode,layer_alpha;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -32,6 +35,11 @@ static int reject(void *ctx,const void *paths,size_t n) {
 }
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"FAIL line %d\n",__LINE__);return 1; } } while(0)
 int main(void) {
+    uint32_t mask[16*16];
+    for(unsigned n=0;n<16*16;n++)mask[n]=0x00abcdefu;
+    shelf_apply_mask(mask,16,16,8.0f);
+    CHECK(mask[0]==0&&mask[8*16+8]==0xffabcdefu);
+    CHECK((mask[1*16+3]>>24)>0&&(mask[1*16+3]>>24)<255);
     ShelfTrack track={0};
     shelf_retarget(&track,1.0f,100,210,1);
     CHECK(track.active&&track.current==0.0f);
@@ -133,6 +141,11 @@ int main(void) {
         CHECK(IDropTarget_QueryInterface(drop,&IID_IDropTarget,&queried)==S_OK&&queried==drop);
         IDropTarget_Release((IDropTarget *)queried);
         s.count=5;shelf_island_update(&s);
+        CHECK(s.shown_count==5&&s.previous_count==4);
+        SendMessageW(s.window,WM_MOUSEMOVE,0,MAKELPARAM(10,10));
+        CHECK(s.hovered==1&&s.hover_track.target==1.0f);
+        SendMessageW(s.window,WM_MOUSELEAVE,0,0);
+        CHECK(s.hovered==0&&s.hover_track.target==0.0f);
         SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         CHECK(s.expanded==1);
         SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
