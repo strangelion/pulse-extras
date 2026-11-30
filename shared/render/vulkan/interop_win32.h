@@ -23,12 +23,13 @@ typedef enum {
     PULSE_VK_DX_READY=0,PULSE_VK_DX_PENDING=1,PULSE_VK_DX_OFFERED=2,
     PULSE_VK_DX_D3D_OWNED=3,PULSE_VK_DX_FAILED=4
 } PulseVkDxState;
+typedef enum {PULSE_VK_DX_TO_D3D=0,PULSE_VK_DX_FROM_D3D=1} PulseVkDxDirection;
 
 #define PULSE_VK_DX_DEVICE_FUNCTIONS(X) \
     X(DestroyImage) X(CreateImage) X(GetImageMemoryRequirements) X(GetMemoryWin32HandlePropertiesKHR) \
     X(AllocateMemory) X(FreeMemory) X(BindImageMemory) X(CreateCommandPool) X(DestroyCommandPool) \
     X(AllocateCommandBuffers) X(ResetCommandPool) X(BeginCommandBuffer) X(EndCommandBuffer) \
-    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CreateFence) X(DestroyFence) \
+    X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CreateFence) X(DestroyFence) \
     X(ResetFences) X(GetFenceStatus) X(QueueSubmit)
 
 typedef struct {
@@ -37,6 +38,7 @@ typedef struct {
     VkQueue queue;
     uint32_t family,width,height;
     PulseVkDxState state;
+    PulseVkDxDirection direction;
     ID3D11Texture2D *texture;
     IDXGIKeyedMutex *mutex;
     VkImage image;
@@ -59,11 +61,17 @@ VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D
  * explicit caller synchronization). Buffer lives until poll succeeds. */
 VkResult pulse_vk_dx_create(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
                             uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h);
-VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes);
+VkResult pulse_vk_dx_create_direction(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
+                            uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h,PulseVkDxDirection direction);
+/* TO_D3D: source TRANSFER_SRC, submit in READY, poll -> OFFERED.
+ * FROM_D3D: target TRANSFER_DST, submit in OFFERED, poll -> READY.
+ * Target is available for subsequent compute on the same queue after poll. */
+VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer buffer,VkDeviceSize bytes);
 VkResult pulse_vk_dx_poll(PulseVkDxBridge *b);
-/* Acquire key 1 with zero timeout; return borrowed texture only on S_OK.
- * Copy to a D3D-owned texture while held. Do not retain/use after release.
- * Caller must submit/flush D3D commands before releasing key 0. */
+/* Zero-timeout acquire. TO_D3D consumes key 1, releases key 0.
+ * FROM_D3D produces on key 0, releases key 1. Copy to/from the D3D
+ * texture while held. Do not retain/use after release; submit/flush
+ * the D3D commands before releasing. */
 HRESULT pulse_vk_dx_acquire(PulseVkDxBridge *b,ID3D11Texture2D **texture);
 HRESULT pulse_vk_dx_release(PulseVkDxBridge *b);
 /* Refuse destruction while Vulkan is pending or D3D holds the mutex. */

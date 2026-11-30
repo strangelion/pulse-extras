@@ -91,9 +91,10 @@ VkResult pulse_vk_dx_destroy(PulseVkDxBridge *b){
     if(b->texture)b->texture->lpVtbl->Release(b->texture);
     *b=(PulseVkDxBridge){0};return VK_SUCCESS;
 }
-VkResult pulse_vk_dx_create(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
-                            uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h){
-    if(!b||b->device||!get||!device||!queue||!d3d||!dimensions(w,h))return VK_ERROR_INITIALIZATION_FAILED;
+VkResult pulse_vk_dx_create_direction(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
+                            uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h,PulseVkDxDirection direction){
+    if(!b||b->device||!get||!device||!queue||!d3d||!dimensions(w,h)||(direction!=PULSE_VK_DX_TO_D3D&&direction!=PULSE_VK_DX_FROM_D3D))return VK_ERROR_INITIALIZATION_FAILED;
+    b->direction=direction;
     b->owner=GetCurrentThreadId();b->device=device;b->queue=queue;b->family=family;b->width=w;b->height=h;
     VkResult r=VK_ERROR_INITIALIZATION_FAILED;
     HANDLE shared=NULL;IDXGIResource1 *resource=NULL;
@@ -141,10 +142,15 @@ failed:
     if(resource)resource->lpVtbl->Release(resource);
     (void)pulse_vk_dx_destroy(b);return r;
 }
+VkResult pulse_vk_dx_create(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
+                            uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h){
+    return pulse_vk_dx_create_direction(b,get,device,queue,family,d3d,w,h,PULSE_VK_DX_TO_D3D);
+}
 VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes){
     if(!owner(b)||!source||bytes<(VkDeviceSize)b->width*b->height*4u)return VK_ERROR_INITIALIZATION_FAILED;
     if(b->state==PULSE_VK_DX_FAILED)return VK_ERROR_DEVICE_LOST;
-    if(b->state!=PULSE_VK_DX_READY)return VK_NOT_READY;
+    int input_direction=b->direction==PULSE_VK_DX_FROM_D3D;
+    if(b->state!=(input_direction?PULSE_VK_DX_OFFERED:PULSE_VK_DX_READY))return VK_NOT_READY;
     VkResult r=b->ResetCommandPool(b->device,b->pool,0);if(r!=VK_SUCCESS)goto failed;
     r=b->ResetFences(b->device,1,&b->fence);if(r!=VK_SUCCESS)goto failed;
     VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -152,22 +158,29 @@ VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize byte
     VkImageSubresourceRange range={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
     /* D3D11 texture memory has an implied external GENERAL layout. Acquire
      * from EXTERNAL, keep GENERAL for the copy, return ownership to D3D. */
-    VkImageMemoryBarrier image={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+    VkImageMemoryBarrier image={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,.dstAccessMask=input_direction?VK_ACCESS_TRANSFER_READ_BIT:VK_ACCESS_TRANSFER_WRITE_BIT,
         .oldLayout=VK_IMAGE_LAYOUT_GENERAL,.newLayout=VK_IMAGE_LAYOUT_GENERAL,.srcQueueFamilyIndex=VK_QUEUE_FAMILY_EXTERNAL,
         .dstQueueFamilyIndex=b->family,.image=b->image,.subresourceRange=range};
     VkBufferMemoryBarrier input={.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT,.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
+        .srcAccessMask=input_direction?(VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT):(VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT),
+        .dstAccessMask=input_direction?VK_ACCESS_TRANSFER_WRITE_BIT:VK_ACCESS_TRANSFER_READ_BIT,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
         .buffer=source,.offset=0,.size=(VkDeviceSize)b->width*b->height*4u};
     b->CmdPipelineBarrier(b->command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,1,&input,1,&image);
     VkBufferImageCopy region={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={b->width,b->height,1}};
-    b->CmdCopyBufferToImage(b->command,source,b->image,VK_IMAGE_LAYOUT_GENERAL,1,&region);
-    image.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;image.dstAccessMask=0;
+    if(input_direction){
+        b->CmdCopyImageToBuffer(b->command,b->image,VK_IMAGE_LAYOUT_GENERAL,source,1,&region);
+        input.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        input.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+        b->CmdPipelineBarrier(b->command,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,1,&input,0,NULL);
+    }else b->CmdCopyBufferToImage(b->command,source,b->image,VK_IMAGE_LAYOUT_GENERAL,1,&region);
+    image.srcAccessMask=input_direction?VK_ACCESS_TRANSFER_READ_BIT:VK_ACCESS_TRANSFER_WRITE_BIT;image.dstAccessMask=0;
     image.srcQueueFamilyIndex=b->family;image.dstQueueFamilyIndex=VK_QUEUE_FAMILY_EXTERNAL;
     b->CmdPipelineBarrier(b->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,NULL,0,NULL,1,&image);
     r=b->EndCommandBuffer(b->command);if(r!=VK_SUCCESS)goto failed;
-    uint64_t acquire=0,release=1;uint32_t timeout=0;
+    uint64_t acquire=input_direction?1u:0u,release=input_direction?0u:1u;uint32_t timeout=0;
     VkWin32KeyedMutexAcquireReleaseInfoKHR mutex={.sType=VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR,
         .acquireCount=1,.pAcquireSyncs=&b->memory,.pAcquireKeys=&acquire,.pAcquireTimeouts=&timeout,
         .releaseCount=1,.pReleaseSyncs=&b->memory,.pReleaseKeys=&release};
@@ -180,26 +193,29 @@ failed:
 VkResult pulse_vk_dx_poll(PulseVkDxBridge *b){
     if(!owner(b))return VK_ERROR_INITIALIZATION_FAILED;
     if(b->state==PULSE_VK_DX_FAILED)return VK_ERROR_DEVICE_LOST;
-    if(b->state==PULSE_VK_DX_OFFERED)return VK_SUCCESS;
+    if(b->state==(b->direction==PULSE_VK_DX_FROM_D3D?PULSE_VK_DX_READY:PULSE_VK_DX_OFFERED))return VK_SUCCESS;
     if(b->state!=PULSE_VK_DX_PENDING)return VK_NOT_READY;
     VkResult r=b->GetFenceStatus(b->device,b->fence);
-    if(r==VK_SUCCESS)b->state=PULSE_VK_DX_OFFERED;
+    if(r==VK_SUCCESS)b->state=b->direction==PULSE_VK_DX_FROM_D3D?PULSE_VK_DX_READY:PULSE_VK_DX_OFFERED;
     else if(r==VK_ERROR_DEVICE_LOST)b->state=PULSE_VK_DX_FAILED;
     return r;
 }
 HRESULT pulse_vk_dx_acquire(PulseVkDxBridge *b,ID3D11Texture2D **texture){
     if(!texture)return E_INVALIDARG;
     *texture=NULL;
-    if(!owner(b)||b->state!=PULSE_VK_DX_OFFERED)return E_UNEXPECTED;
-    HRESULT hr=b->mutex->lpVtbl->AcquireSync(b->mutex,1,0);
+    if(!owner(b))return E_UNEXPECTED;
+    int input_direction=b->direction==PULSE_VK_DX_FROM_D3D;
+    if(b->state!=(input_direction?PULSE_VK_DX_READY:PULSE_VK_DX_OFFERED))return E_UNEXPECTED;
+    HRESULT hr=b->mutex->lpVtbl->AcquireSync(b->mutex,input_direction?0u:1u,0);
     if(hr==S_OK){b->state=PULSE_VK_DX_D3D_OWNED;*texture=b->texture;}
     else if(hr!=WAIT_TIMEOUT)b->state=PULSE_VK_DX_FAILED;
     return hr;
 }
 HRESULT pulse_vk_dx_release(PulseVkDxBridge *b){
     if(!owner(b)||b->state!=PULSE_VK_DX_D3D_OWNED)return E_UNEXPECTED;
-    HRESULT hr=b->mutex->lpVtbl->ReleaseSync(b->mutex,0);
-    if(hr==S_OK)b->state=PULSE_VK_DX_READY;
+    int input_direction=b->direction==PULSE_VK_DX_FROM_D3D;
+    HRESULT hr=b->mutex->lpVtbl->ReleaseSync(b->mutex,input_direction?1u:0u);
+    if(hr==S_OK)b->state=input_direction?PULSE_VK_DX_OFFERED:PULSE_VK_DX_READY;
     /* On failure ownership is ambiguous. Keep it latched, don't free
      * resources that may still be held. Caller must isolate/retire group. */
     return hr;

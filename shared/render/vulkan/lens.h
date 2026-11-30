@@ -21,6 +21,36 @@ typedef struct {
 typedef struct {float shape[4],crop[4],sampling[4],effects[4];} PulseVkLensConstants;
 _Static_assert(sizeof(PulseVkLensConstants)==64,"Vulkan lens push constant ABI");
 
+#define PULSE_VK_LENS_FUNCTIONS(X) \
+    X(DestroyFence) \
+    X(DestroyCommandPool) \
+    X(DestroyDescriptorPool) \
+    X(DestroyPipeline) \
+    X(DestroyPipelineLayout) \
+    X(DestroyDescriptorSetLayout) \
+    X(CreateDescriptorSetLayout) \
+    X(CreatePipelineLayout) \
+    X(CreateShaderModule) \
+    X(CreateComputePipelines) \
+    X(DestroyShaderModule) \
+    X(CreateDescriptorPool) \
+    X(AllocateDescriptorSets) \
+    X(CreateCommandPool) \
+    X(AllocateCommandBuffers) \
+    X(CreateFence) \
+    X(GetFenceStatus) \
+    X(ResetCommandPool) \
+    X(ResetFences) \
+    X(UpdateDescriptorSets) \
+    X(BeginCommandBuffer) \
+    X(CmdPipelineBarrier) \
+    X(CmdBindPipeline) \
+    X(CmdBindDescriptorSets) \
+    X(CmdPushConstants) \
+    X(CmdDispatch) \
+    X(EndCommandBuffer) \
+    X(QueueSubmit)
+
 typedef struct {
     VkDevice device;
     VkQueue queue;
@@ -33,6 +63,9 @@ typedef struct {
     VkCommandBuffer command;
     VkFence fence;
     uint32_t pending,failed;
+#define PULSE_VK_LENS_DECL(name) PFN_vk##name name;
+    PULSE_VK_LENS_FUNCTIONS(PULSE_VK_LENS_DECL)
+#undef PULSE_VK_LENS_DECL
 } PulseVkLens;
 
 static inline int pulse_vk_lens_config_valid(PulseVkLensConfig c){
@@ -44,8 +77,12 @@ static inline int pulse_vk_lens_config_valid(PulseVkLensConfig c){
         (uint64_t)c.width*c.height<=PULSE_RENDER_GPU_PIXELS;
 }
 
+VkResult pulse_vk_lens_create_with_proc(PulseVkLens *lens,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,uint32_t family,
+                              const uint32_t *spirv,size_t bytes);
+#ifndef VK_NO_PROTOTYPES
 VkResult pulse_vk_lens_create(PulseVkLens *lens,VkDevice device,VkQueue queue,uint32_t family,
                               const uint32_t *spirv,size_t bytes);
+#endif
 VkResult pulse_vk_lens_submit(PulseVkLens *lens,PulseVkLensConfig config,
                               VkBuffer source,VkDeviceSize source_bytes,VkBuffer target,VkDeviceSize target_bytes);
 /* Nonblocking. VK_NOT_READY means keep resources alive. No wait or flush. */
