@@ -7,19 +7,30 @@
 #include <stdint.h>
 #include <stddef.h>
 typedef struct {uint32_t first,second,weight;} PulseSpriteAxis;
-static inline PulseSpriteAxis pulse_sprite_axis(uint32_t p,uint32_t src,uint32_t dst){
-    /* Exact rational pixel center, quantized to 1/256 of a source pixel.
-     * All dimensions admitted below are <= 8192. */
-    int64_t n=(int64_t)(2u*p+1u)*src-dst;
-    if(n<=0)return (PulseSpriteAxis){0,0,0};
-    uint32_t den=2u*dst;
-    uint32_t first=(uint32_t)(n/den);
-    if(first>=src-1u)return (PulseSpriteAxis){src-1u,src-1u,0};
-    uint32_t weight=(uint32_t)(((n%den)*256+den/2u)/den);
+/* Compute one pixel-center mapping in 16.16 fixed point. Callers advance
+ * by step instead of performing a 64-bit divide for every output pixel. */
+static inline int64_t pulse_sprite_axis_start(uint32_t src,uint32_t dst){
+    return ((int64_t)src*32768u+dst/2u)/dst-32768;
+}
+static inline int64_t pulse_sprite_axis_step(uint32_t src,uint32_t dst){
+    return ((int64_t)src*65536u+dst/2u)/dst;
+}
+static inline PulseSpriteAxis pulse_sprite_axis_fixed(int64_t coordinate,uint32_t src){
+    if(coordinate<=0)return (PulseSpriteAxis){0,0,0};
+    int64_t last=(int64_t)(src-1u)*65536;
+    if(coordinate>=last)return (PulseSpriteAxis){src-1u,src-1u,0};
+    uint32_t first=(uint32_t)(coordinate>>16);
+    uint32_t weight=(uint32_t)(((coordinate&65535)+128)>>8);
+    if(weight==256u){
+        ++first;weight=0;
+        if(first>=src-1u)return (PulseSpriteAxis){src-1u,src-1u,0};
+    }
     return (PulseSpriteAxis){first,first+1u,weight};
 }
 static inline void pulse_sprite_pixel(const uint8_t *src,uint8_t *dst){
     unsigned a=src[3];
+    if(!a){dst[0]=dst[1]=dst[2]=dst[3]=0;return;}
+    if(a==255u){dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=255;return;}
     dst[0]=(uint8_t)((src[2]*a+127u)/255u);
     dst[1]=(uint8_t)((src[1]*a+127u)/255u);
     dst[2]=(uint8_t)((src[0]*a+127u)/255u);
@@ -46,29 +57,31 @@ static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
         }
         return 1;
     }
-    /* Quantized weights use a fixed denominator; no
-     * temporary image, per-frame heap allocation or full atlas conversion. */
-    for(uint32_t y=0;y<dh;y++){
-        PulseSpriteAxis ay=pulse_sprite_axis(y,sh,dh);
+    /* 16.16 incremental coordinates avoid per-pixel integer division.
+     * Four samples are unrolled; interpolation remains premultiplied-alpha
+     * and bounded to the selected atlas cell. No temporary frame allocation. */
+    int64_t ycoord=pulse_sprite_axis_start(sh,dh),ystep=pulse_sprite_axis_step(sh,dh);
+    const uint32_t den=255u*65536u;
+    for(uint32_t y=0;y<dh;y++,ycoord+=ystep){
+        PulseSpriteAxis ay=pulse_sprite_axis_fixed(ycoord,sh);
         const uint8_t *top=base+(size_t)ay.first*stride*4u;
         const uint8_t *bottom=base+(size_t)ay.second*stride*4u;
         uint8_t *out=dst+(size_t)y*dw*4u;
-        for(uint32_t x=0;x<dw;x++,out+=4){
-            PulseSpriteAxis ax=pulse_sprite_axis(x,sw,dw);
-            const uint8_t *p[4]={top+ax.first*4u,top+ax.second*4u,bottom+ax.first*4u,bottom+ax.second*4u};
-            uint32_t wx=ax.weight,wy=ay.weight;
-            uint32_t weights[4]={(256u-wx)*(256u-wy),wx*(256u-wy),(256u-wx)*wy,wx*wy};
-            uint32_t alpha=0,r=0,g=0,bv=0;
-            for(unsigned i=0;i<4;i++){
-                uint32_t w=weights[i]*p[i][3];
-                alpha+=w;r+=w*p[i][0];g+=w*p[i][1];bv+=w*p[i][2];
-            }
-            /* Maximum channel sum is 255*255*65536; rounding still fits
-             * uint32_t. Interpolate premultiplied channels before rounding. */
-            const uint32_t den=255u*65536u;
-            out[0]=(uint8_t)((bv+den/2u)/den);
-            out[1]=(uint8_t)((g+den/2u)/den);
-            out[2]=(uint8_t)((r+den/2u)/den);
+        int64_t xcoord=pulse_sprite_axis_start(sw,dw),xstep=pulse_sprite_axis_step(sw,dw);
+        for(uint32_t x=0;x<dw;x++,xcoord+=xstep,out+=4){
+            PulseSpriteAxis ax=pulse_sprite_axis_fixed(xcoord,sw);
+            const uint8_t *p00=top+ax.first*4u,*p10=top+ax.second*4u;
+            const uint8_t *p01=bottom+ax.first*4u,*p11=bottom+ax.second*4u;
+            uint32_t wx=ax.weight,wy=ay.weight,ix=256u-wx,iy=256u-wy;
+            uint32_t w00=ix*iy,w10=wx*iy,w01=ix*wy,w11=wx*wy;
+            uint32_t a00=w00*p00[3],a10=w10*p10[3],a01=w01*p01[3],a11=w11*p11[3];
+            uint32_t alpha=a00+a10+a01+a11;
+            uint32_t blue=a00*p00[0]+a10*p10[0]+a01*p01[0]+a11*p11[0];
+            uint32_t green=a00*p00[1]+a10*p10[1]+a01*p01[1]+a11*p11[1];
+            uint32_t red=a00*p00[2]+a10*p10[2]+a01*p01[2]+a11*p11[2];
+            out[0]=(uint8_t)((blue+den/2u)/den);
+            out[1]=(uint8_t)((green+den/2u)/den);
+            out[2]=(uint8_t)((red+den/2u)/den);
             out[3]=(uint8_t)((alpha+32768u)/65536u);
         }
     }
