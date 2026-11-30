@@ -181,10 +181,10 @@ static void resize(Island *s,HWND w) {
     int height=scaled(w,42+(int)(98.0f*p+6.0f*drop+0.5f));
     int aw=mi.rcWork.right-mi.rcWork.left,ah=mi.rcWork.bottom-mi.rcWork.top;
     if(width>aw) width=aw;
-    if(height>ah-scaled(w,6)) height=ah>scaled(w,6)?ah-scaled(w,6):ah;
+    if(height>ah) height=ah;
     if(height<=0||width<=0)return;
-    int x=(int)(mi.rcWork.left+(aw-width)/2);
-    int y=mi.rcWork.top+scaled(w,6);
+    POINT anchor=shelf_island_anchor(mi.rcWork,width,height,scaled(w,6),s->visual.island_position);
+    int x=anchor.x,y=anchor.y;
     if(r.left==x&&r.top==y&&r.right-r.left==width&&r.bottom-r.top==height&&(s->layer_mode==1||GetWindowRgnBox(w,&r)!=ERROR)) return;
     SetWindowPos(w,NULL,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
     int roundness=36+(s->visual.effect?(int)(8.0f*shelf_spring_glow(s->expansion.current)):0);

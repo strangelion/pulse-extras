@@ -19,8 +19,30 @@ typedef struct {
 } ShelfTrack;
 _Static_assert(sizeof(ShelfTrack)==40 && offsetof(ShelfTrack,velocity)==24,"motion ABI");
 
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip; } ShelfVisual;
-_Static_assert(sizeof(ShelfVisual)==44,"visual ABI");
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==48,"visual ABI");
+/* Anchors refer to the monitor work area, not the full monitor. Preserve
+ * the chosen anchor during morphs and keep the entire window in bounds. */
+static inline POINT shelf_island_anchor(RECT work,int width,int height,int margin,uint32_t anchor) {
+    int aw=work.right-work.left,ah=work.bottom-work.top;
+    int mx=(aw-width)/2,my=(ah-height)/2;
+    if(mx<0)mx=0;if(my<0)my=0;
+    int px=margin<mx?margin:mx,py=margin<my?margin:my;
+    if(px<0)px=0;if(py<0)py=0;
+    LONG x=work.left+mx,y=work.top+py;
+    switch(anchor){
+        case 1:x=work.left+px;break;
+        case 2:x=work.right-width-px;break;
+        case 3:x=work.left+px;y=work.top+my;break;
+        case 4:y=work.top+my;break;
+        case 5:x=work.right-width-px;y=work.top+my;break;
+        case 6:x=work.left+px;y=work.bottom-height-py;break;
+        case 7:y=work.bottom-height-py;break;
+        case 8:x=work.right-width-px;y=work.bottom-height-py;break;
+        default:break;
+    }
+    return (POINT){x,y};
+}
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
 }

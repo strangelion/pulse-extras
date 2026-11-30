@@ -166,6 +166,26 @@ int main(void) {
     for(unsigned i=0;i<4*8;i++)solid[i]=0x00abcdefu;
     shelf_apply_mask_stride(solid,4,8,4,2.0f);
     for(unsigned y=2;y<6;y++)for(unsigned x=0;x<4;x++)CHECK(solid[y*4+x]==0xffabcdefu);
+    RECT work={-1920,-100,0,940};
+    POINT p0=shelf_island_anchor(work,300,100,6,0);
+    POINT p8=shelf_island_anchor(work,300,100,6,8);
+    CHECK(p0.x==-1110&&p0.y==-94&&p8.x==-306&&p8.y==834);
+    for(uint32_t anchor=0;anchor<9;anchor++){
+        POINT pos=shelf_island_anchor(work,300,100,6,anchor);
+        CHECK(pos.x>=work.left&&pos.y>=work.top&&pos.x+300<=work.right&&pos.y+100<=work.bottom);
+    }
+    POINT tight=shelf_island_anchor((RECT){0,0,32,20},32,20,6,8);
+    CHECK(tight.x==0&&tight.y==0);
+    Island positioned={0};positioned.visual=(ShelfVisual){.opacity=255};
+    CHECK(shelf_island_open(&positioned));
+    for(uint32_t anchor=0;anchor<9;anchor++){
+        positioned.visual.island_position=anchor;shelf_island_update(&positioned);
+        RECT window={0};MONITORINFO monitor={.cbSize=sizeof(monitor)};
+        CHECK(GetWindowRect(positioned.window,&window)&&GetMonitorInfoW(MonitorFromWindow(positioned.window,MONITOR_DEFAULTTONEAREST),&monitor));
+        POINT expected=shelf_island_anchor(monitor.rcWork,window.right-window.left,window.bottom-window.top,shelf_dpi_scale(positioned.window,6),anchor);
+        CHECK(window.left==expected.x&&window.top==expected.y);
+    }
+    CHECK(shelf_island_close(&positioned));
     /* Explicit opt-in exercises the real island paint and fallback on the
      * isolated desktop; default fixture below still tests the CPU path. */
     WCHAR old_gpu[8]={0};

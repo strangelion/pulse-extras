@@ -6,11 +6,12 @@ typedef void (*SettingsCallback)(void *,uint32_t);
 typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
-    HWND controls[26];uint32_t group,closing;
+    HWND controls[27];uint32_t group,closing;
 } Settings;
 int shelf_settings_open(Settings *);
 int shelf_settings_close(Settings *);
 void shelf_settings_label(Settings *,uint32_t,const unsigned char *,size_t,int);
+void shelf_settings_position(Settings *,uint32_t);
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static void called(void *user,uint32_t index){*(uint32_t *)user=index;}
 int main(void){
@@ -35,6 +36,15 @@ int main(void){
         shelf_settings_label(&s,8,label,sizeof(label)-1,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(808,BN_CLICKED),(LPARAM)s.controls[8]);
         CHECK(result==1);
+        SendMessageW(s.navigation,LB_SETCURSEL,4,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
+        CHECK(s.group==4&&IsWindowVisible(s.controls[26])&&!IsWindowVisible(s.controls[8]));
+        CHECK(SendMessageW(s.controls[26],CB_GETCOUNT,0,0)==9);
+        shelf_settings_position(&s,8);
+        CHECK(SendMessageW(s.controls[26],CB_GETCURSEL,0,0)==8);
+        SendMessageW(s.controls[26],CB_SETCURSEL,7,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(826,CBN_SELCHANGE),(LPARAM)s.controls[26]);
+        CHECK(result==107);
         HFONT stock=(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         CHECK(stock&&GetObjectType(stock)==OBJ_FONT&&!s.font);
         CHECK((HFONT)SendMessageW(s.navigation,WM_GETFONT,0,0)==stock);

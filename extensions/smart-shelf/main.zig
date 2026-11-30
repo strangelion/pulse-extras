@@ -1897,6 +1897,7 @@ pub const Instance = struct {
         }
         const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
         self.settings_window.label(settings_mod.status_index, status, true);
+        self.settings_window.position(self.visual.island_position);
     }
 
     fn openSettingsWindow(self: *Instance) void {
@@ -2662,7 +2663,13 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     self.callback_depth += 1;
     defer self.leaveCallback(false);
-    if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing or self.panel == null or index == 0 or index >= settings_commands.len) return;
+    if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing or self.panel == null) return;
+    if (index >= settings_mod.position_first and index < settings_mod.position_first + 9) {
+        self.visual.island_position = index - settings_mod.position_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index == 0 or index >= settings_commands.len) return;
     handlePanelCommand(self, settings_commands[index]);
 }
 

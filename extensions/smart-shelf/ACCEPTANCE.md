@@ -79,3 +79,5 @@ Experimental live GPU acceptance: launch Pulse with PULSE_SHELF_GPU=1; verify wh
 GPU recovery recreates a layered HWND instead of changing its redirection flags. Verify old HWND is retired, replacement paints, island expansion/count survive, controls remain usable and wheel gesture is disarmed. Active outbound drag/closing is not recovered in-place.
 
 GPU morph regression checks same-bucket surface identity and allocation counters, logical backing estimate, CPU-side submit statistics and forced layered-window recovery. Native timer requests are coalesced per HWND and refreshed on display/DPI changes. Physical GPU performance/VRAM, visible Pulse host and Vulkan shared handles remain real-machine acceptance items.
+
+Island placement: check Advanced dropdown all nine anchors and live repositioning on a negative-coordinate secondary monitor, DPI and taskbar work area changes, and anchor stability during expand/collapse. Save profile and reload V5; V1–V4 default to top center. No monitor picker or arbitrary coordinates in this revision.
