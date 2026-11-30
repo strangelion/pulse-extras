@@ -2,7 +2,7 @@
  * code maps a D3D staging texture. Missing ICD/LUID/extensions is a
  * documented skip; failure after matching capabilities is a hard error. */
 #include "../../shared/render/vulkan/interop_win32.h"
-#include "../../shared/render/vulkan/lens.h"
+#include "../../shared/render/vulkan/session_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
@@ -94,63 +94,45 @@ int main(int argc,char **argv){
     puts("PASS: same-LUID BGRA8 external memory, Vulkan buffer-to-image copy, keyed mutex 0->1->0, two D3D readbacks");
     read->lpVtbl->Release(read);OK(pulse_vk_dx_destroy(&b));
     UnmapMemory(device,mem);DestroyBuffer(device,source,NULL);FreeMemory(device,mem,NULL);
-    /* Full synthetic GPU data path: D3D11 input -> imported image ->
-     * device-local storage buffers -> Vulkan shader -> imported output ->
-     * D3D11 staging readback. CPU is not a bridge. */
+    DestroyDevice(device,NULL);
+    /* Public session fixture: two frames, same pipeline and buffers. */
     FILE *shader=fopen(argv[1],"rb");CHECK(shader);
     CHECK(fseek(shader,0,SEEK_END)==0);
     long length=ftell(shader);CHECK(length>=20&&length<=65536&&length%4==0);
     CHECK(fseek(shader,0,SEEK_SET)==0);
     uint32_t *code=malloc((size_t)length);CHECK(code&&fread(code,1,(size_t)length,shader)==(size_t)length);fclose(shader);
-    PulseVkLens lens={0};
-    OK(pulse_vk_lens_create_with_proc(&lens,dp,device,queue,adapter.family,code,(size_t)length));free(code);
-    PulseVkDxBridge input={0},output={0};
-    OK(pulse_vk_dx_create_direction(&input,dp,device,queue,adapter.family,d3d,64,64,PULSE_VK_DX_FROM_D3D));
-    OK(pulse_vk_dx_create(&output,dp,device,queue,adapter.family,d3d,33,31));
-    VkBuffer gpu_buffer[2]={0};VkDeviceMemory gpu_memory[2]={0};
-    VkDeviceSize sizes[2]={64u*64u*4u,33u*31u*4u};
-    for(unsigned i=0;i<2;i++){
-        VkBufferCreateInfo info={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=sizes[i],
-            .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            .sharingMode=VK_SHARING_MODE_EXCLUSIVE};
-        OK(CreateBuffer(device,&info,NULL,&gpu_buffer[i]));
-        GetBufferMemoryRequirements(device,gpu_buffer[i],&req);type=UINT32_MAX;
-        for(uint32_t j=0;j<props.memoryTypeCount;j++)
-            if((req.memoryTypeBits&(1u<<j))&&(props.memoryTypes[j].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)){type=j;break;}
-        CHECK(type!=UINT32_MAX&&req.size<=16u*1024u*1024u);
-        mi.allocationSize=req.size;mi.memoryTypeIndex=type;
-        OK(AllocateMemory(device,&mi,NULL,&gpu_memory[i]));
-        OK(BindBufferMemory(device,gpu_buffer[i],gpu_memory[i],0));
-    }
+    PulseVkDxDevice group={0};OK(pulse_vk_session_device_open(&group,d3d));
+    PulseVkDxSession session={0},second={0};
+    CHECK(pulse_vk_session_open(&session,&group,UINT32_MAX,64,33,31,code,(size_t)length)==VK_ERROR_INITIALIZATION_FAILED);
+    OK(pulse_vk_session_open(&session,&group,64,64,33,31,code,(size_t)length));
+    OK(pulse_vk_session_open(&second,&group,64,64,33,31,code,(size_t)length));free(code);
+    CHECK(group.clients==2&&group.reserved>0&&group.reserved<=PULSE_VK_SESSION_BUDGET);
+    CHECK(pulse_vk_session_device_close(&group)==VK_NOT_READY);
+    OK(pulse_vk_session_close(&second));CHECK(group.clients==1&&group.reserved==session.reserved);
+    D3D11_TEXTURE2D_DESC td=staging;td.Usage=D3D11_USAGE_DEFAULT;td.CPUAccessFlags=0;
+    ID3D11Texture2D *ramp_texture=NULL,*result_texture=NULL;
+    CHECK(SUCCEEDED(d3d->lpVtbl->CreateTexture2D(d3d,&td,NULL,&ramp_texture)));
+    td.Width=33;td.Height=31;
+    CHECK(SUCCEEDED(d3d->lpVtbl->CreateTexture2D(d3d,&td,NULL,&result_texture)));
     uint32_t *ramp=malloc(64u*64u*4u);CHECK(ramp);
     for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++)ramp[y*64+x]=0xff000000u|(x*4u<<16)|(x*4u<<8)|x*4u;
+    ctx->lpVtbl->UpdateSubresource(ctx,(ID3D11Resource *)ramp_texture,0,NULL,ramp,64u*4u,0);free(ramp);
     staging.Width=33;staging.Height=31;read=NULL;
     CHECK(SUCCEEDED(d3d->lpVtbl->CreateTexture2D(d3d,&staging,NULL,&read)));
     PulseVkLensConfig cfg={.source_width=64,.source_height=64,.source_stride=64,.x=16,.y=16,.width=33,.height=31,.radius=12};
-    CHECK(pulse_vk_dx_submit(&input,gpu_buffer[0],sizes[0])==VK_NOT_READY);
-    ID3D11Texture2D *texture=NULL;
-    CHECK(pulse_vk_dx_acquire(&input,&texture)==S_OK&&texture);
-    ctx->lpVtbl->UpdateSubresource(ctx,(ID3D11Resource *)texture,0,NULL,ramp,64u*4u,0);
-    ctx->lpVtbl->Flush(ctx);CHECK(pulse_vk_dx_release(&input)==S_OK);free(ramp);
-    CHECK(pulse_vk_dx_acquire(&input,&texture)==E_UNEXPECTED&&!texture);
-    OK(pulse_vk_dx_submit(&input,gpu_buffer[0],sizes[0]));
-    CHECK(pulse_vk_dx_destroy(&input)==VK_NOT_READY);
-    ULONGLONG start=GetTickCount64();
-    while((r=pulse_vk_dx_poll(&input))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
-    OK(r);CHECK(input.state==PULSE_VK_DX_READY);
+    CHECK(pulse_vk_session_copy(&session,result_texture,0,0)==VK_NOT_READY);
+    CHECK(pulse_vk_session_submit(&session,ramp_texture,1,0,cfg)==VK_ERROR_INITIALIZATION_FAILED);
     unsigned baseline=0;
     for(unsigned pass=0;pass<2;pass++){
         cfg.optics.refraction=pass?11u:0u;
-        OK(pulse_vk_lens_submit(&lens,cfg,gpu_buffer[0],sizes[0],gpu_buffer[1],sizes[1]));
-        start=GetTickCount64();
-        while((r=pulse_vk_lens_poll(&lens))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+        OK(pulse_vk_session_submit(&session,ramp_texture,0,0,cfg));
+        CHECK(pulse_vk_session_submit(&session,ramp_texture,0,0,cfg)==VK_NOT_READY);
+        ULONGLONG start=GetTickCount64();
+        while((r=pulse_vk_session_poll(&session))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
         OK(r);
-        OK(pulse_vk_dx_submit(&output,gpu_buffer[1],sizes[1]));
-        start=GetTickCount64();
-        while((r=pulse_vk_dx_poll(&output))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
-        OK(r);CHECK(pulse_vk_dx_acquire(&output,&texture)==S_OK&&texture);
-        ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)read,(ID3D11Resource *)texture);
-        ctx->lpVtbl->Flush(ctx);CHECK(pulse_vk_dx_release(&output)==S_OK);
+        CHECK(pulse_vk_session_copy(&session,result_texture,1,0)==VK_ERROR_INITIALIZATION_FAILED);
+        OK(pulse_vk_session_copy(&session,result_texture,0,0));
+        ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)read,(ID3D11Resource *)result_texture);
         D3D11_MAPPED_SUBRESOURCE map={0};
         CHECK(SUCCEEDED(ctx->lpVtbl->Map(ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&map)));
         const uint32_t *row=(const uint32_t *)((const unsigned char *)map.pData+15*map.RowPitch);
@@ -158,10 +140,16 @@ int main(int argc,char **argv){
         if(!pass){baseline=edge;CHECK(baseline==72);}else CHECK(edge>baseline+4);
         ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
     }
-    puts("PASS: D3D11 input -> Vulkan lens compute -> D3D11 output; device-local buffers, verified edge distortion");
-    read->lpVtbl->Release(read);OK(pulse_vk_lens_destroy(&lens));OK(pulse_vk_dx_destroy(&input));OK(pulse_vk_dx_destroy(&output));
-    for(unsigned i=0;i<2;i++){DestroyBuffer(device,gpu_buffer[i],NULL);FreeMemory(device,gpu_memory[i],NULL);}
-    DestroyDevice(device,NULL);
+    CHECK(session.submitted==2&&session.completed==2&&session.dropped==2);
+    /* Close during a pending frame, then drain without submitting more. */
+    OK(pulse_vk_session_submit(&session,ramp_texture,0,0,cfg));
+    ULONGLONG start=GetTickCount64();
+    while((r=pulse_vk_session_close(&session))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+    OK(r);CHECK(!group.clients&&!group.reserved);
+    read->lpVtbl->Release(read);ramp_texture->lpVtbl->Release(ramp_texture);result_texture->lpVtbl->Release(result_texture);
+    OK(pulse_vk_session_device_close(&group));
+    puts("PASS: public Vulkan session; two frames, shared device budget, pending-close drain and verified distortion");
+
 done:
     if(instance&&destroy_instance)destroy_instance(instance,NULL);
     if(ctx)ctx->lpVtbl->Release(ctx);

@@ -72,7 +72,7 @@ VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D
            result.imageFormatProperties.maxExtent.width<w||result.imageFormatProperties.maxExtent.height<h)continue;
         uint32_t count=0;families(devices[i],&count,NULL);if(!count||count>128)continue;
         VkQueueFamilyProperties q[128];families(devices[i],&count,q);
-        for(uint32_t j=0;j<count;j++)if(q[j].queueCount&&(q[j].queueFlags&VK_QUEUE_GRAPHICS_BIT)){
+        for(uint32_t j=0;j<count;j++)if(q[j].queueCount&&(q[j].queueFlags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))==(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT)){
             *out=(PulseVkDxAdapter){devices[i],j};return VK_SUCCESS;
         }
     }

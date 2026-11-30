@@ -105,3 +105,9 @@ Optional Vulkan compute: verify actual SPIR-V dispatch, deterministic synthetic 
 Vulkan Windows bridge: require exact DXGI LUID and importable BGRA8, dedicated NT-handle memory, EXTERNAL ownership and keyed mutex roundtrip twice, checked pixel readback in fixture, busy destruction rejection. Distinguish SKIP from PASS; require compatible physical Windows hardware before enabling live renderer. No desktop capture or runtime CPU readback in bridge. Shader-output buffer must have TRANSFER_SRC and be synchronized on caller queue; live lens wiring remains pending.
 
 Require full bidirectional D3D11/Vulkan lens fixture on a physical compatible device: D3D11 uploads synthetic ramp, Vulkan input transfer and shader dispatch use device-local storage, output transfer returns through independent keyed mutex; baseline and refraction differ at edge, center stable. CI SKIP is not PASS. The optional compute backend uses dynamically resolved device commands and the same validated SPIR-V across both CI platforms.
+
+### Consolidated remaining renderer acceptance
+
+- Current D3D11/CPU path: real desktop motion, DPI/monitor edges, optics consent, visual quality, frame timing, and teardown.
+- Optional Vulkan: download `windows-vulkan-hardware-fixture` from Vulkan CI, run `dx-interop.exe lens.spv` on a compatible Windows GPU. Require actual PASS (not SKIP), including session submit/poll/copy, two sessions sharing a device, busy/drop, and pending close. Only then wire the session into live presentation with fallback.
+- Other consumers: migrate as a single integration milestone, profile memory/latency and stress under real workloads; no claim of universal frontend renderer yet.

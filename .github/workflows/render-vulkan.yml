@@ -75,8 +75,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path zig-out/vulkan | Out-Null
-          zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu -DVK_NO_PROTOTYPES -Izig-out/vulkan-headers/include shared/render/vulkan/lens.c shared/render/vulkan/interop_win32.c tests/shared/vulkan_dx_interop_win32.c -o zig-out/vulkan/dx-interop.exe
+          zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu -DVK_NO_PROTOTYPES -Izig-out/vulkan-headers/include shared/render/vulkan/lens.c shared/render/vulkan/interop_win32.c shared/render/vulkan/session_win32.c tests/shared/vulkan_dx_interop_win32.c -o zig-out/vulkan/dx-interop.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-vulkan-hardware-fixture
+          path: |
+            zig-out/vulkan/dx-interop.exe
+            zig-out/vulkan/lens.spv
+          if-no-files-found: error
+          retention-days: 14
       - name: Validate Windows hardware interop when supported
         timeout-minutes: 2
         shell: pwsh
