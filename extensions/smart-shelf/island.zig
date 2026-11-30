@@ -54,6 +54,7 @@ pub const Island = extern struct {
     backdrop_requested: u32 = 0,
     liquid_allowed: u32 = 0, // session-only, never serialized
     move_start: [2]i32 = @splat(0),
+    gpu_peer: ?*anyopaque = null,
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

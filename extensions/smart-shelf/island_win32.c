@@ -36,6 +36,7 @@ typedef struct {
     uint32_t layer_mode,layer_alpha;
     uint32_t moving,region_diameter,resizing,backdrop_requested,liquid_allowed;
     POINT move_start;
+    HWND gpu_peer;
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -763,6 +764,7 @@ int shelf_island_open(Island *s) {
     if(!SetWindowSubclass(w,proc,subclass_id,(DWORD_PTR)s)) {
         DestroyWindow(w);s->window=NULL;return 0;
     }
+    if(s->gpu_peer)(void)pulse_surface_share_device(w,s->gpu_peer);
     POINT cursor;
     if(GetCursorPos(&cursor)) SetWindowPos(w,NULL,cursor.x,cursor.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
     resize(s,w);

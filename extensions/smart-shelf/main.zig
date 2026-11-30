@@ -1074,6 +1074,7 @@ pub const Instance = struct {
             self.island.event = &onIslandEvent;
             self.island.drop = &onIslandDrop;
             self.updateIsland();
+            self.island.gpu_peer = self.native_surface.window;
             if (!self.island.open()) self.setStatus("原生灵动架不可用");
         }
         self.refreshPanel();
@@ -1679,6 +1680,7 @@ pub const Instance = struct {
         self.native_surface.callback = &onNativeWheel;
         self.scheduler.updateSettings(.{ .enabled = self.visual.motion != 0, .duration_scale = self.visual.durationScale(), .system_reduced_motion = !native.animationsEnabled() });
         self.scheduler.openWheel(native.nowMs(), self.owner_epoch, self.reducer.surface_generation);
+        self.native_surface.gpu_peer = self.island.window;
         if (!self.native_surface.open(x, y)) {
             self.closeWheel();
             self.setStatus("无法打开原生轮盘，使用普通面板");

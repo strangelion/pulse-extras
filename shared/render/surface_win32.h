@@ -34,6 +34,7 @@ typedef struct {
     PulseRenderStats stats;
     PulseD2D d2d;
     ShelfGpu *gpu;
+    PulseGpuPool *peer_pool; /* retained until first GPU creation or destruction */
     LARGE_INTEGER gpu_started;
 } PulseSurfaceCache;
 typedef struct {
@@ -61,6 +62,7 @@ static inline void pulse_surface_cache_reset(PulseSurfaceCache *c) {
 }
 static inline void pulse_surface_cache_free(PulseSurfaceCache *c) {
     if(c->gpu)shelf_gpu_release(c->gpu);
+    pulse_gpu_pool_release(c->peer_pool);
     pulse_surface_cache_reset(c);pulse_d2d_dispose(&c->d2d);HeapFree(GetProcessHeap(),0,c);
 }
 static inline void pulse_surface_cache_destroy(HWND w) {
@@ -97,6 +99,20 @@ static inline PulseSurfaceCache *pulse_surface_cache_get(HWND w) {
     if(!SetPropW(w,PULSE_SURFACE_CACHE_PROP,c)){HeapFree(GetProcessHeap(),0,c);return NULL;}
     return c;
 }
+/* Link two owner-thread HWNDs before the new window's first paint.
+ * Both caches independently own their references; closing the peer
+ * cannot invalidate a live renderer. No raw HWND lookup after binding. */
+static inline int pulse_surface_share_device(HWND w,HWND peer){
+    if(w==peer||!IsWindow(w)||!IsWindow(peer)||
+       GetWindowThreadProcessId(w,NULL)!=GetCurrentThreadId()||
+       GetWindowThreadProcessId(peer,NULL)!=GetCurrentThreadId())return 0;
+    PulseSurfaceCache *source=(PulseSurfaceCache *)GetPropW(peer,PULSE_SURFACE_CACHE_PROP);
+    if(!source||source->retired||!source->gpu||source->gpu->presenter.failed)return 0;
+    PulseSurfaceCache *dest=pulse_surface_cache_get(w);
+    if(!dest||dest->busy||dest->retired||dest->gpu||dest->peer_pool)return 0;
+    dest->peer_pool=pulse_gpu_pool_retain(source->gpu->pool);
+    return dest->peer_pool!=NULL;
+}
 /* Returns 1 with a borrowed cache on success, 0 for ordinary CPU paint,
  * -1 for reentrant/retired paint. No style switch while GPU is attached. */
 static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundness,BYTE alpha,
@@ -108,18 +124,26 @@ static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundn
     if(!c)return 0;
     if(c->busy)return -1;
     if(c->gpu_disabled)return 0;
+    PulseGpuPool *pool=c->gpu?c->gpu->pool:c->peer_pool;
+    if(pool&&pool->active){
+        pulse_render_inc(&c->stats.skipped);InvalidateRect(w,NULL,FALSE);return -1;
+    }
     c->busy=1;
     c->gpu_started.QuadPart=0;QueryPerformanceCounter(&c->gpu_started);
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
     if(!high&&!GetSystemMetrics(SM_REMOTESESSION)&&width>0&&height>0&&
        width<=2048&&height<=2048&&(uint64_t)width*height<=1048576u){
-        if(!c->gpu)c->gpu=shelf_gpu_create(w);
+        if(!c->gpu){
+            c->gpu=pulse_gpu_create(w,c->peer_pool);
+            pulse_gpu_pool_release(c->peer_pool);c->peer_pool=NULL;
+        }
         if(c->gpu&&!c->retired&&shelf_gpu_begin(c->gpu,width,height,roundness,alpha,font_height,quality)){
             *out=c;return 1;
         }
     }
     c->gpu_disabled=1;
+    pulse_gpu_pool_release(c->peer_pool);c->peer_pool=NULL;
     if(c->gpu){shelf_gpu_release(c->gpu);c->gpu=NULL;}
     c->busy=0;
     if(c->retired){pulse_surface_cache_free(c);return -1;}

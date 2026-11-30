@@ -28,6 +28,7 @@ typedef struct {
     uint32_t layer_mode,layer_alpha;
     uint32_t moving,region_diameter,resizing,backdrop_requested,liquid_allowed;
     POINT move_start;
+    HWND gpu_peer;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -255,6 +256,20 @@ int main(void) {
         CHECK(gpu->scale==1||(gpu->mips&&gpu->mip_view));
         CHECK(gpu->presenter.width==gpu->width/gpu->scale&&gpu->presenter.height==gpu->height/gpu->scale);
         printf("GPU quality scale=%u mip_supported=%u logical_bytes=%u\n",gpu->scale,gpu->mip_supported,shelf_gpu_logical_bytes(gpu));
+        /* A second HWND uses exactly the same D3D device/context but a
+         * distinct composition target and surface; close order is arbitrary. */
+        HWND peer=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"GPU peer",WS_POPUP,0,0,64,64,NULL,NULL,NULL,NULL);
+        CHECK(peer&&pulse_surface_share_device(peer,gpu_island.window));
+        PulseSurfaceCache *pc=NULL;
+        CHECK(pulse_surface_begin_gpu(peer,64,64,16,255,14,2,&pc)==1&&pc&&pc->gpu);
+        PulseGpuPool *pool=gpu->pool;
+        CHECK(pc->gpu->pool==pool&&pc->gpu->device==gpu->device&&pc->gpu->context==gpu->context);
+        CHECK(pc->gpu->composition!=gpu->composition&&pool->refs==2&&pool->active==pc->gpu);
+        PulseSurfaceCache *blocked=NULL;
+        CHECK(pulse_surface_begin_gpu(gpu_island.window,64,64,16,255,14,2,&blocked)==-1&&!blocked);
+        pulse_d2d_clear(&pc->gpu->vector,RGB(22,44,66));
+        CHECK(pulse_surface_end_gpu(pc,64,64)==1&&pool->active==NULL);
+        CHECK(pool->used==pc->gpu->reserved+gpu->reserved&&pool->used<=PULSE_GPU_POOL_BUDGET);
         HWND original=gpu_island.window;
         gpu_cache->gpu->presenter.failed=1;
         for(unsigned attempt=0;attempt<4&&gpu_island.window;attempt++){
@@ -272,6 +287,12 @@ int main(void) {
         CHECK(recovered&&!recovered->gpu&&gpu_island.layer_mode!=3);
         SendMessageW(gpu_island.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         CHECK(gpu_island.expanded==0);
+        CHECK(pool->refs==1&&pool->used==pc->gpu->reserved);
+        CHECK(pulse_surface_begin_gpu(peer,64,64,16,255,14,2,&pc)==1);
+        pulse_d2d_clear(&pc->gpu->vector,RGB(66,44,22));
+        CHECK(pulse_surface_end_gpu(pc,64,64)==1);
+        printf("GPU shared device: 2 HWNDs; peer survived first renderer recovery; logical reserve=%u\n",pool->used);
+        pulse_surface_cache_destroy(peer);CHECK(DestroyWindow(peer));
         puts("live island GPU draw and forced CPU fallback passed");
     }else puts("live island GPU unavailable; CPU fallback retained");
     CHECK(shelf_island_close(&gpu_island));

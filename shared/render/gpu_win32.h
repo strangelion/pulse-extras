@@ -1,6 +1,6 @@
-/* Explicit opt-in hardware rendering for native shelf windows. No
- * per-frame CPU readback, no WARP allocation, no global device or hooks.
- * All objects are owned by the HWND's heap cache and owner thread. */
+/* Explicit owner-thread hardware rendering. A reference-counted device
+ * group can serve multiple HWNDs; each retains its own composition target,
+ * texture and capture state. No process-global pool or cross-thread context. */
 #ifndef PULSE_SHELF_GPU_WIN32_H
 #define PULSE_SHELF_GPU_WIN32_H
 #include "composition_win32.h"
@@ -14,13 +14,53 @@ typedef struct {
     HMODULE d3d,dcomp;
     ID3D11Device *device;
     ID3D11DeviceContext *context;
+    DWORD thread;
+    uint32_t refs,used,mip_supported;
+    void *active; /* one immediate-context paint lease */
+} PulseGpuPool;
+static inline void pulse_gpu_pool_release(PulseGpuPool *p){
+    if(!p)return;
+    if(p->thread!=GetCurrentThreadId()||!p->refs)return;
+    if(--p->refs)return;
+    if(p->context){p->context->lpVtbl->ClearState(p->context);p->context->lpVtbl->Release(p->context);}
+    if(p->device)p->device->lpVtbl->Release(p->device);
+    if(p->dcomp)FreeLibrary(p->dcomp);
+    if(p->d3d)FreeLibrary(p->d3d);
+    HeapFree(GetProcessHeap(),0,p);
+}
+static inline PulseGpuPool *pulse_gpu_pool_retain(PulseGpuPool *p){
+    if(!p||p->thread!=GetCurrentThreadId()||!p->refs||p->refs>=128||
+       FAILED(p->device->lpVtbl->GetDeviceRemovedReason(p->device)))return NULL;
+    ++p->refs;return p;
+}
+static inline PulseGpuPool *pulse_gpu_pool_create(void){
+    PulseGpuPool *p=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*p));
+    if(!p)return NULL;
+    p->refs=1;p->thread=GetCurrentThreadId();
+    p->d3d=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    p->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!p->d3d||!p->dcomp)goto failed;
+    ShelfD3DCreate create=(ShelfD3DCreate)(void *)GetProcAddress(p->d3d,"D3D11CreateDevice");
+    if(!create||FAILED(create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        NULL,0,D3D11_SDK_VERSION,&p->device,NULL,&p->context)))goto failed;
+    UINT support=0;
+    if(SUCCEEDED(p->device->lpVtbl->CheckFormatSupport(p->device,DXGI_FORMAT_B8G8R8A8_UNORM,&support)))
+        p->mip_supported=(support&D3D11_FORMAT_SUPPORT_MIP_AUTOGEN)!=0;
+    return p;
+failed:
+    pulse_gpu_pool_release(p);return NULL;
+}
+typedef struct {
+    PulseGpuPool *pool;
+    ID3D11Device *device; /* borrowed from pool */
+    ID3D11DeviceContext *context;
     PulseCompDevice *composition;
     PulseCompPresenter presenter;
     ID3D11Texture2D *texture,*mips;
     ID3D11ShaderResourceView *mip_view;
     PulseD2D vector;
     PulseLiquid liquid;
-    UINT width,height,scale,mip_supported;
+    UINT width,height,scale,mip_supported,reserved;
     uint64_t texture_allocations,surface_allocations,presentations;
 } ShelfGpu;
 static inline void shelf_gpu_release(ShelfGpu *g) {
@@ -31,27 +71,23 @@ static inline void shelf_gpu_release(ShelfGpu *g) {
     if(g->mips)g->mips->lpVtbl->Release(g->mips);
     if(g->texture)g->texture->lpVtbl->Release(g->texture);
     if(g->composition)g->composition->lpVtbl->Release(g->composition);
-    if(g->context){g->context->lpVtbl->ClearState(g->context);g->context->lpVtbl->Release(g->context);}
-    if(g->device)g->device->lpVtbl->Release(g->device);
-    if(g->dcomp)FreeLibrary(g->dcomp);
-    if(g->d3d)FreeLibrary(g->d3d);
+    if(g->pool){
+        if(g->pool->active==g)g->pool->active=NULL;
+        if(g->reserved<=g->pool->used)g->pool->used-=g->reserved;
+        pulse_gpu_pool_release(g->pool);
+    }
     HeapFree(GetProcessHeap(),0,g);
 }
-static inline ShelfGpu *shelf_gpu_create(HWND w) {
+static inline ShelfGpu *pulse_gpu_create(HWND w,PulseGpuPool *shared) {
     static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
     static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
     ShelfGpu *g=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*g));
     if(!g)return NULL;
-    g->d3d=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    g->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if(!g->d3d||!g->dcomp)goto failed;
-    ShelfD3DCreate create=(ShelfD3DCreate)(void *)GetProcAddress(g->d3d,"D3D11CreateDevice");
-    ShelfCompCreate composition=(ShelfCompCreate)(void *)GetProcAddress(g->dcomp,"DCompositionCreateDevice");
-    if(!create||!composition||FAILED(create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        NULL,0,D3D11_SDK_VERSION,&g->device,NULL,&g->context)))goto failed;
-    UINT support=0;
-    if(SUCCEEDED(g->device->lpVtbl->CheckFormatSupport(g->device,DXGI_FORMAT_B8G8R8A8_UNORM,&support)))
-        g->mip_supported=(support&D3D11_FORMAT_SUPPORT_MIP_AUTOGEN)!=0;
+    g->pool=shared?pulse_gpu_pool_retain(shared):pulse_gpu_pool_create();
+    if(!g->pool||g->pool->active)goto failed;
+    g->device=g->pool->device;g->context=g->pool->context;g->mip_supported=g->pool->mip_supported;
+    ShelfCompCreate composition=(ShelfCompCreate)(void *)GetProcAddress(g->pool->dcomp,"DCompositionCreateDevice");
+    if(!composition)goto failed;
     IDXGIDevice *dxgi=NULL;
     if(FAILED(g->device->lpVtbl->QueryInterface(g->device,&dxgi_iid,(void **)&dxgi)))goto failed;
     HRESULT hr=composition(dxgi,&comp_iid,(void **)&g->composition);
@@ -61,13 +97,26 @@ static inline ShelfGpu *shelf_gpu_create(HWND w) {
 failed:
     shelf_gpu_release(g);return NULL;
 }
+static inline ShelfGpu *shelf_gpu_create(HWND w){return pulse_gpu_create(w,NULL);}
 static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height,uint32_t quality) {
-    if(g->presenter.failed||w<=0||h<=0||
+    if(!g->pool||g->pool->thread!=GetCurrentThreadId()||g->pool->active||g->presenter.failed||w<=0||h<=0||
        FAILED(g->device->lpVtbl->GetDeviceRemovedReason(g->device)))return 0;
     UINT q=pulse_render_gpu_samples((uint32_t)w,(uint32_t)h,quality,g->mip_supported);
     if(!q)return 0;
-    PulseRenderCapacity capacity=pulse_render_gpu_capacity((uint32_t)w*q,(uint32_t)h*q,g->scale==q?g->width:0,g->scale==q?g->height:0);
-    if(!capacity.width)return 0;
+    PulseRenderCapacity capacity={0};uint32_t bytes=0;
+    int lens=pulse_liquid_enabled(g->presenter.window);
+    for(;q;q/=2){
+        capacity=pulse_render_gpu_capacity((uint32_t)w*q,(uint32_t)h*q,g->scale==q?g->width:0,g->scale==q?g->height:0);
+        bytes=pulse_render_gpu_backing(capacity.width,capacity.height,q,lens);
+        if(pulse_render_pool_fits(g->pool->used,g->reserved,bytes,PULSE_GPU_POOL_BUDGET))break;
+        /* Drop oversized retained capacity before reducing samples. */
+        capacity=pulse_render_gpu_capacity((uint32_t)w*q,(uint32_t)h*q,0,0);
+        bytes=pulse_render_gpu_backing(capacity.width,capacity.height,q,lens);
+        if(pulse_render_pool_fits(g->pool->used,g->reserved,bytes,PULSE_GPU_POOL_BUDGET))break;
+    }
+    if(!q||!capacity.width)return 0;
+    g->pool->active=g;
+    g->pool->used=g->pool->used-g->reserved+bytes;g->reserved=bytes;
     UINT cw=capacity.width,ch=capacity.height;
     if(!g->texture||g->width!=cw||g->height!=ch||g->scale!=q){
         pulse_liquid_bitmap_release(&g->liquid);
@@ -104,7 +153,7 @@ static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
     /* GPU begin clears the entire capacity texture to transparent before
      * drawing the logical masked scene. Copy all padding too, so shrinking
      * does not leave old pixels. HWND/region clip the oversized visual. */
-    if(w<=0||h<=0||!g->scale||g->vector.scene_width!=w*(int)g->scale||g->vector.scene_height!=h*(int)g->scale||
+    if(!g->pool||g->pool->active!=g||w<=0||h<=0||!g->scale||g->vector.scene_width!=w*(int)g->scale||g->vector.scene_height!=h*(int)g->scale||
        !pulse_d2d_end(&g->vector))return 0;
     UINT cw=g->width/g->scale,ch=g->height/g->scale,mip=g->scale==4?2:g->scale==2?1:0;
     ID3D11Texture2D *source=g->texture;
@@ -118,9 +167,11 @@ static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
     if(!pulse_comp_present_mip(&g->presenter,g->device,g->context,source,cw,ch,mip))return 0;
     pulse_render_inc(&g->presentations);
     if(replaced)pulse_render_inc(&g->surface_allocations);
+    g->pool->active=NULL;
     return 1;
 }
 static inline uint32_t shelf_gpu_logical_bytes(const ShelfGpu *g) {
+    if(!g->scale)return 0;
     uint32_t source=g->width*g->height*4u;
     uint32_t surface=source/(g->scale*g->scale);
     return source+surface+(g->scale>1?source+source/4u+(g->scale==4?source/16u:0):0)+

@@ -97,7 +97,12 @@ static inline int pulse_comp_copy(PulseCompSurface *surface,ID3D11DeviceContext 
     int copied=0;
     if(atlas_texture&&offset.x>=0&&offset.y>=0){
         D3D11_TEXTURE2D_DESC atlas={0};atlas_texture->lpVtbl->GetDesc(atlas_texture,&atlas);
-        if(atlas.Format==DXGI_FORMAT_B8G8R8A8_UNORM&&
+        ID3D11Device *atlas_owner=NULL,*context_owner=NULL;
+        atlas_texture->lpVtbl->GetDevice(atlas_texture,&atlas_owner);ctx->lpVtbl->GetDevice(ctx,&context_owner);
+        int same=atlas_owner&&atlas_owner==context_owner;
+        if(atlas_owner)atlas_owner->lpVtbl->Release(atlas_owner);
+        if(context_owner)context_owner->lpVtbl->Release(context_owner);
+        if(same&&atlas.SampleDesc.Count==1&&atlas.Format==DXGI_FORMAT_B8G8R8A8_UNORM&&
            (uint64_t)offset.x+width<=atlas.Width&&(uint64_t)offset.y+height<=atlas.Height){
             D3D11_BOX box={0,0,0,width,height,1};
             ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)atlas_texture,0,(UINT)offset.x,(UINT)offset.y,0,

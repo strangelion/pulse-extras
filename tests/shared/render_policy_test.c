@@ -65,6 +65,13 @@ int main(void) {
     CHECK(pulse_render_gpu_samples(512,512,4,1)==2);
     CHECK(pulse_render_gpu_samples(220,42,4,0)==1);
     CHECK(!pulse_render_gpu_samples(2048,2048,4,1));
+    CHECK(pulse_render_gpu_backing(256,128,1,0)==256u*128u*8u);
+    CHECK(pulse_render_gpu_backing(256,128,2,1)==256u*128u*10u+PULSE_GPU_LENS_RESERVE);
+    CHECK(!pulse_render_gpu_backing(257,128,2,0));
+    CHECK(!pulse_render_gpu_backing(2048,2048,1,0));
+    CHECK(pulse_render_pool_fits(60u,20u,24u,64u));
+    CHECK(!pulse_render_pool_fits(60u,20u,25u,64u));
+    CHECK(!pulse_render_pool_fits(10u,20u,1u,64u));
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);

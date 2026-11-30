@@ -91,3 +91,5 @@ Real liquid lens: CI synthetic ramp must show edge displacement while center rem
 Edge continuity: move in small increments over a static desktop and during expand/collapse; test negative-coordinate monitors, all four display edges, corner radius zero/full, crop misses and access loss. Verify the lens blends in without stale screenshot trails; 180ms entry fade respects disabled animation. Cross-monitor capture is re-established rather than stretching pixels. No visible desktop validation in CI.
 
 Shared surface/motion migration: native ABI and paint semantics must remain unchanged. Verify layout cache hit on position/color-only change, miss on width change, invalidate on font change, bounded eviction, teardown, and CPU/GPU recovery. Other extensions may consume the public headers but are not yet migrated.
+
+Shared device: validate two HWNDs using one D3D11 device and context, independent targets, nested paint deferred, pool budget downgrade, first renderer recovery while second continues, final release and physical GPU resource profiling. No cross-thread/cross-DLL sharing or Companion migration claimed.

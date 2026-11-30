@@ -32,6 +32,7 @@ typedef struct {
     uint32_t invocation;
     ShelfConfirm auto_state;
     uint32_t layer_mode,layer_alpha;
+    HWND gpu_peer;
 } Surface;
 
 int shelf_native_metrics(Metrics *out) {
@@ -466,6 +467,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(!SetWindowSubclass(w,proc,1,(DWORD_PTR)s)) {
         DestroyWindow(w); s->window=NULL; return 0;
     }
+    if(s->gpu_peer)(void)pulse_surface_share_device(w,s->gpu_peer);
     ShowWindow(w,SW_SHOW);
     if(s->window!=w)return s->window!=NULL;
     SetForegroundWindow(w);

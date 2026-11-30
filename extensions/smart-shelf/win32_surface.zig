@@ -98,6 +98,7 @@ pub const Surface = extern struct {
     auto_state: AutoState = .{},
     layer_mode: u32 = 0,
     layer_alpha: u32 = 0,
+    gpu_peer: ?*anyopaque = null,
 
     pub fn metrics() ?Metrics {
         if (comptime builtin.os.tag != .windows) return null;

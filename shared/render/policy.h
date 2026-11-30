@@ -92,6 +92,19 @@ static inline float pulse_render_transition(uint64_t now,uint64_t start,uint32_t
     float p=(float)(now-start)/(float)ms;
     return p*p*(3.0f-2.0f*p);
 }
+/* Shared device logical budget, not driver allocation accounting.
+ * Reserve two bounded lens textures when desktop sampling is admitted. */
+#define PULSE_GPU_POOL_BUDGET (64u*1024u*1024u)
+#define PULSE_GPU_LENS_RESERVE (8u*1024u*1024u)
+static inline uint32_t pulse_render_gpu_backing(uint32_t w,uint32_t h,uint32_t q,int lens) {
+    if(!w||!h||w>2048||h>2048||(uint64_t)w*h>PULSE_RENDER_GPU_PIXELS||
+       (q!=1&&q!=2&&q!=4)||w%q||h%q)return 0;
+    uint32_t source=w*h*4u;
+    return source+source/(q*q)+(q>1?source+source/4u+(q==4?source/16u:0):0)+(lens?PULSE_GPU_LENS_RESERVE:0);
+}
+static inline int pulse_render_pool_fits(uint32_t used,uint32_t old,uint32_t next,uint32_t limit) {
+    return next&&old<=used&&(uint64_t)used-old+next<=limit;
+}
 /* Backend-neutral appearance and placement contract. Palette values use
  * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.
  * A material describes appearance, not access to the desktop backdrop. */
