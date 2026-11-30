@@ -159,7 +159,7 @@ static inline void pulse_d2d_fill(PulseD2D *d,RECT box,COLORREF color) {
 }
 /* A target-bound brush cached by its two colors. The scene geometry can
  * change without creating new gradient resources. */
-static inline int pulse_d2d_gradient(PulseD2D *d,RECT box,COLORREF top,COLORREF bottom){
+static inline int pulse_d2d_gradient_alpha(PulseD2D *d,RECT box,COLORREF top,COLORREF bottom,float opacity){
     if(box.right<=box.left||box.bottom<=box.top)return 0;
     if(!d->gradient||d->gradient_top!=top||d->gradient_bottom!=bottom){
         if(d->gradient){ID2D1LinearGradientBrush_Release(d->gradient);d->gradient=NULL;}
@@ -172,11 +172,21 @@ static inline int pulse_d2d_gradient(PulseD2D *d,RECT box,COLORREF top,COLORREF 
         if(FAILED(hr))return 0;
         d->gradient_top=top;d->gradient_bottom=bottom;
     }
+    ID2D1LinearGradientBrush_SetOpacity(d->gradient,opacity);
     ID2D1LinearGradientBrush_SetStartPoint(d->gradient,((D2D1_POINT_2F){0,(float)box.top}));
     ID2D1LinearGradientBrush_SetEndPoint(d->gradient,((D2D1_POINT_2F){0,(float)box.bottom}));
     D2D1_RECT_F rect=pulse_d2d_rect(box);
     ID2D1RenderTarget_FillRectangle(d->target,&rect,(ID2D1Brush *)d->gradient);
     return 1;
+}
+static inline int pulse_d2d_gradient(PulseD2D *d,RECT box,COLORREF top,COLORREF bottom){
+    return pulse_d2d_gradient_alpha(d,box,top,bottom,1.0f);
+}
+static inline void pulse_d2d_fill_alpha(PulseD2D *d,RECT box,COLORREF c,float alpha){
+    D2D1_COLOR_F color=pulse_d2d_color(c);color.a=alpha;
+    ID2D1SolidColorBrush_SetColor(d->brush,&color);
+    D2D1_RECT_F rect=pulse_d2d_rect(box);
+    ID2D1RenderTarget_FillRectangle(d->target,&rect,(ID2D1Brush *)d->brush);
 }
 static inline void pulse_d2d_round(PulseD2D *d,RECT box,float radius,COLORREF color,float stroke) {
     if(box.right<=box.left||box.bottom<=box.top)return;

@@ -192,9 +192,9 @@ static void paint(Surface *s,HWND w) {
     const Frame *f=&s->frame;
     if(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP){
         ShelfCache *cache=NULL;
-        int gpu=shelf_begin_gpu(w,f->width,f->height,f->width,(BYTE)s->layer_alpha,shelf_dpi_scale(w,14),&cache);
+        int gpu=shelf_begin_gpu(w,f->width,f->height,f->width,(BYTE)s->layer_alpha,shelf_dpi_scale(w,14),s->visual.render_quality,&cache);
         if(gpu>0){
-            wheel_scene(s,w,dc,1,&cache->gpu->vector);
+            wheel_scene(s,w,dc,(int)cache->gpu->scale,&cache->gpu->vector);
             gpu=shelf_end_gpu(cache,f->width,f->height);
         }
         if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
@@ -202,7 +202,7 @@ static void paint(Surface *s,HWND w) {
         if(s->window==w&&IsWindow(w))recover_cpu(s,w);
         return;
     }
-    ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
+    ShelfPaint buffer=shelf_begin_buffer_quality(w,dc,f->width,f->height,s->visual.render_quality);
     if(buffer.skip){EndPaint(w,&ps);return;}
     dc=buffer.dc;int q=buffer.scale,drawn=0;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};

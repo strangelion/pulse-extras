@@ -81,7 +81,7 @@ static inline void pulse_comp_detach(PulseCompPresenter *p) {
 static inline int pulse_comp_attach(PulseCompPresenter *p,PulseCompDevice *comp,HWND w) {
     if(p->target||!comp||!IsWindow(w)||GetWindowThreadProcessId(w,NULL)!=GetCurrentThreadId())return 0;
     LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
-    if((style&WS_EX_LAYERED)||!(style&WS_EX_NOREDIRECTIONBITMAP))return 0;
+    if(style&WS_EX_LAYERED)return 0;
     p->window=w;p->comp=comp;
     if(FAILED(comp->lpVtbl->CreateTargetForHwnd(comp,w,TRUE,(void **)&p->target))||
        FAILED(comp->lpVtbl->CreateVisual(comp,(void **)&p->visual))){
@@ -90,7 +90,7 @@ static inline int pulse_comp_attach(PulseCompPresenter *p,PulseCompDevice *comp,
     return 1;
 }
 static inline int pulse_comp_copy(PulseCompSurface *surface,ID3D11DeviceContext *ctx,
-                                  ID3D11Texture2D *source,UINT width,UINT height) {
+                                  ID3D11Texture2D *source,UINT width,UINT height,UINT mip) {
     static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
     POINT offset={0};ID3D11Texture2D *atlas_texture=NULL;
     if(FAILED(surface->lpVtbl->BeginDraw(surface,NULL,&texture_iid,(void **)&atlas_texture,&offset)))return 0;
@@ -101,7 +101,7 @@ static inline int pulse_comp_copy(PulseCompSurface *surface,ID3D11DeviceContext 
            (uint64_t)offset.x+width<=atlas.Width&&(uint64_t)offset.y+height<=atlas.Height){
             D3D11_BOX box={0,0,0,width,height,1};
             ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)atlas_texture,0,(UINT)offset.x,(UINT)offset.y,0,
-                (ID3D11Resource *)source,0,&box);
+                (ID3D11Resource *)source,mip,&box);
             copied=1;
         }
     }
@@ -109,14 +109,14 @@ static inline int pulse_comp_copy(PulseCompSurface *surface,ID3D11DeviceContext 
     HRESULT hr=surface->lpVtbl->EndDraw(surface);
     return SUCCEEDED(hr)&&copied;
 }
-static inline int pulse_comp_present(PulseCompPresenter *p,ID3D11Device *device,ID3D11DeviceContext *ctx,
-                                     ID3D11Texture2D *source,UINT width,UINT height) {
+static inline int pulse_comp_present_mip(PulseCompPresenter *p,ID3D11Device *device,ID3D11DeviceContext *ctx,
+                                     ID3D11Texture2D *source,UINT width,UINT height,UINT mip) {
     if(!p->target||p->failed||!device||!ctx||!source||!IsWindow(p->window)||
        GetWindowThreadProcessId(p->window,NULL)!=GetCurrentThreadId()||
        !width||!height||width>4096||height>4096||(uint64_t)width*height*4u>16u*1024u*1024u)return 0;
     D3D11_TEXTURE2D_DESC desc={0};source->lpVtbl->GetDesc(source,&desc);
     if(desc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM||desc.SampleDesc.Count!=1||
-       desc.Width<width||desc.Height<height||desc.ArraySize!=1||desc.MipLevels!=1)return 0;
+       mip>=desc.MipLevels||mip>12||(desc.Width>>mip)<width||(desc.Height>>mip)<height||desc.ArraySize!=1)return 0;
     ID3D11Device *owner=NULL,*context_owner=NULL;
     source->lpVtbl->GetDevice(source,&owner);ctx->lpVtbl->GetDevice(ctx,&context_owner);
     int same=owner==device&&context_owner==device;
@@ -130,7 +130,7 @@ static inline int pulse_comp_present(PulseCompPresenter *p,ID3D11Device *device,
             DXGI_ALPHA_MODE_PREMULTIPLIED,&fresh)))goto failed;
         draw=fresh;
     }
-    if(!pulse_comp_copy(draw,ctx,source,width,height))goto failed;
+    if(!pulse_comp_copy(draw,ctx,source,width,height,mip))goto failed;
     if(fresh&&FAILED(p->visual->lpVtbl->SetContent(p->visual,(IUnknown *)fresh)))goto failed;
     if(!p->rooted){
         if(FAILED(p->target->lpVtbl->SetRoot(p->target,p->visual)))goto failed;
@@ -146,5 +146,9 @@ failed:
     if(fresh)fresh->lpVtbl->Release(fresh);
     /* Caller detaches the visual tree before retrying with a new device. */
     p->failed=1;return 0;
+}
+static inline int pulse_comp_present(PulseCompPresenter *p,ID3D11Device *device,ID3D11DeviceContext *ctx,
+                                     ID3D11Texture2D *source,UINT width,UINT height) {
+    return pulse_comp_present_mip(p,device,ctx,source,width,height,0);
 }
 #endif

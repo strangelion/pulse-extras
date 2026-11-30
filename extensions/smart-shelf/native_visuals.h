@@ -10,6 +10,7 @@
 #include "../../shared/render/d2d_win32.h"
 #include "../../shared/render/gpu_win32.h"
 #include "../../shared/render/window_win32.h"
+#include "../../shared/render/backdrop_win32.h"
 
 typedef struct {
     uint64_t start_ms;
@@ -20,8 +21,8 @@ typedef struct {
 } ShelfTrack;
 _Static_assert(sizeof(ShelfTrack)==40 && offsetof(ShelfTrack,velocity)==24,"motion ABI");
 
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius; } ShelfVisual;
-_Static_assert(sizeof(ShelfVisual)==80,"visual ABI");
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==84,"visual ABI");
 /* Anchors refer to the monitor work area, not the full monitor. Preserve
  * the chosen anchor during morphs and keep the entire window in bounds. */
 static inline POINT shelf_island_anchor(RECT work,int width,int height,int margin,uint32_t anchor) {
@@ -261,10 +262,10 @@ static inline ShelfCache *shelf_cache_get(HWND w) {
 /* Returns 1 with a borrowed cache on success, 0 for ordinary CPU paint,
  * -1 for reentrant/retired paint. No style switch while GPU is attached. */
 static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE alpha,
-                                  int font_height,ShelfCache **out) {
+                                  int font_height,uint32_t quality,ShelfCache **out) {
     *out=NULL;
     LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
-    if(!(style&WS_EX_NOREDIRECTIONBITMAP)||(style&WS_EX_LAYERED))return 0;
+    if((!(style&WS_EX_NOREDIRECTIONBITMAP)&&!pulse_backdrop_active(w))||(style&WS_EX_LAYERED))return 0;
     ShelfCache *c=shelf_cache_get(w);
     if(!c)return 0;
     if(c->busy)return -1;
@@ -276,7 +277,7 @@ static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE
     if(!high&&!GetSystemMetrics(SM_REMOTESESSION)&&width>0&&height>0&&
        width<=2048&&height<=2048&&(uint64_t)width*height<=1048576u){
         if(!c->gpu)c->gpu=shelf_gpu_create(w);
-        if(c->gpu&&!c->retired&&shelf_gpu_begin(c->gpu,width,height,roundness,alpha,font_height)){
+        if(c->gpu&&!c->retired&&shelf_gpu_begin(c->gpu,width,height,roundness,alpha,font_height,quality)){
             *out=c;return 1;
         }
     }
@@ -292,7 +293,7 @@ static inline int shelf_end_gpu(ShelfCache *c,int width,int height) {
         pulse_render_inc(&c->stats.presented);
         /* Logical texture + composition backing; excludes driver, mask,
          * layer and atlas allocator overhead. Not total GPU memory. */
-        pulse_render_note_bytes(&c->stats,c->gpu->width*c->gpu->height*8u);
+        pulse_render_note_bytes(&c->stats,shelf_gpu_logical_bytes(c->gpu));
         LARGE_INTEGER end={0},freq={0};uint64_t us=0;
         if(c->gpu_started.QuadPart>0&&QueryPerformanceCounter(&end)&&QueryPerformanceFrequency(&freq)&&
            freq.QuadPart>0&&end.QuadPart>=c->gpu_started.QuadPart){
@@ -316,10 +317,10 @@ static inline HWND shelf_create_cpu_replacement(HWND old,const WCHAR *title) {
         WS_POPUP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
         NULL,NULL,NULL,NULL);
 }
-static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {
+static inline ShelfPaint shelf_begin_buffer_quality(HWND w,HDC target,int width,int height,uint32_t quality) {
     ShelfPaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
     if(width<=0||height<=0||width>4096||height>4096||!shelf_cache_fits(width,height,1))return b;
-    int scale=shelf_cache_fits(width,height,2)?2:1;
+    int scale=(int)pulse_render_cpu_samples((uint32_t)width,(uint32_t)height,quality);
     int cw=(width+63)&~63,ch=(height+63)&~63;
     if(!shelf_cache_fits(cw,ch,scale)){cw=width;ch=height;}
     ShelfCache *c=shelf_cache_get(w);
@@ -345,6 +346,9 @@ static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int heig
     QueryPerformanceCounter(&b.started);
     IntersectClipRect(b.dc,0,0,width*scale,height*scale);
     return b;
+}
+static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {
+    return shelf_begin_buffer_quality(w,target,width,height,0);
 }
 static inline HFONT shelf_paint_font(ShelfPaint *b,HWND w,int dip) {
     if(!b->cache)return (HFONT)GetStockObject(DEFAULT_GUI_FONT);

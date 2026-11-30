@@ -26,7 +26,7 @@ typedef struct {
     ShelfTrack hover_track,drop_track,count_track,wheel_track;
     uint32_t hovered,shown_count,shown_selected,previous_count,previous_selected;
     uint32_t layer_mode,layer_alpha;
-    uint32_t moving,region_diameter,resizing;
+    uint32_t moving,region_diameter,resizing,backdrop_requested;
     POINT move_start;
 } Island;
 int shelf_island_open(Island *);
@@ -224,7 +224,7 @@ int main(void) {
         CHECK(gpu_island.layer_mode==3&&gpu_cache->gpu==gpu);
         CHECK(gpu->presenter.surface==same_surface&&gpu->surface_allocations==allocations&&gpu->presentations>frames);
         CHECK(gpu_cache->stats.presented==gpu->presentations&&gpu_cache->stats.frames==gpu->presentations);
-        CHECK(gpu_cache->stats.bytes==gpu->width*gpu->height*8u);
+        CHECK(gpu_cache->stats.bytes==shelf_gpu_logical_bytes(gpu));
         CHECK(SetWindowPos(gpu_island.window,NULL,0,0,client.right,client.bottom,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
         InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
         CHECK(gpu->presenter.surface==same_surface&&gpu->surface_allocations==allocations);
@@ -234,6 +234,13 @@ int main(void) {
         SendMessageW(gpu_island.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         UpdateWindow(gpu_island.window);
         CHECK(gpu_island.expanded==1);
+        gpu_island.visual.render_quality=3;shelf_island_update(&gpu_island);
+        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
+        CHECK(gpu_island.layer_mode==3&&gpu_cache->gpu==gpu);
+        CHECK(gpu->scale==pulse_render_gpu_samples((uint32_t)gpu->vector.scene_width/gpu->scale,(uint32_t)gpu->vector.scene_height/gpu->scale,3,gpu->mip_supported));
+        CHECK(gpu->scale==1||(gpu->mips&&gpu->mip_view));
+        CHECK(gpu->presenter.width==gpu->width/gpu->scale&&gpu->presenter.height==gpu->height/gpu->scale);
+        printf("GPU quality scale=%u mip_supported=%u logical_bytes=%u\n",gpu->scale,gpu->mip_supported,shelf_gpu_logical_bytes(gpu));
         HWND original=gpu_island.window;
         gpu_cache->gpu->presenter.failed=1;
         for(unsigned attempt=0;attempt<4&&gpu_island.window;attempt++){
@@ -255,6 +262,17 @@ int main(void) {
     }else puts("live island GPU unavailable; CPU fallback retained");
     CHECK(shelf_island_close(&gpu_island));
     CHECK(SetEnvironmentVariableW(L"PULSE_SHELF_GPU",old_gpu_len>0&&old_gpu_len<8?old_gpu:NULL));
+    Island system={0};system.visual=(ShelfVisual){.opacity=255,.island_width=100,.island_height=100,.island_radius=18,.island_style=6};
+    CHECK(shelf_island_open(&system));
+    InvalidateRect(system.window,NULL,FALSE);UpdateWindow(system.window);
+    CHECK(system.window&&IsWindow(system.window));
+    if(pulse_backdrop_active(system.window)){
+        CHECK(system.layer_mode==3&&!(GetWindowLongPtrW(system.window,GWL_EXSTYLE)&WS_EX_LAYERED));
+        puts("DWM system backdrop request accepted and foreground composited; visible blur not measured");
+    }else puts("DWM system backdrop unavailable; ordinary renderer retained");
+    system.visual.island_style=0;shelf_island_update(&system);
+    CHECK(system.window&&IsWindow(system.window)&&!pulse_backdrop_active(system.window));
+    CHECK(shelf_island_close(&system));
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};

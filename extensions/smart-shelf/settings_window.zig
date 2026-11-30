@@ -1,7 +1,8 @@
 //! One explicitly opened native settings HWND; no separate profile or task owner.
 const builtin = @import("builtin");
 
-pub const status_index: u32 = 40;
+pub const status_index: u32 = 41;
+pub const quality_first: u32 = 540;
 pub const monitor_first: u32 = 200;
 pub const palette_first: u32 = 500;
 pub const style_first: u32 = 520;
@@ -18,7 +19,7 @@ pub const Window = extern struct {
     heading: ?*anyopaque = null,
     status: ?*anyopaque = null,
     font: ?*anyopaque = null,
-    controls: [40]?*anyopaque = @splat(null),
+    controls: [41]?*anyopaque = @splat(null),
     group: u32 = 0,
     closing: u32 = 0,
 

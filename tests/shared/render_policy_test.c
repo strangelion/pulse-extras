@@ -48,6 +48,13 @@ int main(void) {
     CHECK(pulse_render_scale(0)==100&&pulse_render_scale(150)==150);
     CHECK(pulse_render_radius(80,220,42)==21);
     CHECK(pulse_render_palette(7,0).ink==0x252a32);
+    CHECK(pulse_render_cpu_samples(220,42,4)==3);
+    CHECK(pulse_render_cpu_samples(1024,1024,4)==2);
+    CHECK(pulse_render_cpu_samples(220,42,1)==1);
+    CHECK(pulse_render_gpu_samples(220,42,4,1)==4);
+    CHECK(pulse_render_gpu_samples(512,512,4,1)==2);
+    CHECK(pulse_render_gpu_samples(220,42,4,0)==1);
+    CHECK(!pulse_render_gpu_samples(2048,2048,4,1));
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);

@@ -37,7 +37,7 @@ static inline PulseRenderBackend pulse_render_select(PulseRenderRequest r) {
 }
 static inline int pulse_render_bitmap_fits(uint32_t w,uint32_t h,uint32_t scale) {
     if(!w||!h||w>PULSE_RENDER_MAX_DIMENSION||h>PULSE_RENDER_MAX_DIMENSION||
-       (scale!=1&&scale!=2))return 0;
+       (scale<1||scale>3))return 0;
     return (uint64_t)w*h*4u*(scale*scale+1u)<=PULSE_RENDER_BITMAP_BUDGET;
 }
 /* Bound both GPU texture and composition surface to one capacity bucket.
@@ -56,12 +56,26 @@ static inline PulseRenderCapacity pulse_render_gpu_capacity(uint32_t w,uint32_t 
         return (PulseRenderCapacity){previous_w,previous_h};
     return (PulseRenderCapacity){cw,ch};
 }
+/* Quality IDs: auto, economy, standard, high, ultra. CPU and GPU use
+ * different sample counts; choose the largest admitted sample count. */
+static inline uint32_t pulse_render_cpu_samples(uint32_t w,uint32_t h,uint32_t quality) {
+    uint32_t q=quality==4?3:quality==1||quality==2?1:2;
+    while(q>1&&!pulse_render_bitmap_fits(w,h,q))--q;
+    return pulse_render_bitmap_fits(w,h,q)?q:0;
+}
+static inline uint32_t pulse_render_gpu_samples(uint32_t w,uint32_t h,uint32_t quality,int mip_supported) {
+    if(!w||!h||w>2048||h>2048)return 0;
+    uint32_t q=mip_supported?(quality==4?4:quality==3?2:1):1;
+    while(q>1&&(w*q>2048||h*q>2048||(uint64_t)w*h*q*q>PULSE_RENDER_GPU_PIXELS))q/=2;
+    return (uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS?q:0;
+}
 /* Backend-neutral appearance and placement contract. Palette values use
  * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.
  * A material describes appearance, not access to the desktop backdrop. */
 typedef enum {
     PULSE_MATERIAL_CLASSIC=0,PULSE_MATERIAL_MINIMAL=1,PULSE_MATERIAL_OUTLINE=2,
-    PULSE_MATERIAL_GRADIENT=3,PULSE_MATERIAL_GLASS=4,PULSE_MATERIAL_ACRYLIC=5
+    PULSE_MATERIAL_GRADIENT=3,PULSE_MATERIAL_GLASS=4,PULSE_MATERIAL_ACRYLIC=5,
+    PULSE_MATERIAL_SYSTEM_ACRYLIC=6,PULSE_MATERIAL_SYSTEM_GLASS=7
 } PulseMaterial;
 typedef struct {uint32_t base,accent,ink;} PulsePalette;
 static inline PulsePalette pulse_render_palette(uint32_t palette,uint32_t inherited) {

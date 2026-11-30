@@ -2685,8 +2685,14 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.style_first and index < settings_mod.style_first + 6) {
+    if (index >= settings_mod.style_first and index < settings_mod.style_first + 8) {
         self.visual.island_style = index - settings_mod.style_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.quality_first and index < settings_mod.quality_first + 5) {
+        self.visual.render_quality = index - settings_mod.quality_first;
+        self.closeWheel();
         self.refreshPanel();
         return;
     }

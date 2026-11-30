@@ -51,6 +51,7 @@ pub const Island = extern struct {
     moving: u32 = 0,
     region_diameter: u32 = 0,
     resizing: u32 = 0,
+    backdrop_requested: u32 = 0,
     move_start: [2]i32 = @splat(0),
 
     pub fn open(self: *Island) bool {

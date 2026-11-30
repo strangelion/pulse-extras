@@ -8,7 +8,7 @@ typedef void (*SettingsCallback)(void *,uint32_t);
 typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
-    HWND controls[40];uint32_t group,closing;
+    HWND controls[41];uint32_t group,closing;
 } Settings;
 int shelf_settings_open(Settings *);
 int shelf_settings_close(Settings *);
@@ -57,6 +57,11 @@ int main(void){
         SendMessageW(s.controls[30],TBM_SETPOS,TRUE,700);
         SendMessageW(s.window,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)s.controls[30]);
         CHECK(result==1700);
+        v.render_quality=4;v.island_style=7;shelf_settings_appearance(&s,&v);
+        CHECK(SendMessageW(s.controls[40],CB_GETCURSEL,0,0)==4&&SendMessageW(s.controls[29],CB_GETCURSEL,0,0)==7);
+        SendMessageW(s.controls[40],CB_SETCURSEL,3,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(840,CBN_SELCHANGE),(LPARAM)s.controls[40]);
+        CHECK(result==543);
         HFONT stock=(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         CHECK(stock&&GetObjectType(stock)==OBJ_FONT&&!s.font);
         CHECK((HFONT)SendMessageW(s.navigation,WM_GETFONT,0,0)==stock);
