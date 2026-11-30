@@ -373,12 +373,14 @@ pub const Bank = struct {
                     return false;
                 },
             };
+            e.native_command = 0;
         }
         if (e.native_panel) |*panel| {
             panel.close() catch {
                 e.state = .retired;
                 return false;
             };
+            e.native_panel = null;
         }
         if (e.settings_page != 0) {
             const t = e.settings_table orelse {
@@ -396,6 +398,7 @@ pub const Bank = struct {
                     return false;
                 },
             };
+            e.settings_page = 0;
         }
         if (e.status_item != 0) {
             const t = e.status_table orelse {
@@ -413,6 +416,7 @@ pub const Bank = struct {
                     return false;
                 },
             };
+            e.status_item = 0;
         }
         e.* = .{};
         return true;
@@ -438,11 +442,11 @@ pub const Bank = struct {
         return ok;
     }
 
-    // Retry only retired worker providers on an existing owner tick or
-    // reactivation. Never keep an idle timer running just for a failed removal.
+    // Retry detached resources on existing owner ticks/reactivation. Never
+    // reuse a slot whose native retirement is not confirmed.
     pub fn retryRetiredWorkers(self: *Bank) void {
         for (&self.entries) |*e| {
-            if (e.state == .retired and workerKind(e.kind) != null and !e.worker.unresolved) _ = closeEntry(e);
+            if (e.state == .retired and !e.unresolved and !e.worker.unresolved and !e.provider.unresolved) _ = closeEntry(e);
         }
     }
 

@@ -4,6 +4,7 @@
 //! nonblocking and bounded. A received hint never executes a command.
 const builtin = @import("builtin");
 const std = @import("std");
+const wire = @import("sdk_peer_wire.zig");
 const Handle = *anyopaque;
 const invalid_handle: Handle = @ptrFromInt(std.math.maxInt(usize));
 extern "kernel32" fn CreateNamedPipeW([*:0]const u16, u32, u32, u32, u32, u32, u32, ?*anyopaque) callconv(.winapi) ?Handle;
@@ -19,40 +20,47 @@ extern "kernel32" fn WriteFile(Handle, [*]const u8, u32, *u32, ?*anyopaque) call
 extern "kernel32" fn PeekNamedPipe(Handle, ?*anyopaque, u32, ?*u32, ?*u32, ?*u32) callconv(.winapi) i32;
 
 const prefix = std.unicode.wtf8ToWtf16LeStringLiteral("\\\\.\\pipe\\PulseExtras.SdkPeer.");
-const Frame = [20]u8;
-const Version = enum(u32) { scalar = 1, query = 2 };
-const hello: u32 = 1;
-const negotiated: u32 = 2;
-const value_message: u32 = 3;
-const result_message: u32 = 4;
-const query_message: u32 = 5;
-const answer_message: u32 = 6;
+const Frame = [wire.bytes]u8;
+const Version = enum(u32) { scalar = wire.version, query = wire.query_version };
+const hello: u32 = wire.hello;
+const negotiated: u32 = wire.negotiated;
+const value_message: u32 = wire.value;
+const result_message: u32 = wire.result;
+const query_message: u32 = wire.query;
+const answer_message: u32 = wire.answer;
 const pipe_access_duplex_first: u32 = 0x00080003;
 const pipe_message_nowait_local: u32 = 0x0000000f;
 
 fn encode(version: Version, kind: u32, value: u32) Frame {
     var frame: Frame = undefined;
     @memcpy(frame[0..4], "PSP1");
-    const v: u32 = if (version == .scalar) 1 else 2;
+    const v: u32 = if (version == .scalar) wire.version else wire.query_version;
+    const capability: u32 = if (version == .scalar) wire.cap_scalar else wire.cap_query;
     std.mem.writeInt(u32, frame[4..8], v, .little);
     std.mem.writeInt(u32, frame[8..12], kind, .little);
-    std.mem.writeInt(u32, frame[12..16], v, .little);
+    std.mem.writeInt(u32, frame[12..16], capability, .little);
     std.mem.writeInt(u32, frame[16..20], value, .little);
     return frame;
 }
 
 fn decode(frame: *const Frame, version: Version, kind: u32) ?u32 {
-    const v: u32 = if (version == .scalar) 1 else 2;
-    if (!std.mem.eql(u8, frame[0..4], "PSP1") or std.mem.readInt(u32, frame[4..8], .little) != v or std.mem.readInt(u32, frame[8..12], .little) != kind or std.mem.readInt(u32, frame[12..16], .little) != v) return null;
+    const v: u32 = if (version == .scalar) wire.version else wire.query_version;
+    const capability: u32 = if (version == .scalar) wire.cap_scalar else wire.cap_query;
+    if (!std.mem.eql(u8, frame[0..4], "PSP1") or std.mem.readInt(u32, frame[4..8], .little) != v or std.mem.readInt(u32, frame[8..12], .little) != kind or std.mem.readInt(u32, frame[12..16], .little) != capability) return null;
     const value = std.mem.readInt(u32, frame[16..20], .little);
     if ((kind == hello or kind == negotiated) and value != 0) return null;
-    if (kind == query_message and value >= 8) return null;
-    if (kind == result_message and value != 1 and value != 2) return null;
+    if (version == .scalar) {
+        if (kind < hello or kind > result_message) return null;
+        if (kind == result_message and value != wire.accepted and value != wire.full) return null;
+    } else {
+        if (kind != hello and kind != negotiated and kind != query_message and kind != answer_message) return null;
+        if (kind == query_message and value >= wire.query_count) return null;
+    }
     return value;
 }
 
 fn validChannel(name: []const u8) bool {
-    if (name.len == 0 or name.len > 32 or name[0] < 'a' or name[0] > 'z') return false;
+    if (name.len == 0 or name.len > wire.channel_max or name[0] < 'a' or name[0] > 'z') return false;
     for (name[1..]) |ch| {
         if (!((ch >= 'a' and ch <= 'z') or std.ascii.isDigit(ch) or ch == '_')) return false;
     }
@@ -61,7 +69,7 @@ fn validChannel(name: []const u8) bool {
 
 pub const Snapshot = struct {
     mask: u32 = 0,
-    values: [8]u32 = @splat(0),
+    values: [wire.query_count]u32 = @splat(0),
 };
 
 pub const Endpoint = struct {
@@ -136,7 +144,7 @@ pub const Endpoint = struct {
                 const value = decode(frame, .scalar, value_message) orelse return null;
                 self.admitHint(value);
                 self.phase = .replied;
-                return encode(.scalar, result_message, 1);
+                return encode(.scalar, result_message, wire.accepted);
             },
             else => return null,
         }

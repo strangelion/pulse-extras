@@ -25,6 +25,7 @@ pub const Job = struct {
     file: runtime_file.Snapshot = .{},
     network: runtime_net.Snapshot = .{},
     peer_client: runtime_peer.Client = .{},
+    external_attempted: bool = false,
     mailbox: rpc.Mailbox = .{},
     cancelled: std.atomic.Value(bool) = .init(false),
 
@@ -42,6 +43,7 @@ pub const Job = struct {
         self.file.clear();
         self.network.clear();
         self.peer_client = .{};
+        self.external_attempted = false;
         self.mailbox.reset();
         self.cancelled.store(false, .release);
         return true;
@@ -67,10 +69,12 @@ pub const Job = struct {
         if (reply.*[2] != 1 or check(user) != 0) return -1;
         const result = if (is_network) blk: {
             if (c.job.mask & plan.network_https == 0 or frame.arg != null) return -1;
+            c.job.external_attempted = true;
             break :blk c.job.network.fetch(&check, user);
         } else blk: {
             if (c.job.mask & plan.peer_connect == 0) return -1;
             const value = frame.arg orelse return -1;
+            c.job.external_attempted = true;
             break :blk if (is_query) c.job.peer_client.query(value, &check, user) else c.job.peer_client.send(value, &check, user);
         };
         if (check(user) != 0) return -1;

@@ -15,6 +15,12 @@ typedef int (*ShelfNetCancel)(void *);
 static int stopped(ShelfNetCancel cancel,void *user,ULONGLONG end) {
     return (cancel&&cancel(user))||GetTickCount64()>=end;
 }
+static int remaining_timeouts(HINTERNET handle,ShelfNetCancel cancel,void *user,ULONGLONG end) {
+    if(stopped(cancel,user,end))return 0;
+    ULONGLONG now=GetTickCount64();if(now>=end)return 0;
+    int budget=(int)((end-now)<1000u?(end-now):1000u);
+    return budget>0&&WinHttpSetTimeouts(handle,budget,budget,budget,budget);
+}
 int shelf_runtime_https(const unsigned char *host,size_t host_len,unsigned char *out,size_t cap,size_t *out_len,uint32_t *status,ShelfNetCancel cancel,void *user) {
     if(!status||!out_len)return 0;
     *out_len=0;*status=0;
@@ -26,7 +32,7 @@ int shelf_runtime_https(const unsigned char *host,size_t host_len,unsigned char 
     HINTERNET session=NULL,connect=NULL,request=NULL;int ok=0;
     if(stopped(cancel,user,deadline))goto done;
     session=WinHttpOpen(L"PulseExtras-SmartShelf/1",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
-    if(!session||!WinHttpSetTimeouts(session,1000,1000,1000,1000)||stopped(cancel,user,deadline))goto done;
+    if(!session||!remaining_timeouts(session,cancel,user,deadline)||stopped(cancel,user,deadline))goto done;
     connect=WinHttpConnect(session,domain,INTERNET_DEFAULT_HTTPS_PORT,0);
     if(!connect||stopped(cancel,user,deadline))goto done;
     request=WinHttpOpenRequest(connect,L"GET",L"/",NULL,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
@@ -38,8 +44,8 @@ int shelf_runtime_https(const unsigned char *host,size_t host_len,unsigned char 
        !WinHttpSetOption(request,WINHTTP_OPTION_REDIRECT_POLICY,&redirect,sizeof(redirect))||
        !WinHttpSetOption(request,WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE,&headers,sizeof(headers))||stopped(cancel,user,deadline))goto done;
     /* Default platform TLS certificate validation remains in force. */
-    if(!WinHttpSendRequest(request,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)||
-       stopped(cancel,user,deadline)||!WinHttpReceiveResponse(request,NULL)||stopped(cancel,user,deadline))goto done;
+    if(!remaining_timeouts(request,cancel,user,deadline)||!WinHttpSendRequest(request,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)||
+       !remaining_timeouts(request,cancel,user,deadline)||!WinHttpReceiveResponse(request,NULL)||stopped(cancel,user,deadline))goto done;
     DWORD code=0,code_size=sizeof(code);
     if(!WinHttpQueryHeaders(request,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&code,&code_size,WINHTTP_NO_HEADER_INDEX)||code<100||code>599)goto done;
     *status=code;
@@ -47,7 +53,7 @@ int shelf_runtime_https(const unsigned char *host,size_t host_len,unsigned char 
     if(code<200||code>=300){ok=1;goto done;}
     size_t pos=0;
     for(;;) {
-        if(stopped(cancel,user,deadline))goto done;
+        if(!remaining_timeouts(request,cancel,user,deadline))goto done;
         DWORD got=0;unsigned char excess=0;
         void *target=pos==cap?(void *)&excess:(void *)(out+pos);
         DWORD want=pos==cap?1u:(DWORD)(cap-pos);

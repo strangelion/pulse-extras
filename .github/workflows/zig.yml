@@ -371,6 +371,7 @@ jobs:
         run: |
           python tests/shelf/runtime_author.py
           python scripts/generate_shelf_sdk_reference.py --check
+          python scripts/generate_peer_wire.py --check
       - name: Collect digest-bound Smart Shelf development inputs
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         run: python scripts/stage_shelf_test.py --collect-inputs --binaries zig-out/smart-shelf/bin --out zig-out/shelf-package-inputs

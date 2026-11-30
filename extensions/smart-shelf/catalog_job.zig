@@ -8,6 +8,25 @@ extern fn shelf_catalog_scan([*]const u8, usize, [*]u8, usize, *?*anyopaque) usi
 extern fn shelf_catalog_dirty(?*anyopaque) c_int;
 extern fn shelf_catalog_close(?*anyopaque) void;
 extern fn shelf_catalog_prefs([*]u8, usize, c_int) usize;
+extern fn shelf_catalog_owner_acquire() ?*anyopaque;
+extern fn shelf_catalog_owner_release(*anyopaque) void;
+
+pub const Owner = struct {
+    handle: ?*anyopaque = null,
+
+    pub fn acquire(self: *Owner) bool {
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return true;
+        if (self.handle != null) return true;
+        self.handle = shelf_catalog_owner_acquire();
+        return self.handle != null;
+    }
+    pub fn release(self: *Owner) void {
+        if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+            if (self.handle) |handle| shelf_catalog_owner_release(handle);
+        }
+        self.handle = null;
+    }
+};
 
 pub fn dirty(watch: ?*anyopaque) bool {
     if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

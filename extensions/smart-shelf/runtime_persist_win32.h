@@ -3,6 +3,29 @@
 #include <sddl.h>
 #include "runtime_store.h"
 #define STORE_VALUE L"RuntimeStorageV1"
+#ifndef SHELF_OWNER_PREFIX
+#define SHELF_OWNER_PREFIX L"Global\\PulseExtras.SmartShelf.CatalogOwnerV1."
+#endif
+/* Lifetime lease, not a thread-owned mutex. It survives reentrant owner
+ * callbacks and vanishes when the last handle/process exits. A second
+ * instance must not read stale grants or prune this owner's store. */
+HANDLE shelf_catalog_owner_acquire(void) {
+    HANDLE token=NULL,lease=NULL;LPWSTR sid=NULL;
+    union {TOKEN_USER user;unsigned char bytes[512];} info;DWORD needed=0;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return NULL;
+    if(GetTokenInformation(token,TokenUser,&info,sizeof(info),&needed)&&ConvertSidToStringSidW(info.user.User.Sid,&sid)){
+        WCHAR name[256]=SHELF_OWNER_PREFIX;
+        if(wcslen(name)+wcslen(sid)<sizeof(name)/sizeof(name[0])){
+            lstrcatW(name,sid);
+            lease=CreateEventW(NULL,TRUE,FALSE,name);
+            DWORD error=GetLastError();
+            if(lease&&error==ERROR_ALREADY_EXISTS){CloseHandle(lease);lease=NULL;}
+        }
+        LocalFree(sid);
+    }
+    CloseHandle(token);return lease;
+}
+void shelf_catalog_owner_release(HANDLE lease){if(lease)CloseHandle(lease);}
 /* Serialize read-modify-write across processes and sessions of this user.
  * Never wait on the owner thread. Corrupt data is refused, not overwritten. */
 static HANDLE runtime_store_mutex(void) {

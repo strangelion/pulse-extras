@@ -6,6 +6,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winternl.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -152,6 +153,24 @@ int shelf_runtime_vfs_materialize(const unsigned char *path,size_t path_len,
  * an existing empty output directory. Hold its entire ancestor chain while
  * creating the bounded output. A failed file export removes only the newly
  * created empty directory by its held handle, never a caller-selected path. */
+/* Native FILE_CREATE returns the handle of the newly created directory in
+ * the same operation, relative to the already verified parent handle.
+ * No reopen-by-name interval and no deletion of an existing object. */
+typedef NTSTATUS (NTAPI *ShelfNtCreateFile)(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES,PIO_STATUS_BLOCK,PLARGE_INTEGER,ULONG,ULONG,ULONG,ULONG,PVOID,ULONG);
+static HANDLE create_owned_directory(HANDLE parent,const WCHAR *leaf) {
+    HMODULE ntdll=GetModuleHandleW(L"ntdll.dll");if(!ntdll)return INVALID_HANDLE_VALUE;
+    ShelfNtCreateFile create=(ShelfNtCreateFile)GetProcAddress(ntdll,"NtCreateFile");if(!create)return INVALID_HANDLE_VALUE;
+    size_t n=wcslen(leaf);if(!n||n>31)return INVALID_HANDLE_VALUE;
+    UNICODE_STRING name;name.Buffer=(PWSTR)leaf;name.Length=(USHORT)(n*sizeof(WCHAR));name.MaximumLength=name.Length;
+    OBJECT_ATTRIBUTES attrs;memset(&attrs,0,sizeof(attrs));attrs.Length=sizeof(attrs);
+    attrs.RootDirectory=parent;attrs.ObjectName=&name;attrs.Attributes=0x40u; /* OBJ_CASE_INSENSITIVE */
+    IO_STATUS_BLOCK io;memset(&io,0,sizeof(io));HANDLE result=NULL;
+    NTSTATUS status=create(&result,FILE_READ_ATTRIBUTES|DELETE|SYNCHRONIZE,&attrs,&io,NULL,FILE_ATTRIBUTE_NORMAL,
+        FILE_SHARE_READ,2u,0x00200021u,NULL,0); /* FILE_CREATE; directory, synchronous nonalert, open reparse */
+    if(status<0||!result)return INVALID_HANDLE_VALUE;
+    if(io.Information!=2u){CloseHandle(result);return INVALID_HANDLE_VALUE;} /* FILE_CREATED */
+    return result;
+}
 int shelf_runtime_vfs_extract_items(const unsigned char *path,size_t path_len,
     uint32_t value,uint32_t mask,ShelfVfsCancel cancel,void *user) {
     if(!path||!path_len||path_len>4u*SHELF_FILE_PATH_MAX||memchr(path,0,path_len)||
@@ -180,13 +199,15 @@ int shelf_runtime_vfs_extract_items(const unsigned char *path,size_t path_len,
     if(mask&2u) {
         WCHAR child[SHELF_FILE_PATH_MAX+5];
         int used=swprintf(child,sizeof(child)/sizeof(child[0]),L"%ls\\value-%lu",name,(unsigned long)value);
-        if(used<=0||used>=(int)(sizeof(child)/sizeof(child[0]))||cancel(user)||!CreateDirectoryW(child,NULL))goto done;
-        folder=CreateFileW(child,FILE_READ_ATTRIBUTES|DELETE,FILE_SHARE_READ,NULL,OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+        if(used<=0||used>=(int)(sizeof(child)/sizeof(child[0]))||cancel(user)||!count)goto done;
+        const WCHAR *leaf=child+n+5; /* DOS prefix + parent + separator */
+        folder=create_owned_directory(parents[count-1],leaf);
         if(folder==INVALID_HANDLE_VALUE)goto done;
         if(GetFileType(folder)!=FILE_TYPE_DISK||!GetFileInformationByHandle(folder,&info)||
            !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)||(info.dwFileAttributes&BAD_ATTR)||!verify_path(folder,child)){
-            CloseHandle(folder);folder=INVALID_HANDLE_VALUE;goto done;
+            /* The handle was returned by FILE_CREATE: cleanup may safely
+             * target that object even if subsequent verification failed. */
+            goto done;
         }
     }
     if(cancel(user))goto done;

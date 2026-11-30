@@ -45,6 +45,7 @@ pub const Provider = struct {
     panel: u64 = 0,
     request_id: u64 = 0,
     revision: u64 = 1,
+    published_revision: u64 = 0,
     bound: bool = false,
     active: bool = false,
     unresolved: bool = false,
@@ -99,10 +100,15 @@ pub const Provider = struct {
     }
 
     pub fn update(self: *Provider, values: Values) bool {
-        if (!self.authorized() or self.revision == std.math.maxInt(u64)) return false;
-        if (std.meta.eql(self.values, values)) return true;
-        self.values = values;
-        self.revision += 1;
+        if (!self.authorized()) return false;
+        if (!std.meta.eql(self.values, values)) {
+            if (self.revision == std.math.maxInt(u64)) return false;
+            self.values = values;
+            self.revision += 1;
+        }
+        if (self.published_revision == self.revision) return true;
+        // A rejected publication leaves the desired revision dirty. A retry
+        // with identical values must publish again, not report false success.
         if (self.request_id == 0) return self.refresh();
         return self.publish(self.request_id, max_rows);
     }
@@ -132,10 +138,12 @@ pub const Provider = struct {
         page.revision = abi.view(std.fmt.bufPrint(&revision, "{d}", .{self.revision}) catch unreachable);
         page.rows = if (count == 0) null else &rows;
         page.row_count = @intCast(count);
+        const revision_sent = self.revision;
         host_mod.mapStatus(t.publish.?(t.context, request, &page)) catch |err| {
             if (err == error.State) self.request_id = 0;
             return false;
         };
+        self.published_revision = revision_sent;
         return true;
     }
 
@@ -198,6 +206,7 @@ const Fixture = struct {
     published: u32 = 0,
     removed: u32 = 0,
     fail_remove: bool = false,
+    fail_publish: bool = false,
     expected: u32 = 42,
 
     fn gate(user: *anyopaque, _: Digest) bool {
@@ -210,6 +219,7 @@ const Fixture = struct {
         var buf: [48]u8 = undefined;
         const expected = std.fmt.bufPrint(&buf, "Slot 0: {d}", .{self.expected}) catch return abi.error_argument;
         if (!std.mem.eql(u8, abi.slice(page[0].rows[0].text.value) orelse return abi.error_argument, expected)) return abi.error_argument;
+        if (self.fail_publish) return abi.error_unavailable;
         self.published += 1;
         return abi.ok;
     }
@@ -256,4 +266,24 @@ test "native provider publishes only authorized snapshots and retains failed ret
     try std.testing.expect(provider.retire());
     try std.testing.expectEqual(@as(u32, 1), fixture.removed);
     try std.testing.expectEqual(@as(u64, 0), provider.id);
+}
+
+test "failed native publication remains dirty and identical update retries" {
+    var fixture: Fixture = .{};
+    var table = std.mem.zeroes(raw.PulseUiDataV1);
+    table.context = &fixture;
+    table.publish = &Fixture.publish;
+    var provider: Provider = .{ .table = table, .id = 2, .panel = 3, .bound = true, .active = true, .owner = &fixture, .gate = &Fixture.gate, .request_id = 9 };
+    var values: Values = .{};
+    _ = values.call(.{ .seq = 1, .method = "provider.set.0", .arg = 42 }).?;
+    fixture.fail_publish = true;
+    try std.testing.expect(!provider.update(values));
+    const revision = provider.revision;
+    try std.testing.expect(provider.published_revision != revision);
+    fixture.fail_publish = false;
+    try std.testing.expect(provider.update(values));
+    try std.testing.expectEqual(revision, provider.published_revision);
+    try std.testing.expectEqual(@as(u32, 1), fixture.published);
+    try std.testing.expect(provider.update(values));
+    try std.testing.expectEqual(@as(u32, 1), fixture.published);
 }

@@ -428,6 +428,7 @@ pub const Instance = struct {
     catalog_reload_pending: bool = false,
     catalog: catalog_mod.Catalog = .{},
     catalog_prefs: catalog_mod.Prefs = .{},
+    catalog_owner: catalog_job.Owner = .{},
     catalog_scan: catalog_job.Job = .{},
     catalog_watch: ?*anyopaque = null,
     catalog_selected: ?catalog_mod.Digest = null,
@@ -1285,11 +1286,22 @@ pub const Instance = struct {
         self.runtime_work.file.clear();
         self.runtime_work.network.clear();
         self.runtime_work.peer_client = .{};
+        const external_attempted = self.runtime_work.external_attempted;
+        self.runtime_work.external_attempted = false;
         const previous_committing = self.runtime_committing;
         self.runtime_committing = true;
         defer {
             self.runtime_committing = previous_committing;
-            if (!previous_committing and self.active and !self.destroyed) self.refreshPanel();
+            if (!previous_committing and self.active and !self.destroyed) {
+                if (external_attempted) {
+                    const note = "；外部请求可能已送达，不回滚";
+                    if (self.status_len + note.len <= self.status_buf.len) {
+                        @memcpy(self.status_buf[self.status_len .. self.status_len + note.len], note);
+                        self.status_len += note.len;
+                    } else self.setStatus("外部请求可能已送达；不回滚");
+                }
+                self.refreshPanel();
+            }
         }
         const pending_peer = self.runtime_peer_draft;
         self.runtime_peer_draft = null;
@@ -1403,14 +1415,14 @@ pub const Instance = struct {
         for (p.steps[0..p.len]) |step| {
             // Reentrant host callbacks may change the context after an earlier
             // operation. Refuse the remaining plan rather than retarget it.
-            if (!self.runtimeCurrent() or !self.runtimeStepAvailable(step)) break;
+            if (!runtimeSurfaceGate(self) or !self.runtimeStepAvailable(step) or !runtimeSurfaceGate(self)) break;
             const result: catalog_mod.Result = switch (step) {
                 .copy_path => if (self.executeCopy(false)) .completed else .failed,
                 .copy_name => if (self.executeCopy(true)) .completed else .failed,
                 .select_next => if (self.selectNext()) .completed else .failed,
                 .refresh => if (self.refreshTray()) .completed else .failed,
-                .reveal => self.invokeHostAction(.reveal, .path),
-                .search => self.invokeHostAction(.search, .name),
+                .reveal => self.invokeRuntimeNavigation(false),
+                .search => self.invokeRuntimeNavigation(true),
             };
             if (result != .completed and result != .submitted) break;
             if (result == .submitted) submitted = true;
@@ -1427,6 +1439,28 @@ pub const Instance = struct {
             self.setStatus(if (p.len == 0 and session_committed) "Lua 会话已提交" else if (p.len == 0) "Lua 已完成，没有请求动作" else "Lua 计划已完成");
             self.island.signal(2);
         }
+    }
+
+    fn invokeRuntimeNavigation(self: *Instance, search: bool) catalog_mod.Result {
+        // Never select a fresh target after a host query or native close.
+        // Copy the original ticket's payload before calling any host SDK.
+        if (!runtimeSurfaceGate(self)) return .refused;
+        const ids = self.runtime_ticket.selectedIds();
+        if (ids.len != 1) return .refused;
+        const item = self.tray_view.findById(ids[0]) orelse return .refused;
+        const source = if (search) self.tray_view.nameOf(item.*) else self.tray_view.pathOf(item.*);
+        var snapshot: [4096]u8 = undefined;
+        if (source.len == 0 or source.len > snapshot.len) return .refused;
+        @memcpy(snapshot[0..source.len], source);
+        const value = snapshot[0..source.len];
+        self.closeWheel();
+        if (!runtimeSurfaceGate(self)) return .refused;
+        if (search) {
+            sdk_actions.searchGuarded(self.host, value, self, &runtimeSurfaceGate) catch return .failed;
+        } else {
+            sdk_actions.revealGuarded(self.host, value, self, &runtimeSurfaceGate) catch return .failed;
+        }
+        return .submitted;
     }
 
     fn invokeHostAction(self: *Instance, operation: catalog_mod.Operation, argument: catalog_mod.Argument) catalog_mod.Result {
@@ -1810,7 +1844,13 @@ pub const Instance = struct {
             return false;
         };
         const path = if (name_only) self.tray_view.nameOf(item.*) else self.tray_view.pathOf(item.*);
-        const ok = path.len != 0 and self.writeClipboard(path);
+        // A host-backed clipboard callback may reenter and replace tray storage.
+        var copy: [4096]u8 = undefined;
+        const ok = blk: {
+            if (path.len == 0 or path.len > copy.len) break :blk false;
+            @memcpy(copy[0..path.len], path);
+            break :blk self.writeClipboard(copy[0..path.len]);
+        };
         self.island.signal(if (ok) 2 else 3);
         if (ok) {
             _ = self.reducer.applyTerminal(shelf.action.ActionResult.withReason(inv_id, self.reducer.activity.generation, .completed, 1, ""));
@@ -1831,6 +1871,7 @@ pub const Instance = struct {
 
     fn selectNext(self: *Instance) bool {
         self.closeWheel();
+        if (self.runtime_committing and !runtimeSurfaceGate(self)) return false;
         if (self.tray_view.items.len == 0) {
             self.setStatus("Tray has no usable items / 暂存托盘暂无可用项目");
             self.refreshPanel();
@@ -1864,6 +1905,7 @@ pub const Instance = struct {
 
     fn refreshTray(self: *Instance) bool {
         self.closeWheel();
+        if (self.runtime_committing and !runtimeSurfaceGate(self)) return false;
         const tray = self.tray orelse {
             self.setStatus("StagingTray unavailable on this host / 当前宿主不支持暂存托盘接口");
             self.refreshPanel();
@@ -2341,6 +2383,13 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     if (self.destroyed) return abi.error_state;
     if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
+    // The lease covers the entire Instance lifetime, including inactive
+    // retained callbacks. Only one owner may cache/prune per-user grants.
+    if (!self.catalog_owner.acquire()) {
+        diag.event("smart-shelf-catalog-owner-unavailable");
+        return abi.error_state;
+    }
+
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
         self.commands_table = commands.Table.init(self.host) catch |err| return statusOf(err);
@@ -2412,6 +2461,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
         return;
     }
     self.tray_view.deinit();
+    self.catalog_owner.release();
     const alloc = self.alloc;
     alloc.destroy(self);
 }

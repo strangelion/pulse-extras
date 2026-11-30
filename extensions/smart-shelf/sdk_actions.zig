@@ -234,20 +234,44 @@ pub fn searchAvailable(host: host_mod.Host) bool {
     return table.open_search != null;
 }
 
+pub const NavigationGate = *const fn (*anyopaque) bool;
+
 pub fn reveal(host: host_mod.Host, value: []const u8) host_mod.Error!void {
+    return revealImpl(host, value, null, null);
+}
+
+pub fn revealGuarded(host: host_mod.Host, value: []const u8, user: *anyopaque, gate: NavigationGate) host_mod.Error!void {
+    return revealImpl(host, value, user, gate);
+}
+
+fn revealImpl(host: host_mod.Host, value: []const u8, user: ?*anyopaque, gate: ?NavigationGate) host_mod.Error!void {
     if (!action_sdk.validateDrop(&.{abi.view(value)})) return error.Argument;
     const table = try host.sdk(.workbench_v1);
     const invoke = table.reveal_path orelse return error.Unavailable;
+    if (gate) |check| {
+        if (!check(user orelse return error.State)) return error.State;
+    }
     try host_mod.mapStatus(invoke(table.context, abi.view(value), @intCast(raw.PULSE_NAVIGATE_REVEAL_ITEM)));
 }
 
 pub fn search(host: host_mod.Host, value: []const u8) host_mod.Error!void {
+    return searchImpl(host, value, null, null);
+}
+
+pub fn searchGuarded(host: host_mod.Host, value: []const u8, user: *anyopaque, gate: NavigationGate) host_mod.Error!void {
+    return searchImpl(host, value, user, gate);
+}
+
+fn searchImpl(host: host_mod.Host, value: []const u8, user: ?*anyopaque, gate: ?NavigationGate) host_mod.Error!void {
     if (value.len == 0 or value.len > 256 or !std.unicode.utf8ValidateSlice(value)) return error.Argument;
     for (value) |ch| {
         if (ch < 32 or ch == 127) return error.Argument;
     }
     const table = try host.sdk(.workbench_v2);
     const invoke = table.open_search orelse return error.Unavailable;
+    if (gate) |check| {
+        if (!check(user orelse return error.State)) return error.State;
+    }
     try host_mod.mapStatus(invoke(table.context, abi.view(value)));
 }
 
