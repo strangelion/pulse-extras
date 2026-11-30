@@ -112,6 +112,13 @@ static inline float shelf_reveal_offset(float p,float distance) {
 static inline COLORREF shelf_accent(ShelfVisual v) {
     return v.theme==1?RGB(132,113,210):v.theme==2?RGB(51,166,137):RGB(92,140,186);
 }
+static inline UINT shelf_frame_interval(HWND w) {
+    MONITORINFOEXW info={0};info.cbSize=sizeof(info);
+    DEVMODEW mode={0};mode.dmSize=sizeof(mode);
+    if(GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),(MONITORINFO *)&info)&&
+       EnumDisplaySettingsW(info.szDevice,ENUM_CURRENT_SETTINGS,&mode))return pulse_render_interval(mode.dmDisplayFrequency);
+    return 16;
+}
 static inline int shelf_dpi_scale(HWND w,int dip) {
     UINT dpi=GetDpiForWindow(w);
     return MulDiv(dip,(int)(dpi?dpi:96),96);

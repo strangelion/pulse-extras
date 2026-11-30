@@ -8,6 +8,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <stdint.h>
+#include <math.h>
 typedef HRESULT (WINAPI *PulseD2DCreate)(D2D1_FACTORY_TYPE,REFIID,const D2D1_FACTORY_OPTIONS *,void **);
 typedef HRESULT (WINAPI *PulseDWCreate)(DWRITE_FACTORY_TYPE,REFIID,IUnknown **);
 typedef struct {
@@ -17,10 +18,13 @@ typedef struct {
     ID2D1SolidColorBrush *brush;
     IDWriteFactory *writer;
     IDWriteTextFormat *format;
-    int height,failed,active;
+    int height,failed,active,scene_failed;
+    struct {float c,r0,r1,start,sweep;ID2D1PathGeometry *path;} sectors[64];
+    unsigned sector_next;
 } PulseD2D;
 static inline void pulse_d2d_dispose(PulseD2D *d) {
     if(d->active&&d->target)ID2D1DCRenderTarget_EndDraw(d->target,NULL,NULL);
+    for(unsigned i=0;i<64;i++)if(d->sectors[i].path)ID2D1PathGeometry_Release(d->sectors[i].path);
     if(d->format)IDWriteTextFormat_Release(d->format);
     if(d->brush)ID2D1SolidColorBrush_Release(d->brush);
     if(d->target)ID2D1DCRenderTarget_Release(d->target);
@@ -66,16 +70,22 @@ static inline int pulse_d2d_begin(PulseD2D *d,HDC dc,int w,int h,int font_height
     if(!d->format||d->height!=font_height){
         if(d->format){IDWriteTextFormat_Release(d->format);d->format=NULL;}
         if(FAILED(IDWriteFactory_CreateTextFormat(d->writer,L"Segoe UI",NULL,DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)font_height,L"",&d->format)))goto failed;
+            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)font_height,L"en-US",&d->format)))goto failed;
         if(FAILED(IDWriteTextFormat_SetTextAlignment(d->format,DWRITE_TEXT_ALIGNMENT_CENTER))||
            FAILED(IDWriteTextFormat_SetParagraphAlignment(d->format,DWRITE_PARAGRAPH_ALIGNMENT_CENTER))||
            FAILED(IDWriteTextFormat_SetWordWrapping(d->format,DWRITE_WORD_WRAPPING_NO_WRAP)))goto failed;
+        IDWriteInlineObject *ellipsis=NULL;
+        DWRITE_TRIMMING trim={DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+        if(SUCCEEDED(IDWriteFactory_CreateEllipsisTrimmingSign(d->writer,d->format,&ellipsis))){
+            (void)IDWriteTextFormat_SetTrimming(d->format,&trim,ellipsis);
+            IDWriteInlineObject_Release(ellipsis);
+        }
         d->height=font_height;
     }
     RECT bounds={0,0,w,h};
     GdiFlush();
     if(FAILED(ID2D1DCRenderTarget_BindDC(d->target,dc,&bounds)))goto failed;
-    ID2D1DCRenderTarget_BeginDraw(d->target);d->active=1;
+    ID2D1DCRenderTarget_BeginDraw(d->target);d->active=1;d->scene_failed=0;
     return 1;
 failed:
     pulse_d2d_dispose(d);d->failed=1;return 0;
@@ -84,7 +94,7 @@ static inline int pulse_d2d_end(PulseD2D *d) {
     if(!d->active)return 0;
     d->active=0;
     HRESULT hr=ID2D1DCRenderTarget_EndDraw(d->target,NULL,NULL);
-    if(SUCCEEDED(hr))return 1;
+    if(SUCCEEDED(hr)&&!d->scene_failed)return 1;
     /* No repeated device creation in a failing window. Next window retries. */
     pulse_d2d_dispose(d);d->failed=1;return 0;
 }
@@ -124,5 +134,53 @@ static inline void pulse_d2d_push_clip(PulseD2D *d,RECT box) {
 }
 static inline void pulse_d2d_pop_clip(PulseD2D *d) {
     ID2D1RenderTarget_PopAxisAlignedClip((ID2D1RenderTarget *)d->target);
+}
+/* Native vector arc geometry, not polygon approximations. Immutable paths
+ * are cached by complete geometry key in a bounded FIFO. */
+static inline D2D1_POINT_2F pulse_d2d_polar(float c,float r,float degrees) {
+    float a=degrees*.017453292519943295f;
+    return (D2D1_POINT_2F){c+r*cosf(a),c+r*sinf(a)};
+}
+static inline void pulse_d2d_disk(PulseD2D *d,float c,float r,COLORREF color,float stroke) {
+    if(r<=0)return;
+    D2D1_ELLIPSE ellipse={{c,c},r,r};
+    ID2D1Brush *brush=pulse_d2d_brush(d,color);
+    ID2D1RenderTarget *target=(ID2D1RenderTarget *)d->target;
+    if(stroke>0)ID2D1RenderTarget_DrawEllipse(target,&ellipse,brush,stroke,NULL);
+    else ID2D1RenderTarget_FillEllipse(target,&ellipse,brush);
+}
+static inline void pulse_d2d_line(PulseD2D *d,D2D1_POINT_2F a,D2D1_POINT_2F b,COLORREF color,float width) {
+    ID2D1RenderTarget_DrawLine((ID2D1RenderTarget *)d->target,a,b,pulse_d2d_brush(d,color),width,NULL);
+}
+static inline void pulse_d2d_sector(PulseD2D *d,float c,float r0,float r1,float start,float sweep,COLORREF color) {
+    if(!isfinite(c)||!isfinite(r0)||!isfinite(r1)||!isfinite(start)||!isfinite(sweep)||
+       r0<0||r1<=r0||sweep<=0||sweep>=360)return;
+    ID2D1PathGeometry *path=NULL;
+    for(unsigned i=0;i<64;i++){
+        if(d->sectors[i].path&&d->sectors[i].c==c&&d->sectors[i].r0==r0&&d->sectors[i].r1==r1&&
+           d->sectors[i].start==start&&d->sectors[i].sweep==sweep){path=d->sectors[i].path;break;}
+    }
+    if(!path){
+        ID2D1GeometrySink *sink=NULL;
+        if(FAILED(ID2D1Factory_CreatePathGeometry(d->factory,&path))){d->scene_failed=1;return;}
+        if(FAILED(ID2D1PathGeometry_Open(path,&sink))){ID2D1PathGeometry_Release(path);d->scene_failed=1;return;}
+        D2D1_ARC_SIZE size=sweep>180?D2D1_ARC_SIZE_LARGE:D2D1_ARC_SIZE_SMALL;
+        D2D1_ARC_SEGMENT outer={pulse_d2d_polar(c,r1,start+sweep),{r1,r1},0,D2D1_SWEEP_DIRECTION_CLOCKWISE,size};
+        ID2D1GeometrySink_BeginFigure(sink,pulse_d2d_polar(c,r1,start),D2D1_FIGURE_BEGIN_FILLED);
+        ID2D1GeometrySink_AddArc(sink,&outer);
+        ID2D1GeometrySink_AddLine(sink,pulse_d2d_polar(c,r0,start+sweep));
+        if(r0>0){
+            D2D1_ARC_SEGMENT inner={pulse_d2d_polar(c,r0,start),{r0,r0},0,D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,size};
+            ID2D1GeometrySink_AddArc(sink,&inner);
+        }
+        ID2D1GeometrySink_EndFigure(sink,D2D1_FIGURE_END_CLOSED);
+        HRESULT hr=ID2D1GeometrySink_Close(sink);ID2D1GeometrySink_Release(sink);
+        if(FAILED(hr)){ID2D1PathGeometry_Release(path);d->scene_failed=1;return;}
+        unsigned i=d->sector_next++%64u;
+        if(d->sectors[i].path)ID2D1PathGeometry_Release(d->sectors[i].path);
+        d->sectors[i].path=path;d->sectors[i].c=c;d->sectors[i].r0=r0;d->sectors[i].r1=r1;
+        d->sectors[i].start=start;d->sectors[i].sweep=sweep;
+    }
+    ID2D1RenderTarget_FillGeometry((ID2D1RenderTarget *)d->target,(ID2D1Geometry *)path,pulse_d2d_brush(d,color),NULL);
 }
 #endif

@@ -5,6 +5,12 @@
 #include <stdint.h>
 #define PULSE_RENDER_BITMAP_BUDGET (20u*1024u*1024u)
 #define PULSE_RENDER_MAX_DIMENSION 4096u
+/* Cap CPU-rendered animations at 100 Hz; WM_TIMER cannot promise vsync. */
+static inline uint32_t pulse_render_interval(uint32_t hz) {
+    if(hz<30||hz>1000)return 16;
+    uint32_t ms=1000u/hz;
+    return ms<10?10:ms>33?33:ms;
+}
 typedef enum {
     PULSE_RENDER_GDI=0,PULSE_RENDER_D2D=1,PULSE_RENDER_DCOMP=2,PULSE_RENDER_VULKAN=3
 } PulseRenderBackend;

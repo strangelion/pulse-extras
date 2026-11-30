@@ -117,10 +117,15 @@ int main(void) {
         RECT box={4,4,32,32};
         pulse_d2d_round(d,box,4,RGB(240,20,20),0);
         pulse_d2d_text(d,L"Test",(RECT){40,40,120,90},RGB(255,255,255));
+        pulse_d2d_sector(d,65,30,50,0,90,RGB(20,230,40));
+        unsigned next=d->sector_next;
+        pulse_d2d_sector(d,65,30,50,0,90,RGB(20,230,40));
+        CHECK(d->sector_next==next&&next==1);
         CHECK(pulse_d2d_end(d));
         GdiFlush();
         CHECK((cached->color.pixels[0]&0xffffffu)==0x0c2238u);
         CHECK((cached->color.pixels[16u*(unsigned)cached->color.width+16u]&0xffffffu)==0xf01414u);
+        CHECK((cached->color.pixels[90u*(unsigned)cached->color.width+95u]&0xffffffu)==0x14e628u);
         puts("Direct2D DC + DirectWrite fixture rendered");
     }else puts("Direct2D DC unavailable; exercising GDI fallback");
     HFONT cached_font=shelf_paint_font(&p,cache_window,14);CHECK(cached_font!=NULL);

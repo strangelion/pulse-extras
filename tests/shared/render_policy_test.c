@@ -5,6 +5,8 @@
 #endif
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void) {
+    CHECK(pulse_render_interval(0)==16&&pulse_render_interval(60)==16);
+    CHECK(pulse_render_interval(120)==10&&pulse_render_interval(30)==33);
     PulseRenderRequest r={0};
     CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
     r.ready=PULSE_RENDER_READY_D2D;

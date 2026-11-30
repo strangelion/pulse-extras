@@ -65,3 +65,5 @@ Independent settings and gesture acceptance (NOT RUN in real Pulse): verify open
 Rendering cache acceptance: exercise native fixture reuse, rejected oversized buffers, padded mask stride, nested paint, shrink after large-to-small transition and deferred retirement; installed-host checks must separately record actual frame timing, GDI count and working set across repeated wheel/island cycles at 100/150/200% DPI, high contrast, reduced motion and fallback. A green fixture is not a GPU or installed-host acceptance claim.
 
 R0 gates: portable renderer policy fixture, explicit system-loader diagnostic (missing Vulkan is not a failure), cache byte/peak/frame counters and existing native lifecycle checks. Loader availability is not device readiness. Direct2D/DirectWrite, DirectComposition, Vulkan device/interop and installed-host measurement remain NOT RUN.
+
+R1 wheel gates: actual DC sector pixel, cached geometry reuse, label clipping/trimming, high contrast and GDI fallback; monitor interval arithmetic tested, installed-host pacing/visual validation remains NOT RUN.

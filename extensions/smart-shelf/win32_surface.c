@@ -54,7 +54,8 @@ static POINT point_at(float c,float r,float deg) {
     const double rad=(double)deg*0.017453292519943295;
     return (POINT){(LONG)lround(c+r*cos(rad)),(LONG)lround(c+r*sin(rad))};
 }
-static void disk(HDC dc,float c,float r,COLORREF color) {
+static void disk(PulseD2D *d,HDC dc,float c,float r,COLORREF color) {
+    if(d){pulse_d2d_disk(d,c,r,color,0);return;}
     HBRUSH brush=CreateSolidBrush(color);
     if (!brush) return;
     HGDIOBJ old=SelectObject(dc,brush);
@@ -62,7 +63,8 @@ static void disk(HDC dc,float c,float r,COLORREF color) {
     Ellipse(dc,(int)(c-r),(int)(c-r),(int)ceilf(c+r),(int)ceilf(c+r));
     SelectObject(dc,pen); SelectObject(dc,old); DeleteObject(brush);
 }
-static void sector(HDC dc,float c,float r0,float r1,const Slot *s,COLORREF color) {
+static void sector(PulseD2D *d,HDC dc,float c,float r0,float r1,const Slot *s,COLORREF color) {
+    if(d){pulse_d2d_sector(d,c,r0,r1,s->start_deg,s->sweep_deg,color);return;}
     POINT pts[258];
     unsigned n=(unsigned)ceilf(s->sweep_deg/1.5f);
     if (n<1 || n>128) return;
@@ -78,9 +80,10 @@ static int valid_slot(const Frame *f,int i) {
     return i==CENTER || (i>=0 && (uint32_t)i<f->inner_count) ||
         (i>=N && (uint32_t)(i-N)<f->outer_count);
 }
-static void label(HDC dc,float c,float radius,const Slot *s,int active,int half_width,int half_height,COLORREF color) {
+static void label(PulseD2D *d,HDC dc,float c,float radius,const Slot *s,int active,int half_width,int half_height,COLORREF color) {
     POINT p=point_at(c,radius,s->center_deg);
     RECT box={p.x-half_width,p.y-half_height,p.x+half_width,p.y+half_height};
+    if(d){pulse_d2d_text(d,s->label,box,active?color:RGB(155,161,171));return;}
     SetTextColor(dc,active?color:RGB(155,161,171));
     DrawTextW(dc,s->label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
 }
@@ -103,14 +106,8 @@ static void publish_access(Surface *s,HWND w) {
     }
     shelf_access_publish(s->access,w,s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf wheel",children,count);
 }
-static void paint(Surface *s,HWND w) {
-    PAINTSTRUCT ps; HDC dc=BeginPaint(w,&ps);
-    if(!dc) return;
+static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
     const Frame *f=&s->frame;
-    ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
-    if(buffer.skip){EndPaint(w,&ps);return;}
-    dc=buffer.dc;
-    int q=buffer.scale;
     float c=f->width*0.5f*q;
     BOOL high=FALSE; HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)) high=(hc.dwFlags&HCF_HIGHCONTRASTON)!=0;
@@ -119,9 +116,11 @@ static void paint(Surface *s,HWND w) {
     COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):shelf_accent(s->visual);
     COLORREF inactive=high?GetSysColor(COLOR_BTNFACE):RGB(49,55,66);
     RECT bounds={0,0,f->width*q,f->height*q};
-    HBRUSH base_brush=CreateSolidBrush(outer);
-    if(base_brush) {FillRect(dc,&bounds,base_brush);DeleteObject(base_brush);}
-    disk(dc,c,(f->outer_radius*q),outer); disk(dc,c,(f->split_radius*q),inner);
+    if(d)pulse_d2d_clear(d,outer);
+    else {HBRUSH base_brush=CreateSolidBrush(outer);
+        if(base_brush){FillRect(dc,&bounds,base_brush);DeleteObject(base_brush);}
+    }
+    disk(d,dc,c,(f->outer_radius*q),outer); disk(d,dc,c,(f->split_radius*q),inner);
     for(int i=0;i<CENTER;i++) {
         if(!valid_slot(f,i)) continue;
         const Slot *slot=&f->slots[i];
@@ -131,16 +130,26 @@ static void paint(Surface *s,HWND w) {
         COLORREF col=!slot->enabled?inactive:high?(s->hover==i?selected:normal):shelf_blend(normal,selected,s->hover_weights[i]);
         if(!high&&s->pressed==i&&slot->enabled) col=shelf_blend(col,RGB(24,43,64),0.22f);
         /* The base disks already cover unchanged enabled sectors. */
-        if(col!=normal)sector(dc,c,r0,r1,slot,col);
+        if(col!=normal)sector(d,dc,c,r0,r1,slot,col);
         // Decorative highlight breathes with the spring; sector hit geometry is unchanged.
         if(!high&&s->visual.effect&&s->hover==i&&slot->enabled&&s->hover_track.active) {
             float inset=fminf((r1-r0)*0.22f,(float)(shelf_dpi_scale(w,5)*q));
-            sector(dc,c,r0+inset,r1-inset,slot,shelf_blend(col,RGB(210,230,255),shelf_spring_glow(s->hover_track.current)*.38f));
+            sector(d,dc,c,r0+inset,r1-inset,slot,shelf_blend(col,RGB(210,230,255),shelf_spring_glow(s->hover_track.current)*.38f));
         }
     }
     COLORREF center=high?GetSysColor(COLOR_BTNFACE):RGB(34,43,56);
-    disk(dc,c,(f->center_radius*q),high?(s->hover==CENTER?selected:center):shelf_blend(center,selected,s->hover_weights[CENTER]));
-    if(f->separators) {
+    disk(d,dc,c,(f->center_radius*q),high?(s->hover==CENTER?selected:center):shelf_blend(center,selected,s->hover_weights[CENTER]));
+    if(f->separators&&d){
+        COLORREF ink=RGB(132,151,170);
+        for(int i=0;i<CENTER;i++)if(valid_slot(f,i)){
+            float r0=i<N?f->center_radius*q:f->split_radius*q;
+            float r1=i<N?f->split_radius*q:f->outer_radius*q;
+            pulse_d2d_line(d,pulse_d2d_polar(c,r0,f->slots[i].start_deg),
+                pulse_d2d_polar(c,r1,f->slots[i].start_deg),ink,(float)q);
+        }
+        pulse_d2d_disk(d,c,f->split_radius*q,ink,(float)q);
+        pulse_d2d_disk(d,c,f->center_radius*q,ink,(float)q);
+    }else if(f->separators) {
         HPEN pen=CreatePen(PS_SOLID,q,high?GetSysColor(COLOR_WINDOWTEXT):RGB(132,151,170));
         if(pen) {
             HGDIOBJ old=SelectObject(dc,pen),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
@@ -155,9 +164,6 @@ static void paint(Surface *s,HWND w) {
             SelectObject(dc,brush); SelectObject(dc,old); DeleteObject(pen);
         }
     }
-    SetBkMode(dc,TRANSPARENT);
-    HFONT scaled_font=shelf_paint_font(&buffer,w,14);
-    HGDIOBJ font=SelectObject(dc,scaled_font?(HGDIOBJ)scaled_font:GetStockObject(DEFAULT_GUI_FONT));
     for(int i=0;i<CENTER;i++) if(valid_slot(f,i)) {
         float r=i<N?((f->center_radius*q)+(f->split_radius*q))*0.5f:((f->split_radius*q)+(f->outer_radius*q))*0.5f;
         float chord=r*sinf(f->slots[i].sweep_deg*0.00872664626f);
@@ -170,14 +176,36 @@ static void paint(Surface *s,HWND w) {
         int hh=(shelf_dpi_scale(w,11)*q);
         if(hw<4) hw=4;
         COLORREF color=high?GetSysColor(s->hover==i?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT):RGB(245,248,255);
-        label(dc,c,r,&f->slots[i],high||f->slots[i].enabled!=0,hw,hh,color);
+        label(d,dc,c,r,&f->slots[i],high||f->slots[i].enabled!=0,hw,hh,color);
     }
     if(high) {
         RECT box={(LONG)(c-(f->center_radius*q)),(LONG)(c-(f->center_radius*q)),(LONG)(c+(f->center_radius*q)),(LONG)(c+(f->center_radius*q))};
         SetTextColor(dc,GetSysColor(s->hover==CENTER?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT));
         DrawTextW(dc,f->slots[CENTER].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    } else label(dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),RGB(245,248,255));
-    SelectObject(dc,font);
+    } else label(d,dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),RGB(245,248,255));
+}
+
+static void paint(Surface *s,HWND w) {
+    PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
+    if(!dc)return;
+    const Frame *f=&s->frame;
+    ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
+    if(buffer.skip){EndPaint(w,&ps);return;}
+    dc=buffer.dc;int q=buffer.scale,drawn=0;
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
+    if(buffer.cache&&!high&&!GetSystemMetrics(SM_REMOTESESSION)&&s->layer_mode!=2){
+        PulseD2D *d=&buffer.cache->d2d;
+        if(pulse_d2d_begin(d,dc,f->width*q,f->height*q,shelf_dpi_scale(w,14)*q)){
+            wheel_scene(s,w,dc,q,d);drawn=pulse_d2d_end(d);
+        }
+    }
+    if(!drawn){
+        SetBkMode(dc,TRANSPARENT);
+        HFONT font=shelf_paint_font(&buffer,w,14);
+        HGDIOBJ old=SelectObject(dc,font?(HGDIOBJ)font:GetStockObject(DEFAULT_GUI_FONT));
+        wheel_scene(s,w,dc,q,NULL);SelectObject(dc,old);
+    }
     shelf_present(&buffer,w,f->width,1,(BYTE)s->layer_alpha,&s->layer_mode);EndPaint(w,&ps);publish_access(s,w);
 }
 
@@ -203,7 +231,7 @@ static void hover(Surface *s,HWND w,int i) {
     s->hover=i;
     shelf_snap(&s->hover_track,0.0f);
     shelf_retarget_mode(&s->hover_track,1.0f,now,shelf_duration(s->visual,s->visual.effect?200:90),shelf_visual_motion(s->visual),s->visual.effect!=0);
-    if(s->hover_track.active&&!SetTimer(w,WHEEL_TIMER,16,NULL)) shelf_snap(&s->hover_track,1.0f);
+    if(s->hover_track.active&&!SetTimer(w,WHEEL_TIMER,shelf_frame_interval(w),NULL)) shelf_snap(&s->hover_track,1.0f);
     sample_hover(s,now);InvalidateRect(w,NULL,FALSE);
 }
 static void cycle(Surface *s,HWND w,int delta) {
@@ -281,7 +309,7 @@ static void dismiss(Surface *s,HWND w) {
     if(GetCapture()==w) ReleaseCapture();
     shelf_snap(&s->exit_track,shelf_opacity_progress(s->visual,s->layer_alpha));
     shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
-    if(!s->exit_track.active||!SetTimer(w,WHEEL_TIMER,16,NULL)) {DestroyWindow(w);return;}
+    if(!s->exit_track.active||!SetTimer(w,WHEEL_TIMER,shelf_frame_interval(w),NULL)) {DestroyWindow(w);return;}
     animate(s,w);
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
@@ -394,7 +422,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
             if(s->visual.confirm>=2||held)shelf_confirm_start(&s->auto_state,GetTickCount64(),p.x,p.y);
         }
     }
-    if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&SetTimer(w,WHEEL_TIMER,16,NULL))animate(s,w);
+    if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&SetTimer(w,WHEEL_TIMER,shelf_frame_interval(w),NULL))animate(s,w);
     else {s->auto_state.armed=0;s->layer_alpha=shelf_alpha(s->visual,1.0f);InvalidateRect(w,NULL,FALSE);}
     if(s->window==w)UpdateWindow(w);
     return s->window!=NULL;
