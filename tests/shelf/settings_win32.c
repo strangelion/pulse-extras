@@ -16,7 +16,7 @@ static void called(void *user,uint32_t index){*(uint32_t *)user=index;}
 int main(void){
     HDESK desktop=CreateDesktopW(L"PulseShelfSettingsFixture",NULL,NULL,0,DESKTOP_CREATEWINDOW|DESKTOP_READOBJECTS|DESKTOP_WRITEOBJECTS|DESKTOP_SWITCHDESKTOP,NULL);
     CHECK(desktop&&SetThreadDesktop(desktop));
-    DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS),warm=0;
     for(int i=0;i<16;i++){
         uint32_t result=0;
         Settings s={.user=&result,.callback=called};
@@ -35,8 +35,19 @@ int main(void){
         shelf_settings_label(&s,8,label,sizeof(label)-1,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(808,BN_CLICKED),(LPARAM)s.controls[8]);
         CHECK(result==1);
+        HFONT owned=s.font;
+        CHECK(owned&&GetObjectType(owned)==OBJ_FONT);
         CHECK(shelf_settings_close(&s)&&!s.window&&!s.callback&&!s.font);
+        GdiFlush();
+        CHECK(GetObjectType(owned)==0);
+        DWORD current=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        printf("settings cycle=%d GDI before=%lu current=%lu\n",i+1,(unsigned long)before,(unsigned long)current);
+        /* Native controls can initialize process-lifetime system caches.
+         * Separate warm-up from sustained growth; also verify each owned
+         * font was actually deleted, not merely cleared from Settings. */
+        if(i==3)warm=current;
+        if(i>3)CHECK(current<=warm+8);
     }
-    CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=before+8);
+    CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=warm+8);
     return 0;
 }

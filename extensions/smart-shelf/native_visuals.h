@@ -25,6 +25,15 @@ static inline int shelf_valid_chord(uint32_t key,uint32_t mods) {
     return mods<=7&&(mods&3)!=0&&(key==VK_SPACE||(key>='A'&&key<='Z')||(key>='0'&&key<='9')||(key>=VK_F1&&key<=VK_F24));
 }
 static inline float shelf_unit(float x) { return x<0?0:x>1?1:x; }
+static inline float shelf_smooth(float p) {
+    p=shelf_unit(p);return p*p*(3.0f-2.0f*p);
+}
+/* A periodic indicator must return to its initial position before restarting,
+ * rather than jumping across the island at the end of every cycle. */
+static inline float shelf_pulse(float p) {
+    float wave=sinf(3.14159265358979323846f*shelf_unit(p));
+    return wave*wave;
+}
 static inline void shelf_snap(ShelfTrack *t,float value) {
     t->from=value;t->current=value;t->target=value;t->active=0;
     t->velocity=0;t->initial_velocity=0;t->spring=0;t->duration_ms=0;
@@ -67,6 +76,8 @@ static inline float shelf_spring_glow(float p) {
 static inline void shelf_retarget_mode(ShelfTrack *t,float target,uint64_t now,uint32_t duration,int enabled,int spring) {
     (void)shelf_advance(t,now,duration);
     if(!enabled||!duration||(t->current==target&&fabsf(t->velocity)<.00001f)) {shelf_snap(t,target);return;}
+    /* Repeated input notifications must not keep resetting the deadline. */
+    if(t->active&&t->target==target&&t->spring==(uint32_t)(spring!=0)&&t->duration_ms==duration)return;
     float v=t->velocity;
     if(v>.02f)v=.02f;
     if(v<-.02f)v=-.02f;
@@ -142,7 +153,13 @@ static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float 
         }
         int first=(int)floorf(small),last=(int)ceilf(large);
         uint32_t *row=pixels+(size_t)y*(size_t)width;
-        for(int x=0;x<width;x++){
+        /* Most pixels lie in the fully opaque interior. Avoid per-pixel
+         * coverage work and branch decisions there. */
+        int left=last<0?0:last>width/2?width/2:last;
+        int right=width-left;
+        for(int x=left;x<right;x++)row[x]|=0xff000000u;
+        for(int n=0;n<2*left;n++){
+            int x=n<left?n:width-1-(n-left);
             int d=x<width-1-x?x:width-1-x;
             if(d<first){row[x]=0;continue;}
             if(d>=last){row[x]|=0xff000000u;continue;}

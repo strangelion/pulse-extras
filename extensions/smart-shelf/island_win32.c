@@ -237,7 +237,7 @@ static void paint(Island *s,HWND w) {
     RECT top=rc;top.bottom=(scaled(w,42)*q);
     COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):RGB(240,244,250);
     if(!high&&s->count_track.active){
-        float p=shelf_unit(s->count_track.current);
+        float p=shelf_smooth(s->count_track.current);
         RECT previous=top;previous.top-=(int)((scaled(w,8)*q)*p);previous.bottom=previous.top+top.bottom;
         swprintf(text,128,L"%ls  |  %u items",status,s->previous_count);
         SetTextColor(dc,shelf_blend(background,ink,1.0f-p));
@@ -262,7 +262,7 @@ static void paint(Island *s,HWND w) {
         RECT line={(scaled(w,18)*q),(scaled(w,37)*q),rc.right-(scaled(w,18)*q),(scaled(w,40)*q)};
         if(s->task_active) {
             int span=line.right-line.left, segment=span/4;
-            int start=(int)((float)(span-segment)*shelf_unit(s->task_phase.current));
+            int start=(int)((float)(span-segment)*shelf_pulse(s->task_phase.current));
             line.left+=start;line.right=line.left+segment;
         }
         HBRUSH bar=CreateSolidBrush(shelf_blend(background,color,s->drag_active||s->task_active?1.0f:0.3f+0.7f*s->feedback_track.current));
@@ -272,7 +272,7 @@ static void paint(Island *s,HWND w) {
         uint32_t selected=s->count_track.active&&s->count_track.current<.5f?s->previous_selected:s->shown_selected;
         swprintf(text,128,L"%u selected  |  %ls",selected,s->drag_ready?L"Drag selection out":s->target&&s->drop_ready?L"Drop files to tray":L"Drop unavailable");
         RECT info=rc;info.top=(scaled(w,42)*q);info.bottom=(scaled(w,84)*q);
-        if(!high)SetTextColor(dc,shelf_blend(background,ink,shelf_unit((s->expansion.current-.15f)/.65f)));
+        if(!high)SetTextColor(dc,shelf_blend(background,ink,shelf_smooth((s->expansion.current-.15f)/.65f)));
         DrawTextW(dc,text,-1,&info,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         if(rc.bottom>=(scaled(w,112)*q)) {
             RECT actions=rc;actions.top=(scaled(w,84)*q);
@@ -285,7 +285,7 @@ static void paint(Island *s,HWND w) {
                 for(int n=0;n<2;n++){
                     RECT box=n?right:left;
                     if(box.bottom<=box.top||box.right<=box.left)continue;
-                    float a=shelf_unit((s->expansion.current-.60f)/.40f);
+                    float a=shelf_smooth((s->expansion.current-.60f)/.40f);
                     HBRUSH brush=CreateSolidBrush(shelf_blend(background,shelf_blend(background,accent,s->focus_part==(uint32_t)(n+1)?.52f:.20f),a));
                     if(brush){
                         HGDIOBJ old_brush=SelectObject(dc,brush),pen=SelectObject(dc,GetStockObject(NULL_PEN));

@@ -28,6 +28,20 @@ static void set_font(Settings *s){
     if(s->font)DeleteObject(s->font);
     s->font=fresh;
 }
+/* WM_DESTROY runs before the child HWNDs are destroyed. Detach the owned
+ * font from every control before deleting it; WM_NCDESTROY is a fallback
+ * for partially constructed windows. Never delete the stock font. */
+static void release_font(Settings *s){
+    if(!s->font)return;
+    WPARAM stock=(WPARAM)GetStockObject(DEFAULT_GUI_FONT);
+    HWND fixed[]={s->navigation,s->heading,s->status};
+    for(unsigned k=0;k<sizeof(fixed)/sizeof(fixed[0]);k++)
+        if(fixed[k]&&IsWindow(fixed[k]))SendMessageW(fixed[k],WM_SETFONT,stock,FALSE);
+    for(unsigned k=0;k<SETTINGS_COUNT;k++)
+        if(s->controls[k]&&IsWindow(s->controls[k]))SendMessageW(s->controls[k],WM_SETFONT,stock,FALSE);
+    GdiFlush();
+    if(DeleteObject(s->font))s->font=NULL;
+}
 static void layout(Settings *s){
     HWND w=s->window;RECT rc;
     if(!w||!GetClientRect(w,&rc))return;
@@ -99,12 +113,14 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             break;
         }
         case WM_CLOSE:DestroyWindow(w);return 0;
+        case WM_DESTROY:release_font(s);break;
         case WM_NCDESTROY:
+            release_font(s);
             RemoveWindowSubclass(w,settings_proc,id);
             s->window=NULL;s->navigation=NULL;s->heading=NULL;s->status=NULL;
             s->callback=NULL;s->user=NULL;s->closing=0;
             for(unsigned k=0;k<SETTINGS_COUNT;k++)s->controls[k]=NULL;
-            if(s->font){DeleteObject(s->font);s->font=NULL;}
+            if(s->font&&DeleteObject(s->font))s->font=NULL;
             break;
         default:break;
     }

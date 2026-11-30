@@ -50,6 +50,13 @@ int main(void) {
     CHECK(shelf_advance(&track,370,210)&&!track.active&&track.current==0.0f);
     shelf_retarget(&track,1.0f,400,210,0);
     CHECK(!track.active&&track.current==1.0f);
+    ShelfTrack stable={0};
+    shelf_retarget(&stable,1.0f,100,200,1);
+    shelf_retarget(&stable,1.0f,180,200,1);
+    CHECK(stable.start_ms==100&&stable.active);
+    CHECK(shelf_advance(&stable,300,200)&&!stable.active&&stable.current==1.0f);
+    CHECK(shelf_smooth(0)==0&&shelf_smooth(1)==1&&shelf_smooth(.5f)==.5f);
+    CHECK(shelf_pulse(0)==0&&shelf_pulse(1)<.00001f&&shelf_pulse(.5f)>.999f);
     ShelfTrack spring={0};
     shelf_retarget_mode(&spring,1.0f,1000,320,1,1);
     CHECK(spring.active&&spring.spring);
