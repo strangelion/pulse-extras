@@ -23,7 +23,8 @@ class ScopeTests(unittest.TestCase):
 
     def test_render_scope_current_consumers(self):
         for path in ("shared/render/policy.h", "shared/render/probe_win32.h",
-                     "shared/render/d2d_win32.h", "tests/shared/render_policy_test.c"):
+                     "shared/render/d2d_win32.h", "shared/render/gpu_smoke_win32.h",
+                     "tests/shared/render_policy_test.c"):
             self.assertEqual(classify([path]), "shelf")
             self.assertEqual(classify([path, "extensions/smart-shelf/island_win32.c"]), "shelf")
             self.assertEqual(classify([path, "shared/companion/pet_surface_win32.c"]), "full")

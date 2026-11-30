@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <d3d11.h>
 #include <dxgi.h>
-#include <dcomp.h>
+#include <dxgi1_2.h>
 
 typedef struct {
     uint32_t d3d_hardware,d3d_warp,d3d_texture,dcomp_surface;
@@ -17,6 +17,23 @@ typedef struct {
 typedef HRESULT (WINAPI *PulseD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *PulseCompCreate)(IDXGIDevice *,REFIID,void **);
+/* IDCompositionDevice's C declaration in some MinGW headers omits the
+ * inherited IUnknown slots. Describe only the documented COM ABI prefix
+ * used by this fixture, with explicit base slots and no C++ dependency. */
+typedef struct PulseCompDevice PulseCompDevice;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(PulseCompDevice *,REFIID,void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(PulseCompDevice *);
+    ULONG (STDMETHODCALLTYPE *Release)(PulseCompDevice *);
+    HRESULT (STDMETHODCALLTYPE *Commit)(PulseCompDevice *);
+    HRESULT (STDMETHODCALLTYPE *WaitForCommitCompletion)(PulseCompDevice *);
+    HRESULT (STDMETHODCALLTYPE *GetFrameStatistics)(PulseCompDevice *,void *);
+    HRESULT (STDMETHODCALLTYPE *CreateTargetForHwnd)(PulseCompDevice *,HWND,BOOL,void **);
+    HRESULT (STDMETHODCALLTYPE *CreateVisual)(PulseCompDevice *,void **);
+    HRESULT (STDMETHODCALLTYPE *CreateSurface)(PulseCompDevice *,UINT,UINT,DXGI_FORMAT,DXGI_ALPHA_MODE,IUnknown **);
+} PulseCompDeviceVtbl;
+struct PulseCompDevice {const PulseCompDeviceVtbl *lpVtbl;};
+_Static_assert(offsetof(PulseCompDeviceVtbl,CreateSurface)==8*sizeof(void *),"DirectComposition ABI prefix");
 static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
     static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
@@ -26,7 +43,7 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     ID3D11Device *device=NULL;ID3D11DeviceContext *ctx=NULL;
     ID3D11Texture2D *texture=NULL,*readback=NULL;
     ID3D11RenderTargetView *view=NULL;
-    IDXGIDevice *dxgi=NULL;IDCompositionDevice *comp=NULL;IDCompositionSurface *surface=NULL;
+    IDXGIDevice *dxgi=NULL;PulseCompDevice *comp=NULL;IUnknown *surface=NULL;
     PulseD3DCreate create=(PulseD3DCreate)(void *)GetProcAddress(d3d,"D3D11CreateDevice");
     if(!create)goto done;
     HRESULT hr=create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,NULL,0,
@@ -66,10 +83,8 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     if(SUCCEEDED(comp->lpVtbl->CreateSurface(comp,4,4,DXGI_FORMAT_B8G8R8A8_UNORM,
         DXGI_ALPHA_MODE_PREMULTIPLIED,&surface)))out->dcomp_surface=1;
 done:
-    /* dcomp.h's C interface uses IUnknown layout at its leading slots;
-     * release via the standard COM interface, independent of header style. */
-    if(surface)((IUnknown *)surface)->lpVtbl->Release((IUnknown *)surface);
-    if(comp)((IUnknown *)comp)->lpVtbl->Release((IUnknown *)comp);
+    if(surface)surface->lpVtbl->Release(surface);
+    if(comp)comp->lpVtbl->Release(comp);
     if(dxgi)dxgi->lpVtbl->Release(dxgi);
     if(view)view->lpVtbl->Release(view);
     if(readback)readback->lpVtbl->Release(readback);
