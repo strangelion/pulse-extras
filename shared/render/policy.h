@@ -220,7 +220,8 @@ static inline PulseMaterialVisual pulse_render_material(uint32_t palette,uint32_
     return v;
 }
 static inline uint32_t pulse_render_rgb_mix(uint32_t a,uint32_t b,float p){
-    if(p<=0)return a;if(p>=1)return b;
+    if(p<=0)return a;
+    if(p>=1)return b;
     uint32_t rgb=0;
     for(unsigned i=0;i<24;i+=8){
         float x=(float)((a>>i)&255u),y=(float)((b>>i)&255u);
@@ -233,7 +234,8 @@ static inline uint32_t pulse_render_rgb_luma(uint32_t c){
 }
 static inline PulseMaterialVisual pulse_render_material_sample(const PulseMaterialTransition *t,uint64_t now){
     float p=pulse_render_transition(now,t->start,t->duration);
-    if(p<=0)return t->from;if(p>=1)return t->to;
+    if(p<=0)return t->from;
+    if(p>=1)return t->to;
     PulseMaterialVisual a=t->from,b=t->to;
     PulseMaterialVisual v={pulse_render_rgb_mix(a.base,b.base,p),pulse_render_rgb_mix(a.accent,b.accent,p),
         pulse_render_rgb_mix(a.ink,b.ink,p),a.top+(b.top-a.top)*p,a.bottom+(b.bottom-a.bottom)*p,
