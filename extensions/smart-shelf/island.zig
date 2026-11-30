@@ -52,6 +52,7 @@ pub const Island = extern struct {
     region_diameter: u32 = 0,
     resizing: u32 = 0,
     backdrop_requested: u32 = 0,
+    liquid_allowed: u32 = 0, // session-only, never serialized
     move_start: [2]i32 = @splat(0),
 
     pub fn open(self: *Island) bool {

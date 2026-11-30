@@ -75,7 +75,7 @@ static inline uint32_t pulse_render_gpu_samples(uint32_t w,uint32_t h,uint32_t q
 typedef enum {
     PULSE_MATERIAL_CLASSIC=0,PULSE_MATERIAL_MINIMAL=1,PULSE_MATERIAL_OUTLINE=2,
     PULSE_MATERIAL_GRADIENT=3,PULSE_MATERIAL_GLASS=4,PULSE_MATERIAL_ACRYLIC=5,
-    PULSE_MATERIAL_SYSTEM_ACRYLIC=6,PULSE_MATERIAL_SYSTEM_GLASS=7
+    PULSE_MATERIAL_SYSTEM_ACRYLIC=6,PULSE_MATERIAL_SYSTEM_GLASS=7,PULSE_MATERIAL_LIQUID=8
 } PulseMaterial;
 typedef struct {uint32_t base,accent,ink;} PulsePalette;
 static inline PulsePalette pulse_render_palette(uint32_t palette,uint32_t inherited) {

@@ -53,6 +53,7 @@ SHELF_RENDER_PATHS = frozenset({
     "shared/render/policy.h",
     "shared/render/window_win32.h",
     "shared/render/backdrop_win32.h",
+    "shared/render/liquid_win32.h",
     "shared/render/gpu_win32.h",
     "shared/render/composition_win32.h",
     "shared/render/probe_win32.h",

@@ -10,6 +10,7 @@
 #include <dxgi.h>
 #include <dxgi1_2.h>
 #include "d2d_win32.h"
+#include "liquid_win32.h"
 
 typedef struct {
     uint32_t d3d_hardware,d3d_warp,d3d_texture,dcomp_surface,d2d_gpu_texture,dcomp_draw,dcomp_commit;
@@ -17,12 +18,47 @@ typedef struct {
     uint32_t vk_instance_attempted,vk_enumerate_attempted,vk_device_attempted;
     uint32_t vk_instance,vk_physical,vk_graphics_queue,vk_device,vk_queue;
     uint32_t dcomp_hwnd,dcomp_update,dcomp_resize,dcomp_reattach;
+    uint32_t liquid_compiler,liquid_shader,liquid_distortion;
     uint32_t vk_external_memory_win32,vk_external_semaphore_win32;
 } PulseGpuSmoke;
 typedef HRESULT (WINAPI *PulseD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *PulseCompCreate)(IDXGIDevice *,REFIID,void **);
 #include "../shelf/composition_win32.h"
+/* Synthetic checker/ramp only; CI never captures a user desktop. */
+static inline void pulse_liquid_smoke(PulseGpuSmoke *out,ID3D11Device *device,ID3D11DeviceContext *ctx) {
+    HMODULE dll=LoadLibraryExW(L"d3dcompiler_47.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!dll)return;
+    out->liquid_compiler=GetProcAddress(dll,"D3DCompile")!=NULL;FreeLibrary(dll);
+    if(!out->liquid_compiler)return;
+    PulseLiquid l={0};ID3D11Texture2D *read=NULL;
+    uint32_t pixels[64*64];
+    for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++)pixels[y*64+x]=0xff000000u|(x*4u<<16)|(x*4u<<8)|x*4u;
+    if(!pulse_liquid_shaders(&l,device)||!pulse_liquid_allocate(&l,device,64,64,32,32))goto done;
+    ctx->lpVtbl->UpdateSubresource(ctx,(ID3D11Resource *)l.input,0,NULL,pixels,64*4,0);
+    PulseLiquidParams p={{32,32,12,0},{16,16,64,64},{64,64,0,0},{0,0,0,0}};
+    D3D11_TEXTURE2D_DESC desc={0};l.output->lpVtbl->GetDesc(l.output,&desc);
+    desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&read)))goto done;
+    unsigned baseline=0,warped=0;
+    for(int pass=0;pass<2;pass++){
+        p.shape[3]=pass?11.0f:0.0f;
+        if(!pulse_liquid_render(&l,device,ctx,&p))goto done;
+        ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)read,(ID3D11Resource *)l.output);
+        D3D11_MAPPED_SUBRESOURCE map={0};
+        if(FAILED(ctx->lpVtbl->Map(ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&map)))goto done;
+        const unsigned char *edge=(const unsigned char *)map.pData+16*map.RowPitch+2*4;
+        const unsigned char *center=(const unsigned char *)map.pData+16*map.RowPitch+16*4;
+        int ok=edge[3]==255&&center[3]==255&&center[0]>=120&&center[0]<=136;
+        if(pass)warped=edge[0];else baseline=edge[0];
+        ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
+        if(!ok)goto done;
+    }
+    out->liquid_shader=1;out->liquid_distortion=warped>baseline+4;
+done:
+    if(read)read->lpVtbl->Release(read);
+    pulse_liquid_dispose(&l);
+}
 static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
     static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
@@ -67,6 +103,7 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
         ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)readback,0);
     }
     if(!out->d3d_texture)goto done;
+    pulse_liquid_smoke(out,device,ctx);
     /* Reusable factory creates a DXGI-backed render target. Render directly
      * into the D3D texture and verify premultiplied BGRA by a fixture-only
      * staging readback. No GPU readback in the real shelf paint path. */

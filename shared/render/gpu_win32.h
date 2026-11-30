@@ -6,6 +6,7 @@
 #include "composition_win32.h"
 #include "d2d_win32.h"
 #include "policy.h"
+#include "liquid_win32.h"
 typedef HRESULT (WINAPI *ShelfD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *ShelfCompCreate)(IDXGIDevice *,REFIID,void **);
@@ -18,11 +19,13 @@ typedef struct {
     ID3D11Texture2D *texture,*mips;
     ID3D11ShaderResourceView *mip_view;
     PulseD2D vector;
+    PulseLiquid liquid;
     UINT width,height,scale,mip_supported;
     uint64_t texture_allocations,surface_allocations,presentations;
 } ShelfGpu;
 static inline void shelf_gpu_release(ShelfGpu *g) {
     pulse_comp_detach(&g->presenter);
+    pulse_liquid_dispose(&g->liquid);
     pulse_d2d_dispose(&g->vector);
     if(g->mip_view)g->mip_view->lpVtbl->Release(g->mip_view);
     if(g->mips)g->mips->lpVtbl->Release(g->mips);
@@ -67,6 +70,7 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
     if(!capacity.width)return 0;
     UINT cw=capacity.width,ch=capacity.height;
     if(!g->texture||g->width!=cw||g->height!=ch||g->scale!=q){
+        pulse_liquid_bitmap_release(&g->liquid);
         pulse_d2d_release_target(&g->vector);
         if(g->mip_view){g->mip_view->lpVtbl->Release(g->mip_view);g->mip_view=NULL;}
         if(g->mips){g->mips->lpVtbl->Release(g->mips);g->mips=NULL;}
@@ -91,6 +95,9 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
         }
         g->width=cw;g->height=ch;g->scale=q;pulse_render_inc(&g->texture_allocations);
     }
+    if(pulse_liquid_enabled(g->presenter.window))
+        (void)pulse_liquid_prepare(&g->liquid,g->presenter.window,g->device,g->context,w,h,roundness,quality);
+    else if(g->liquid.dup||g->liquid.input)pulse_liquid_capture_release(&g->liquid);
     return pulse_d2d_gpu_begin(&g->vector,w*(int)q,h*(int)q,roundness*(int)q,alpha,font_height*(int)q);
 }
 static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
@@ -116,7 +123,8 @@ static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
 static inline uint32_t shelf_gpu_logical_bytes(const ShelfGpu *g) {
     uint32_t source=g->width*g->height*4u;
     uint32_t surface=source/(g->scale*g->scale);
-    return source+surface+(g->scale>1?source+source/4u+(g->scale==4?source/16u:0):0);
+    return source+surface+(g->scale>1?source+source/4u+(g->scale==4?source/16u:0):0)+
+        (g->liquid.iw*g->liquid.ih+g->liquid.ow*g->liquid.oh)*4u;
 }
 static inline DWORD shelf_render_window_style(void) {
     WCHAR value[2]={0};

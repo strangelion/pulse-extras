@@ -1052,6 +1052,7 @@ pub const Instance = struct {
     fn updateIsland(self: *Instance) void {
         self.island.task_active = @intFromBool(self.fileBusy());
         self.island.drag_ready = @intFromBool(self.evaluateAction(action_copy_path).enabled and self.selection.count == 1);
+        if (self.visual.island_style != 8) self.island.liquid_allowed = 0;
         self.island.visual = self.visual;
         self.island.count = @intCast(self.tray_view.items.len);
         self.island.selected = @intCast(self.selection.count);
@@ -1897,7 +1898,7 @@ pub const Instance = struct {
         }
         const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
         self.settings_window.label(settings_mod.status_index, status, true);
-        self.settings_window.appearance(&self.visual);
+        self.settings_window.appearance(&self.visual, self.island.liquid_allowed);
     }
 
     fn openSettingsWindow(self: *Instance) void {
@@ -2685,8 +2686,15 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.style_first and index < settings_mod.style_first + 8) {
+    if (index >= settings_mod.style_first and index < settings_mod.style_first + 9) {
         self.visual.island_style = index - settings_mod.style_first;
+        if (self.visual.island_style == 8) self.setStatus("真实折射需读取所在显示器桌面图像，仅保留 GPU 局部纹理，不保存、不上传；岛会被排除于系统捕获。请单独授权。");
+        self.refreshPanel();
+        return;
+    }
+    if (index == settings_mod.liquid_toggle and self.visual.island_style == 8) {
+        self.island.liquid_allowed = @intFromBool(self.island.liquid_allowed == 0);
+        self.setStatus(if (self.island.liquid_allowed != 0) "本次屏幕采样已授权；硬件不支持时回退" else "屏幕采样已撤销");
         self.refreshPanel();
         return;
     }

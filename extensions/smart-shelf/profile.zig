@@ -97,7 +97,7 @@ pub const Visual = extern struct {
     render_quality: u32 = 0,
 
     pub fn valid(self: Visual) bool {
-        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 3 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= 257 and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and self.island_style <= 7 and self.render_quality <= 4 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and validChord(self.hotkey_key, self.hotkey_mods);
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 3 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= 257 and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and self.island_style <= 8 and self.render_quality <= 4 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and validChord(self.hotkey_key, self.hotkey_mods);
     }
 
     pub fn validChord(key: u32, mods: u32) bool {

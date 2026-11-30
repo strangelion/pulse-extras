@@ -8,12 +8,12 @@ typedef void (*SettingsCallback)(void *,uint32_t);
 typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
-    HWND controls[41];uint32_t group,closing;
+    HWND controls[42];uint32_t group,closing,liquid_allowed;
 } Settings;
 int shelf_settings_open(Settings *);
 int shelf_settings_close(Settings *);
 void shelf_settings_label(Settings *,uint32_t,const unsigned char *,size_t,int);
-void shelf_settings_appearance(Settings *,const ShelfVisual *);
+void shelf_settings_appearance(Settings *,const ShelfVisual *,uint32_t);
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static void called(void *user,uint32_t index){*(uint32_t *)user=index;}
 int main(void){
@@ -43,7 +43,7 @@ int main(void){
         CHECK(s.group==4&&IsWindowVisible(s.controls[26])&&!IsWindowVisible(s.controls[8]));
         CHECK(SendMessageW(s.controls[26],CB_GETCOUNT,0,0)==10);
         ShelfVisual v={.island_position=8,.island_monitor=1,.island_palette=7,.island_style=5,.island_width=120,.island_height=90,.island_radius=20};
-        shelf_settings_appearance(&s,&v);
+        shelf_settings_appearance(&s,&v,0);
         CHECK(SendMessageW(s.controls[28],CB_GETCURSEL,0,0)==7);
         CHECK(SendMessageW(s.controls[29],CB_GETCURSEL,0,0)==5);
         CHECK(SendMessageW(s.controls[32],TBM_GETPOS,0,0)==120);
@@ -52,16 +52,21 @@ int main(void){
         SendMessageW(s.controls[26],CB_SETCURSEL,7,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(826,CBN_SELCHANGE),(LPARAM)s.controls[26]);
         CHECK(result==107);
-        v.island_position=9;shelf_settings_appearance(&s,&v);
+        v.island_position=9;shelf_settings_appearance(&s,&v,0);
         CHECK(IsWindowEnabled(s.controls[30]));
         SendMessageW(s.controls[30],TBM_SETPOS,TRUE,700);
         SendMessageW(s.window,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)s.controls[30]);
         CHECK(result==1700);
-        v.render_quality=4;v.island_style=7;shelf_settings_appearance(&s,&v);
+        v.render_quality=4;v.island_style=7;shelf_settings_appearance(&s,&v,0);
         CHECK(SendMessageW(s.controls[40],CB_GETCURSEL,0,0)==4&&SendMessageW(s.controls[29],CB_GETCURSEL,0,0)==7);
         SendMessageW(s.controls[40],CB_SETCURSEL,3,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(840,CBN_SELCHANGE),(LPARAM)s.controls[40]);
         CHECK(result==543);
+        CHECK(!IsWindowEnabled(s.controls[41]));
+        v.island_style=8;shelf_settings_appearance(&s,&v,1);
+        CHECK(IsWindowEnabled(s.controls[41])&&s.liquid_allowed);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(841,BN_CLICKED),(LPARAM)s.controls[41]);
+        CHECK(result==560);
         HFONT stock=(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         CHECK(stock&&GetObjectType(stock)==OBJ_FONT&&!s.font);
         CHECK((HFONT)SendMessageW(s.navigation,WM_GETFONT,0,0)==stock);

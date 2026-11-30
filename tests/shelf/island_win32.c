@@ -26,7 +26,7 @@ typedef struct {
     ShelfTrack hover_track,drop_track,count_track,wheel_track;
     uint32_t hovered,shown_count,shown_selected,previous_count,previous_selected;
     uint32_t layer_mode,layer_alpha;
-    uint32_t moving,region_diameter,resizing,backdrop_requested;
+    uint32_t moving,region_diameter,resizing,backdrop_requested,liquid_allowed;
     POINT move_start;
 } Island;
 int shelf_island_open(Island *);
@@ -273,6 +273,10 @@ int main(void) {
     system.visual.island_style=0;shelf_island_update(&system);
     CHECK(system.window&&IsWindow(system.window)&&!pulse_backdrop_active(system.window));
     CHECK(shelf_island_close(&system));
+    Island unconsented={0};unconsented.visual=(ShelfVisual){.opacity=255,.island_style=8};
+    CHECK(shelf_island_open(&unconsented));
+    CHECK(!pulse_liquid_enabled(unconsented.window)&&!unconsented.liquid_allowed);
+    CHECK(shelf_island_close(&unconsented));
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};

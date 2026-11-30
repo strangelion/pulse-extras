@@ -81,6 +81,8 @@ int main(void) {
         gpu.dcomp_hwnd,gpu.dcomp_update,gpu.dcomp_resize,gpu.dcomp_reattach);
     printf("Vulkan device extensions: external_memory_win32=%u external_semaphore_win32=%u (advertised, not enabled)\n",
         gpu.vk_external_memory_win32,gpu.vk_external_semaphore_win32);
+    printf("Liquid glass synthetic fixture: compiler=%u shader=%u distortion=%u (no desktop capture)\n",gpu.liquid_compiler,gpu.liquid_shader,gpu.liquid_distortion);
+    CHECK(!gpu.liquid_compiler||(gpu.liquid_shader&&gpu.liquid_distortion));
     CHECK(!gpu.dcomp_hwnd||gpu.dcomp_commit);
     CHECK(!gpu.dcomp_update||gpu.dcomp_hwnd);
     CHECK(!gpu.dcomp_resize||gpu.dcomp_hwnd);
