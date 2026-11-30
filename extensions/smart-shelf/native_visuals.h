@@ -126,21 +126,103 @@ static inline COLORREF shelf_blend(COLORREF a,COLORREF b,float factor) {
                (BYTE)(GetGValue(a)+(GetGValue(b)-GetGValue(a))*p),
                (BYTE)(GetBValue(a)+(GetBValue(b)-GetBValue(a))*p));
 }
-typedef struct { HDC target,dc; HBITMAP bitmap; HGDIOBJ old; int width,height,scale; } ShelfPaint;
-static inline ShelfPaint shelf_begin_buffer(HDC target,int width,int height) {
+/* Owner-thread HWND-local cache. No C/Zig ABI changes or process-wide
+ * state. Both surfaces use 32-bit DIBs for a deterministic byte budget.
+ * Capacity grows in small buckets; a failed allocation leaves direct
+ * painting available. The cache is removed at WM_NCDESTROY. */
+#define SHELF_CACHE_PROP L"PulseExtras.SmartShelf.PaintCache.v1"
+#define SHELF_CACHE_PIXELS 5242880u
+typedef struct {
+    HDC dc;
+    HBITMAP bitmap;
+    HGDIOBJ old;
+    uint32_t *pixels;
+    int width,height;
+} ShelfBitmap;
+typedef struct {
+    ShelfBitmap color,alpha;
+    HFONT font;
+    int font_height;
+    uint32_t busy;
+} ShelfCache;
+typedef struct {
+    HDC target,dc;
+    int width,height,scale;
+    ShelfCache *cache;
+    int saved;
+} ShelfPaint;
+static inline void shelf_bitmap_dispose(ShelfBitmap *b) {
+    if(b->dc&&b->old)SelectObject(b->dc,b->old);
+    if(b->dc)DeleteDC(b->dc);
+    if(b->bitmap)DeleteObject(b->bitmap);
+    *b=(ShelfBitmap){0};
+}
+static inline void shelf_cache_reset(ShelfCache *c) {
+    shelf_bitmap_dispose(&c->color);shelf_bitmap_dispose(&c->alpha);
+    if(c->font)DeleteObject(c->font);
+    c->font=NULL;c->font_height=0;
+}
+static inline void shelf_cache_destroy(HWND w) {
+    ShelfCache *c=(ShelfCache *)RemovePropW(w,SHELF_CACHE_PROP);
+    if(c){shelf_cache_reset(c);HeapFree(GetProcessHeap(),0,c);}
+}
+static inline int shelf_bitmap_allocate(ShelfBitmap *b,HDC target,int width,int height) {
+    HDC dc=CreateCompatibleDC(target);if(!dc)return 0;
+    BITMAPINFO info={0};
+    info.bmiHeader.biSize=sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;
+    info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    uint32_t *pixels=NULL;
+    HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void **)&pixels,NULL,0);
+    if(!bitmap||!pixels){if(bitmap)DeleteObject(bitmap);DeleteDC(dc);return 0;}
+    HGDIOBJ old=SelectObject(dc,bitmap);
+    if(!old||old==HGDI_ERROR){DeleteDC(dc);DeleteObject(bitmap);return 0;}
+    *b=(ShelfBitmap){dc,bitmap,old,pixels,width,height};
+    return 1;
+}
+static inline int shelf_cache_fits(int w,int h,int scale) {
+    return w>0&&h>0&&(uint64_t)w*(uint64_t)h*(uint64_t)(scale*scale+1)<=SHELF_CACHE_PIXELS;
+}
+static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {
     ShelfPaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
-    /* <= 16 MiB at 32bpp. If unavailable, paint directly rather than fail. */
-    if(width<=0||height<=0||(uint64_t)width*(uint64_t)height>4194304u) return b;
-    HDC mem=CreateCompatibleDC(target);
-    if(!mem) return b;
-    /* Supersample when the physical allocation stays within 16 MiB. */
-    int scale=(uint64_t)width*(uint64_t)height<=1048576u?2:1;
-    HBITMAP bitmap=CreateCompatibleBitmap(target,width*scale,height*scale);
-    if(!bitmap) {DeleteDC(mem);return b;}
-    HGDIOBJ old=SelectObject(mem,bitmap);
-    if(!old||old==HGDI_ERROR) {DeleteObject(bitmap);DeleteDC(mem);return b;}
-    b.dc=mem;b.bitmap=bitmap;b.old=old;b.scale=scale;
+    if(width<=0||height<=0||width>4096||height>4096||!shelf_cache_fits(width,height,1))return b;
+    int scale=shelf_cache_fits(width,height,2)?2:1;
+    int cw=(width+63)&~63,ch=(height+63)&~63;
+    if(!shelf_cache_fits(cw,ch,scale)){cw=width;ch=height;}
+    ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
+    if(!c){
+        c=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*c));
+        if(!c)return b;
+        if(!SetPropW(w,SHELF_CACHE_PROP,c)){HeapFree(GetProcessHeap(),0,c);return b;}
+    }
+    if(c->busy)return b;
+    if(c->color.width<cw*scale||c->color.height<ch*scale||
+       c->alpha.width<cw||c->alpha.height<ch||
+       c->color.width!=c->alpha.width*scale||
+       c->color.height!=c->alpha.height*scale){
+        shelf_cache_reset(c);
+        if(!shelf_bitmap_allocate(&c->color,target,cw*scale,ch*scale)||
+           !shelf_bitmap_allocate(&c->alpha,target,cw,ch)){
+            shelf_cache_reset(c);return b;
+        }
+    }
+    int saved=SaveDC(c->color.dc);
+    if(!saved)return b;
+    c->busy=1;b.dc=c->color.dc;b.cache=c;b.scale=scale;b.saved=saved;
+    IntersectClipRect(b.dc,0,0,width*scale,height*scale);
     return b;
+}
+static inline HFONT shelf_paint_font(ShelfPaint *b,HWND w,int dip) {
+    if(!b->cache)return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    ShelfCache *c=b->cache;int height=shelf_dpi_scale(w,dip)*b->scale;
+    if(!c->font||c->font_height!=height){
+        HFONT fresh=shelf_font_scaled(w,dip,b->scale);
+        if(fresh){
+            if(c->font)DeleteObject(c->font);
+            c->font=fresh;c->font_height=height;
+        }
+    }
+    return c->font?c->font:(HFONT)GetStockObject(DEFAULT_GUI_FONT);
 }
 /* Per-pixel edge coverage: sample four horizontal subscanlines; premultiply
  * the native-resolution DIB before ULW_ALPHA. The supersampled color buffer
@@ -150,7 +232,7 @@ static inline float shelf_edge_left(int width,int height,float radius,float y) {
     float dy=y-cy;
     return radius-sqrtf(fmaxf(0.0f,radius*radius-dy*dy))+(width<2*radius?((float)width-2*radius)*.5f:0.0f);
 }
-static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float radius) {
+static inline void shelf_apply_mask_stride(uint32_t *pixels,int width,int height,int stride,float radius) {
     for(int y=0;y<height;y++){
         float edge[4],small=(float)width,large=0;
         for(int j=0;j<4;j++){
@@ -159,7 +241,7 @@ static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float 
             if(edge[j]>large)large=edge[j];
         }
         int first=(int)floorf(small),last=(int)ceilf(large);
-        uint32_t *row=pixels+(size_t)y*(size_t)width;
+        uint32_t *row=pixels+(size_t)y*(size_t)stride;
         /* Most pixels lie in the fully opaque interior. Avoid per-pixel
          * coverage work and branch decisions there. */
         int half=width/2+width%2;
@@ -182,31 +264,25 @@ static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float 
         }
     }
 }
+static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float radius) {
+    shelf_apply_mask_stride(pixels,width,height,width,radius);
+}
 static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE alpha) {
-    if(b->dc==b->target||b->width<=0||b->height<=0||
-       (uint64_t)b->width*(uint64_t)b->height*(uint64_t)(b->scale*b->scale+1)>5242880u)return 0;
-    HDC dc=CreateCompatibleDC(b->target);if(!dc)return 0;
-    BITMAPINFO info={0};info.bmiHeader.biSize=sizeof(info.bmiHeader);info.bmiHeader.biWidth=b->width;
-    info.bmiHeader.biHeight=-b->height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
-    uint32_t *pixels=NULL;HBITMAP dib=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void **)&pixels,NULL,0);
-    if(!dib||!pixels){if(dib)DeleteObject(dib);DeleteDC(dc);return 0;}
-    HGDIOBJ old=SelectObject(dc,dib);int ok=0;
-    if(old&&old!=HGDI_ERROR){
-        SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
-        if(StretchBlt(dc,0,0,b->width,b->height,b->dc,0,0,b->width*b->scale,b->height*b->scale,SRCCOPY)){
-            GdiFlush();
-            float radius=fminf((float)roundness*.5f,(float)(b->height<b->width?b->height:b->width)*.5f);
-            shelf_apply_mask(pixels,b->width,b->height,radius);
-            SIZE size={b->width,b->height};POINT origin={0,0};BLENDFUNCTION blend={AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
-            ok=UpdateLayeredWindow(w,NULL,NULL,&size,dc,&origin,0,&blend,ULW_ALPHA)!=0;
-        }
-        SelectObject(dc,old);
-    }
-    DeleteObject(dib);DeleteDC(dc);return ok;
+    if(!b->cache)return 0;
+    ShelfBitmap *out=&b->cache->alpha;
+    HDC dc=out->dc;
+    SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
+    if(!StretchBlt(dc,0,0,b->width,b->height,b->dc,0,0,b->width*b->scale,b->height*b->scale,SRCCOPY))return 0;
+    GdiFlush();
+    float radius=fminf((float)roundness*.5f,(float)(b->height<b->width?b->height:b->width)*.5f);
+    shelf_apply_mask_stride(out->pixels,b->width,b->height,out->width,radius);
+    SIZE size={b->width,b->height};POINT origin={0,0};
+    BLENDFUNCTION blend={AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
+    return UpdateLayeredWindow(w,NULL,NULL,&size,dc,&origin,0,&blend,ULW_ALPHA)!=0;
 }
 static inline void shelf_release_buffer(ShelfPaint *b) {
-    if(b->dc==b->target)return;
-    SelectObject(b->dc,b->old);DeleteObject(b->bitmap);DeleteDC(b->dc);
+    if(!b->cache)return;
+    RestoreDC(b->dc,b->saved);b->cache->busy=0;b->cache=NULL;b->dc=b->target;
 }
 static inline void shelf_end_buffer(ShelfPaint *b) {
     if(b->dc==b->target) return;

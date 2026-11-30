@@ -100,6 +100,31 @@ int main(void) {
     ReleaseStgMedium(&payload);
     IDataObject_Release(&data->iface);
     OleUninitialize();
+    /* Exercise capacity reuse, stride padding and teardown independently
+     * of composition availability on the isolated desktop. */
+    HWND cache_window=CreateWindowExW(0,L"STATIC",L"cache fixture",WS_POPUP,0,0,120,100,NULL,NULL,NULL,NULL);
+    CHECK(cache_window!=NULL);
+    HDC target=GetDC(cache_window);CHECK(target!=NULL);
+    ShelfPaint p=shelf_begin_buffer(cache_window,target,65,65);
+    CHECK(p.cache&&p.scale==2);
+    ShelfCache *cached=p.cache;HBITMAP color=cached->color.bitmap,alpha=cached->alpha.bitmap;
+    CHECK(color&&alpha&&cached->alpha.width==128);
+    HFONT cached_font=shelf_paint_font(&p,cache_window,14);CHECK(cached_font!=NULL);
+    shelf_release_buffer(&p);
+    p=shelf_begin_buffer(cache_window,target,90,72);
+    CHECK(p.cache==cached&&cached->color.bitmap==color&&cached->alpha.bitmap==alpha);
+    CHECK(shelf_paint_font(&p,cache_window,14)==cached_font);
+    shelf_release_buffer(&p);
+    p=shelf_begin_buffer(cache_window,target,4096,4096);
+    CHECK(!p.cache&&p.dc==target);
+    ReleaseDC(cache_window,target);
+    shelf_cache_destroy(cache_window);
+    CHECK(GetPropW(cache_window,SHELF_CACHE_PROP)==NULL);
+    CHECK(DestroyWindow(cache_window));
+    uint32_t padded[8]={0x00ffffffu,0x00ffffffu,0xdeadbeefu,0xdeadbeefu,
+                        0x00ffffffu,0x00ffffffu,0xdeadbeefu,0xdeadbeefu};
+    shelf_apply_mask_stride(padded,2,2,4,1.0f);
+    CHECK(padded[2]==0xdeadbeefu&&padded[3]==0xdeadbeefu&&padded[6]==0xdeadbeefu&&padded[7]==0xdeadbeefu);
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};

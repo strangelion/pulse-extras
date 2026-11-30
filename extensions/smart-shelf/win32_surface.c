@@ -107,7 +107,7 @@ static void paint(Surface *s,HWND w) {
     PAINTSTRUCT ps; HDC dc=BeginPaint(w,&ps);
     if(!dc) return;
     const Frame *f=&s->frame;
-    ShelfPaint buffer=shelf_begin_buffer(dc,f->width,f->height);
+    ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
     dc=buffer.dc;
     int q=buffer.scale;
     float c=f->width*0.5f*q;
@@ -154,7 +154,7 @@ static void paint(Surface *s,HWND w) {
         }
     }
     SetBkMode(dc,TRANSPARENT);
-    HFONT scaled_font=shelf_font_scaled(w,14,q);
+    HFONT scaled_font=shelf_paint_font(&buffer,w,14);
     HGDIOBJ font=SelectObject(dc,scaled_font?(HGDIOBJ)scaled_font:GetStockObject(DEFAULT_GUI_FONT));
     for(int i=0;i<CENTER;i++) if(valid_slot(f,i)) {
         float r=i<N?((f->center_radius*q)+(f->split_radius*q))*0.5f:((f->split_radius*q)+(f->outer_radius*q))*0.5f;
@@ -173,7 +173,7 @@ static void paint(Surface *s,HWND w) {
         SetTextColor(dc,GetSysColor(s->hover==CENTER?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT));
         DrawTextW(dc,f->slots[CENTER].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     } else label(dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),RGB(245,248,255));
-    SelectObject(dc,font);if(scaled_font) DeleteObject(scaled_font);
+    SelectObject(dc,font);
     shelf_present(&buffer,w,f->width,1,(BYTE)s->layer_alpha,&s->layer_mode);EndPaint(w,&ps);publish_access(s,w);
 }
 
@@ -335,6 +335,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_CLOSE: DestroyWindow(w); return 0;
         case WM_NCDESTROY:
             KillTimer(w,WHEEL_TIMER);
+            shelf_cache_destroy(w);
             shelf_access_close(&s->access);
             s->window=NULL; s->hover=-1; s->pressed=-1;
             RemoveWindowSubclass(w,proc,id); break;

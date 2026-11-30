@@ -214,7 +214,7 @@ static void paint(Island *s,HWND w) {
     PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
     if(!dc) return;
     RECT rc;GetClientRect(w,&rc);
-    ShelfPaint buffer=shelf_begin_buffer(dc,rc.right,rc.bottom);
+    ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
     dc=buffer.dc;
     int q=buffer.scale;
     rc.right*=q;rc.bottom*=q;
@@ -230,7 +230,7 @@ static void paint(Island *s,HWND w) {
     if(bg) { FillRect(dc,&rc,bg);DeleteObject(bg); }
     SetBkMode(dc,TRANSPARENT);
     SetTextColor(dc,high?GetSysColor(COLOR_WINDOWTEXT):RGB(240,244,250));
-    HFONT font=shelf_font_scaled(w,14,q);
+    HFONT font=shelf_paint_font(&buffer,w,14);
     HGDIOBJ old=SelectObject(dc,font?(HGDIOBJ)font:GetStockObject(DEFAULT_GUI_FONT));
     WCHAR text[128];
     const WCHAR *status=s->recording?L"Press Ctrl/Alt + key":s->task_active?L"Working":s->drag_active?L"Drop files":s->feedback==2?L"Done":s->feedback==3?L"Failed":s->feedback==4?L"Cancelled":s->feedback==5?L"Submitted":L"Smart Shelf";
@@ -302,7 +302,7 @@ static void paint(Island *s,HWND w) {
             }
         }
     }
-    SelectObject(dc,old);if(font) DeleteObject(font);
+    SelectObject(dc,old);
     int roundness=36+(s->visual.effect?(int)(8.0f*shelf_spring_glow(s->expansion.current)):0);
     shelf_present(&buffer,w,scaled(w,roundness),0,(BYTE)s->layer_alpha,&s->layer_mode);EndPaint(w,&ps);publish_access(s,w);
 }
@@ -517,6 +517,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_CLOSE:begin_close(s,w);return 0;
         case WM_NCDESTROY:
             KillTimer(w,island_timer);
+            shelf_cache_destroy(w);
             RemovePropW(w,shelf_drag_prop);
             if(s->dragging)retain_module();
             shelf_access_close(&s->access);
