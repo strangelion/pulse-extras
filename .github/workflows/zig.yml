@@ -346,8 +346,10 @@ jobs:
             zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu tests/shelf/runtime_store_win32.c -ladvapi32 -o zig-out/smart-shelf/runtime-store-win32-test.exe
             ./zig-out/smart-shelf/runtime-store-win32-test.exe
             zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/runtime_peer_win32.c tests/shelf/runtime_peer_win32.c -o zig-out/smart-shelf/runtime-peer-win32-test.exe
+            echo 'Testing native peer transport'
             ./zig-out/smart-shelf/runtime-peer-win32-test.exe
             zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/runtime_file_win32.c tests/shelf/runtime_vfs_win32.c -o zig-out/smart-shelf/runtime-vfs-win32-test.exe
+            echo 'Testing native VFS materialization'
             ./zig-out/smart-shelf/runtime-vfs-win32-test.exe
           fi
       - name: Exercise Smart Shelf isolated Lua AppContainer

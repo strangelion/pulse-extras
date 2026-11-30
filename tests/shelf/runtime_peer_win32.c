@@ -27,6 +27,7 @@ static int exchange(void *server,Client *c,uint32_t expected){
     CloseHandle(thread);
     /* Retire the finished connection before attempting another. */
     for(unsigned i=0;i<4;i++){shelf_runtime_peer_tick(server);Sleep(5);}
+    if(c->result!=expected)fprintf(stderr,"peer exchange failed: query=%d input=%lu expected=%lu actual=%lu\n",c->query,(unsigned long)c->input,(unsigned long)expected,(unsigned long)c->result);
     return c->result==expected;
 }
 int main(void){
@@ -47,5 +48,6 @@ int main(void){
     c.input=3;if(!exchange(server,&c,0)||shelf_runtime_peer_pending(server)!=1){shelf_runtime_peer_close(server);return 13;}
     shelf_runtime_peer_close(server);
     if(shelf_runtime_peer_send(c.name,strlen((const char *)c.name),0,NULL,NULL)!=0)return 8;
+    puts("native peer V1/V2 exchange, quota and close passed");
     return 0;
 }
