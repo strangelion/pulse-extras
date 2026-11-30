@@ -29,15 +29,17 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools
-      - name: Compile and validate Vulkan 1.0 lens shader
+      - name: Compile and validate Vulkan 1.0 shaders
         run: |
           mkdir -p zig-out/vulkan
-          glslangValidator -V --target-env vulkan1.0 -S comp shared/render/vulkan/compute.c shared/render/vulkan/batch2d.c shared/render/vulkan/lens.comp -o zig-out/vulkan/lens.spv
+          glslangValidator -V --target-env vulkan1.0 -S comp shared/render/vulkan/lens.comp -o zig-out/vulkan/lens.spv
           spirv-val --target-env vulkan1.0 zig-out/vulkan/lens.spv
           glslangValidator -V --target-env vulkan1.0 -S comp shared/render/vulkan/batch2d.comp -o zig-out/vulkan/batch2d.spv
           spirv-val --target-env vulkan1.0 zig-out/vulkan/batch2d.spv
+      - name: Compile Vulkan C renderer and fixtures
+        run: |
           cc -std=c11 -Wall -Wextra -Werror shared/render/vulkan/compute.c shared/render/vulkan/batch2d.c shared/render/vulkan/lens.c tests/shared/vulkan_lens_test.c -lvulkan -o zig-out/vulkan/lens-test
-      - name: Execute synthetic lens on Mesa software Vulkan
+      - name: Execute lens and 2D batches on Mesa software Vulkan
         run: |
           icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
           test -n "$icd"
