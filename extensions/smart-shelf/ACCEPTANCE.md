@@ -99,3 +99,5 @@ Idle source texture cache: verify exact-size cross-window identity, clearing, pr
 Verify nonblocking timestamp query retirement, unsupported/disjoint fallback, separate CPU/GPU pressure ceilings, and actual GPU timing on hardware. Material transition portable tests cover interrupted retarget, repeated target and reduced motion. Visible light/dark, fast reversal, system-backdrop changes and capture revocation require real host testing; no stale captured texture crossfade.
 
 V8 optics: verify all parameter endpoints, old-profile defaults, live updates without shader recompilation, adaptive idle/motion and pressure behavior, crop margin growth at screen edges, permission unchanged after import, and no leaked timer on revoke/close. Real-machine visual acceptance remains pending.
+
+Optional Vulkan compute: verify actual SPIR-V dispatch, deterministic synthetic ramp, edge clipping and odd workgroups, rejected bounds/aliasing, pending fence ownership, no blocking in runtime, clean teardown. Linux software driver does not establish Windows hardware or external-memory interoperability. No live Vulkan backend selection until those checks pass.

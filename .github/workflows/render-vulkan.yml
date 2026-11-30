@@ -1,0 +1,40 @@
+name: Vulkan render compute
+on:
+  push:
+    paths:
+      - 'shared/render/vulkan/**'
+      - 'shared/render/policy.h'
+      - 'tests/shared/vulkan_lens_test.c'
+      - '.github/workflows/render-vulkan.yml'
+  pull_request:
+    paths:
+      - 'shared/render/vulkan/**'
+      - 'shared/render/policy.h'
+      - 'tests/shared/vulkan_lens_test.c'
+      - '.github/workflows/render-vulkan.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install distribution Vulkan SDK headers, compiler and software ICD
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools
+      - name: Compile and validate Vulkan 1.0 lens shader
+        run: |
+          mkdir -p zig-out/vulkan
+          glslangValidator -V --target-env vulkan1.0 -S comp shared/render/vulkan/lens.comp -o zig-out/vulkan/lens.spv
+          spirv-val --target-env vulkan1.0 zig-out/vulkan/lens.spv
+          cc -std=c11 -Wall -Wextra -Werror shared/render/vulkan/lens.c tests/shared/vulkan_lens_test.c -lvulkan -o zig-out/vulkan/lens-test
+      - name: Execute synthetic lens on Mesa software Vulkan
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
+          test -n "$icd"
+          VK_ICD_FILENAMES="$icd" timeout 20s zig-out/vulkan/lens-test zig-out/vulkan/lens.spv

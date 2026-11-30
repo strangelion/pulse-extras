@@ -1,0 +1,57 @@
+#version 450
+// Same rounded lens model as the D3D11 path. Packed little-endian BGRA8.
+// Only cropped input pixels are addressed; no desktop capture here.
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Source { uint pixels[]; } src;
+layout(set=0,binding=1,std430) writeonly buffer Target { uint pixels[]; } dst;
+layout(push_constant) uniform Lens {
+    vec4 shape;    // width, height, radius, refraction
+    vec4 crop;     // offset x/y, available width/height
+    vec4 sampling; // source stride, unused, blur, dispersion
+    vec4 effects;  // highlight, reserved
+} lens;
+
+vec3 texelAt(ivec2 p) {
+    p=clamp(p,ivec2(0),ivec2(lens.crop.zw)-1);
+    return unpackUnorm4x8(src.pixels[uint(p.y)*uint(lens.sampling.x)+uint(p.x)]).bgr;
+}
+vec3 readAt(vec2 p) {
+    vec2 xy=clamp(p,vec2(.5),lens.crop.zw-.5)-.5;
+    ivec2 ij=ivec2(floor(xy));
+    vec2 f=fract(xy);
+    return mix(mix(texelAt(ij),texelAt(ij+ivec2(1,0)),f.x),
+               mix(texelAt(ij+ivec2(0,1)),texelAt(ij+ivec2(1,1)),f.x),f.y);
+}
+void main() {
+    uvec2 id=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(id,uvec2(lens.shape.xy))))return;
+    vec2 p=vec2(id)+.5,halfSize=lens.shape.xy*.5,local=p-halfSize;
+    float r=min(lens.shape.z,min(halfSize.x,halfSize.y));
+    vec2 q=abs(local)-max(halfSize-r,vec2(0));
+    vec2 outside=max(q,vec2(0));
+    float len=length(outside),sd=len+min(max(q.x,q.y),0)-r;
+    vec2 n=len>.001?outside/len:((q.x>q.y)?vec2(1,0):vec2(0,1));
+    n*=sign(local);
+    float edge=clamp(1+sd/max(3,r*.65+4),0,1),bevel=edge*edge*(3-2*edge);
+    vec2 origin=lens.crop.xy+p,delta=-n*lens.shape.w*bevel;
+    vec2 room=mix(origin-.5,lens.crop.zw-.5-origin,step(vec2(0),delta));
+    vec2 gain=clamp(room/(abs(delta)+lens.sampling.z+lens.sampling.w+1),vec2(0),vec2(1));
+    gain=gain*gain*(3-2*gain);
+    vec2 warped=origin+delta*gain,border=min(warped-.5,lens.crop.zw-.5-warped);
+    float blur=min(lens.sampling.z*(.35+.65*edge),max(0,min(border.x,border.y)));
+    vec3 c=readAt(warped)*.4;
+    if(blur>.001)
+        c+=(readAt(warped+vec2(blur,0))+readAt(warped-vec2(blur,0))+
+            readAt(warped+vec2(0,blur))+readAt(warped-vec2(0,blur)))*.15;
+    else c=readAt(warped);
+    vec2 dispersion=n*lens.sampling.w*bevel*clamp(border/(lens.sampling.w+1),vec2(0),vec2(1));
+    if(lens.sampling.w>0){
+        c.r=mix(c.r,readAt(warped+dispersion).r,.55);
+        c.b=mix(c.b,readAt(warped-dispersion).b,.55);
+    }
+    float fresnel=pow(edge,3)*(.06+.18*clamp(dot(n,normalize(vec2(-.5,-1))),0,1));
+    c=mix(c,vec3(1),fresnel*lens.effects.x);
+    // Output is opaque lens imagery. The presenter applies the common
+    // rounded alpha mask and text independently, like the D3D backend.
+    dst.pixels[id.y*uint(lens.shape.x)+id.x]=packUnorm4x8(vec4(clamp(c.bgr,0,1),1));
+}
