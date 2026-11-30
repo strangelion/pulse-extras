@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stddef.h>
 #include "../../shared/render/policy.h"
+#include "../../shared/render/d2d_win32.h"
 
 typedef struct {
     uint64_t start_ms;
@@ -145,6 +146,7 @@ typedef struct {
     int font_height;
     uint32_t busy,retired;
     PulseRenderStats stats;
+    PulseD2D d2d;
 } ShelfCache;
 typedef struct {
     HDC target,dc;
@@ -161,6 +163,9 @@ static inline void shelf_bitmap_dispose(ShelfBitmap *b) {
 }
 static inline void shelf_cache_reset(ShelfCache *c) {
     GdiFlush();
+    /* Release any DC target referencing the old bitmap before resize. */
+    int disabled=c->d2d.failed;
+    pulse_d2d_dispose(&c->d2d);c->d2d.failed=disabled;
     shelf_bitmap_dispose(&c->color);shelf_bitmap_dispose(&c->alpha);
     if(c->font)DeleteObject(c->font);
     c->font=NULL;c->font_height=0;

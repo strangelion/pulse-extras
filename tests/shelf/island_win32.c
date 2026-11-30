@@ -109,6 +109,20 @@ int main(void) {
     CHECK(p.cache&&p.scale==2);
     ShelfCache *cached=p.cache;HBITMAP color=cached->color.bitmap,alpha=cached->alpha.bitmap;
     CHECK(color&&alpha&&cached->alpha.width==128);
+    /* Exercise actual DC drawing when system renderer initialization works.
+     * Software rendering is allowed; absent DLL/target remains a fallback. */
+    PulseD2D *d=&cached->d2d;
+    if(pulse_d2d_begin(d,p.dc,130,130,28)){
+        pulse_d2d_clear(d,RGB(12,34,56));
+        RECT box={4,4,32,32};
+        pulse_d2d_round(d,box,4,RGB(240,20,20),0);
+        pulse_d2d_text(d,L"Test",(RECT){40,40,120,90},RGB(255,255,255));
+        CHECK(pulse_d2d_end(d));
+        GdiFlush();
+        CHECK((cached->color.pixels[0]&0xffffffu)==0x0c2238u);
+        CHECK((cached->color.pixels[16u*(unsigned)cached->color.width+16u]&0xffffffu)==0xf01414u);
+        puts("Direct2D DC + DirectWrite fixture rendered");
+    }else puts("Direct2D DC unavailable; exercising GDI fallback");
     HFONT cached_font=shelf_paint_font(&p,cache_window,14);CHECK(cached_font!=NULL);
     shelf_release_buffer(&p);
     p=shelf_begin_buffer(cache_window,target,90,72);

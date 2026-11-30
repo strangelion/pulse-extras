@@ -210,14 +210,25 @@ static void publish_access(Island *s,HWND w) {
     }
     shelf_access_publish(s->access,w,s->task_active?L"Smart Shelf, profile task running":L"Smart Shelf",children,count);
 }
-static void paint(Island *s,HWND w) {
-    PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
-    if(!dc) return;
-    RECT rc;GetClientRect(w,&rc);
-    ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
-    if(buffer.skip){EndPaint(w,&ps);return;}
-    dc=buffer.dc;
-    int q=buffer.scale;
+static void island_fill(HDC dc,RECT box,COLORREF color) {
+    HBRUSH brush=CreateSolidBrush(color);
+    if(brush){FillRect(dc,&box,brush);DeleteObject(brush);}
+}
+static void island_text(PulseD2D *d,HDC dc,const WCHAR *text,RECT box,COLORREF color) {
+    if(d){pulse_d2d_text(d,text,box,color);return;}
+    SetTextColor(dc,color);
+    DrawTextW(dc,text,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+}
+static void island_round(PulseD2D *d,HDC dc,RECT box,int diameter,COLORREF color,int stroke) {
+    if(d){pulse_d2d_round(d,box,(float)diameter*.5f,color,(float)stroke);return;}
+    HGDIOBJ shape=stroke?(HGDIOBJ)CreatePen(PS_SOLID,stroke,color):(HGDIOBJ)CreateSolidBrush(color);
+    if(!shape)return;
+    HGDIOBJ pen=SelectObject(dc,stroke?shape:GetStockObject(NULL_PEN));
+    HGDIOBJ brush=SelectObject(dc,stroke?GetStockObject(NULL_BRUSH):shape);
+    RoundRect(dc,box.left,box.top,box.right,box.bottom,diameter,diameter);
+    SelectObject(dc,brush);SelectObject(dc,pen);DeleteObject(shape);
+}
+static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d) {
     rc.right*=q;rc.bottom*=q;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
@@ -227,40 +238,35 @@ static void paint(Island *s,HWND w) {
         float glow=.12f*shelf_unit(s->hover_track.current)+.24f*shelf_unit(s->drop_track.current)+.10f*shelf_unit(s->wheel_track.current);
         background=shelf_blend(background,accent,glow);
     }
-    HBRUSH bg=CreateSolidBrush(high?GetSysColor(COLOR_WINDOW):background);
-    if(bg) { FillRect(dc,&rc,bg);DeleteObject(bg); }
-    SetBkMode(dc,TRANSPARENT);
-    SetTextColor(dc,high?GetSysColor(COLOR_WINDOWTEXT):RGB(240,244,250));
-    HFONT font=shelf_paint_font(&buffer,w,14);
-    HGDIOBJ old=SelectObject(dc,font?(HGDIOBJ)font:GetStockObject(DEFAULT_GUI_FONT));
+    COLORREF base=high?GetSysColor(COLOR_WINDOW):background;
+    if(d)pulse_d2d_clear(d,base);
+    else island_fill(dc,rc,base);
     WCHAR text[128];
     const WCHAR *status=s->recording?L"Press Ctrl/Alt + key":s->task_active?L"Working":s->drag_active?L"Drop files":s->feedback==2?L"Done":s->feedback==3?L"Failed":s->feedback==4?L"Cancelled":s->feedback==5?L"Submitted":L"Smart Shelf";
     RECT top=rc;top.bottom=(scaled(w,42)*q);
     COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):RGB(240,244,250);
     int text_clip=0;
-    if(!high&&s->count_track.active)text_clip=SaveDC(dc);
+    COLORREF current_ink=ink;
+    if(!high&&s->count_track.active){
+        if(d){pulse_d2d_push_clip(d,top);text_clip=1;}
+        else {text_clip=SaveDC(dc);if(text_clip)IntersectClipRect(dc,top.left,top.top,top.right,top.bottom);}
+    }
     if(text_clip){
-        IntersectClipRect(dc,top.left,top.top,top.right,top.bottom);
         float p=shelf_smooth(s->count_track.current);
         RECT previous=top;previous.top-=(int)((scaled(w,8)*q)*p);previous.bottom=previous.top+top.bottom;
         swprintf(text,128,L"%ls  |  %u items",status,s->previous_count);
-        SetTextColor(dc,shelf_blend(background,ink,1.0f-p));
-        DrawTextW(dc,text,-1,&previous,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        island_text(d,dc,text,previous,shelf_blend(background,ink,1.0f-p));
         top.top+=(int)((scaled(w,8)*q)*(1.0f-p));top.bottom+=top.top;
-        SetTextColor(dc,shelf_blend(background,ink,p));
+        current_ink=shelf_blend(background,ink,p);
     }
     swprintf(text,128,L"%ls  |  %u items",status,s->shown_count);
-    DrawTextW(dc,text,-1,&top,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    if(text_clip)RestoreDC(dc,text_clip);
-    SetTextColor(dc,ink);
+    island_text(d,dc,text,top,current_ink);
+    if(text_clip){if(d)pulse_d2d_pop_clip(d);else RestoreDC(dc,text_clip);}
     if(!high&&s->visual.effect&&(s->expansion.active||s->hover_track.current>0.0f||s->drop_track.current>0.0f||s->wheel_track.current>0.0f)) {
-        HPEN glow=CreatePen(PS_SOLID,(scaled(w,2)*q),shelf_blend(background,accent,.20f+.35f*shelf_unit(s->hover_track.current)+.45f*shelf_unit(s->drop_track.current)+.35f*shelf_unit(s->wheel_track.current)+.25f*shelf_spring_glow(s->expansion.current)));
-        if(glow) {
-            HGDIOBJ pen=SelectObject(dc,glow),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-            int inset=(scaled(w,3)*q),roundness=(scaled(w,24)*q);
-            RoundRect(dc,inset,inset,rc.right-inset,rc.bottom-inset,roundness,roundness);
-            SelectObject(dc,brush);SelectObject(dc,pen);DeleteObject(glow);
-        }
+        COLORREF glow=shelf_blend(background,accent,.20f+.35f*shelf_unit(s->hover_track.current)+.45f*shelf_unit(s->drop_track.current)+.35f*shelf_unit(s->wheel_track.current)+.25f*shelf_spring_glow(s->expansion.current));
+        int inset=scaled(w,3)*q,roundness=scaled(w,24)*q;
+        RECT box={inset,inset,rc.right-inset,rc.bottom-inset};
+        island_round(d,dc,box,roundness,glow,scaled(w,2)*q);
     }
     if(!high&&(s->drag_active||s->feedback||s->task_active)) {
         COLORREF color=s->feedback==3?RGB(230,111,110):s->feedback==2?RGB(82,201,145):accent;
@@ -270,19 +276,18 @@ static void paint(Island *s,HWND w) {
             int start=(int)((float)(span-segment)*shelf_pulse(s->task_phase.current));
             line.left+=start;line.right=line.left+segment;
         }
-        HBRUSH bar=CreateSolidBrush(shelf_blend(background,color,s->drag_active||s->task_active?1.0f:0.3f+0.7f*s->feedback_track.current));
-        if(bar) {FillRect(dc,&line,bar);DeleteObject(bar);}
+        COLORREF bar=shelf_blend(background,color,s->drag_active||s->task_active?1.0f:0.3f+0.7f*s->feedback_track.current);
+        if(d)pulse_d2d_fill(d,line,bar);else island_fill(dc,line,bar);
     }
     if(s->expansion.current>0.0f) {
         uint32_t selected=s->count_track.active&&s->count_track.current<.5f?s->previous_selected:s->shown_selected;
         swprintf(text,128,L"%u selected  |  %ls",selected,s->drag_ready?L"Drag selection out":s->target&&s->drop_ready?L"Drop files to tray":L"Drop unavailable");
         RECT info=rc;info.top=(scaled(w,42)*q);info.bottom=(scaled(w,84)*q);
-        if(!high)SetTextColor(dc,shelf_blend(background,ink,shelf_smooth((s->expansion.current-.15f)/.65f)));
-        DrawTextW(dc,text,-1,&info,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        island_text(d,dc,text,info,high?ink:shelf_blend(background,ink,shelf_smooth((s->expansion.current-.15f)/.65f)));
         if(rc.bottom>=(scaled(w,112)*q)) {
             RECT actions=rc;actions.top=(scaled(w,84)*q);
             if(high){
-                DrawTextW(dc,s->focus_part==2?L"Open wheel  |  [Close]":s->focus_part==1?L"[Open wheel]  |  Close":L"Open wheel  |  Close",-1,&actions,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                island_text(d,dc,s->focus_part==2?L"Open wheel  |  [Close]":s->focus_part==1?L"[Open wheel]  |  Close":L"Open wheel  |  Close",actions,ink);
             }else{
                 int pad=scaled(w,10)*q,mid=rc.right/2;
                 RECT left={pad,actions.top+pad/2,mid-pad/2,rc.bottom-pad};
@@ -291,19 +296,39 @@ static void paint(Island *s,HWND w) {
                     RECT box=n?right:left;
                     if(box.bottom<=box.top||box.right<=box.left)continue;
                     float a=shelf_smooth((s->expansion.current-.60f)/.40f);
-                    HBRUSH brush=CreateSolidBrush(shelf_blend(background,shelf_blend(background,accent,s->focus_part==(uint32_t)(n+1)?.52f:.20f),a));
-                    if(brush){
-                        HGDIOBJ old_brush=SelectObject(dc,brush),pen=SelectObject(dc,GetStockObject(NULL_PEN));
-                        RoundRect(dc,box.left,box.top,box.right,box.bottom,scaled(w,14)*q,scaled(w,14)*q);
-                        SelectObject(dc,pen);SelectObject(dc,old_brush);DeleteObject(brush);
-                    }
-                    SetTextColor(dc,shelf_blend(background,ink,a));
-                    DrawTextW(dc,n?L"Close":L"Open wheel",-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                    COLORREF button=shelf_blend(background,shelf_blend(background,accent,s->focus_part==(uint32_t)(n+1)?.52f:.20f),a);
+                    island_round(d,dc,box,scaled(w,14)*q,button,0);
+                    island_text(d,dc,n?L"Close":L"Open wheel",box,shelf_blend(background,ink,a));
                 }
             }
         }
     }
-    SelectObject(dc,old);
+}
+
+static void paint(Island *s,HWND w) {
+    PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
+    if(!dc)return;
+    RECT rc={0};GetClientRect(w,&rc);
+    ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
+    if(buffer.skip){EndPaint(w,&ps);return;}
+    dc=buffer.dc;int q=buffer.scale;
+    int drawn=0;
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
+    if(buffer.cache&&!high&&!GetSystemMetrics(SM_REMOTESESSION)&&s->layer_mode!=2){
+        PulseD2D *d=&buffer.cache->d2d;
+        if(pulse_d2d_begin(d,dc,rc.right*q,rc.bottom*q,scaled(w,14)*q)){
+            island_scene(s,w,dc,rc,q,d);
+            drawn=pulse_d2d_end(d);
+        }
+    }
+    if(!drawn){
+        SetBkMode(dc,TRANSPARENT);
+        HFONT font=shelf_paint_font(&buffer,w,14);
+        HGDIOBJ old=SelectObject(dc,font?(HGDIOBJ)font:GetStockObject(DEFAULT_GUI_FONT));
+        island_scene(s,w,dc,rc,q,NULL);
+        SelectObject(dc,old);
+    }
     int roundness=36+(s->visual.effect?(int)(8.0f*shelf_spring_glow(s->expansion.current)):0);
     shelf_present(&buffer,w,scaled(w,roundness),0,(BYTE)s->layer_alpha,&s->layer_mode);EndPaint(w,&ps);publish_access(s,w);
 }
