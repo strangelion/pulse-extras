@@ -61,7 +61,8 @@ pub const Job = struct {
         const state = c.job.mailbox.poll(bytes[0..len], reply);
         if (state != 1 or reply.*[1] != 0) return state;
         const is_network = std.mem.eql(u8, frame.method, "network.fetch");
-        const is_peer = std.mem.eql(u8, frame.method, "peer.send");
+        const is_query = std.mem.eql(u8, frame.method, "peer.query");
+        const is_peer = std.mem.eql(u8, frame.method, "peer.send") or is_query;
         if (!is_network and !is_peer) return state;
         if (reply.*[2] != 1 or check(user) != 0) return -1;
         const result = if (is_network) blk: {
@@ -69,7 +70,8 @@ pub const Job = struct {
             break :blk c.job.network.fetch(&check, user);
         } else blk: {
             if (c.job.mask & plan.peer_connect == 0) return -1;
-            break :blk c.job.peer_client.send(frame.arg orelse return -1, &check, user);
+            const value = frame.arg orelse return -1;
+            break :blk if (is_query) c.job.peer_client.query(value, &check, user) else c.job.peer_client.send(value, &check, user);
         };
         if (check(user) != 0) return -1;
         reply.* = if (result) |v| .{ frame.seq, 0, v[0], v[1], v[2] } else .{ frame.seq, 1, 0, 0, 0 };

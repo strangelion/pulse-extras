@@ -15,6 +15,12 @@
 #define PULSE_PEER_RESULT 4u
 #define PULSE_PEER_ACCEPTED 1u
 #define PULSE_PEER_FULL 2u
+/* V2 is a separately negotiated read-only scalar query, never a V1 command. */
+#define PULSE_PEER_QUERY_VERSION 2u
+#define PULSE_PEER_CAP_QUERY 2u
+#define PULSE_PEER_QUERY 5u
+#define PULSE_PEER_ANSWER 6u
+#define PULSE_PEER_QUERY_COUNT 8u
 #define PULSE_PEER_QUEUE 8u
 #define PULSE_PEER_CHANNEL_MAX 32u
 static inline int pulse_peer_channel(const unsigned char *s,size_t n) {
@@ -35,6 +41,17 @@ static inline int pulse_peer_parse(const unsigned char *p,size_t n,uint32_t type
     if((type==PULSE_PEER_HELLO||type==PULSE_PEER_NEGOTIATED)&&*value!=0)return 0;
     if(type==PULSE_PEER_RESULT&&*value!=PULSE_PEER_ACCEPTED&&*value!=PULSE_PEER_FULL)return 0;
     return type>=PULSE_PEER_HELLO&&type<=PULSE_PEER_RESULT;
+}
+static inline void pulse_peer_query_frame(unsigned char out[PULSE_PEER_BYTES],uint32_t type,uint32_t value) {
+    pulse_peer_frame(out,type,value);pulse_peer_u32(out+4,PULSE_PEER_QUERY_VERSION);pulse_peer_u32(out+12,PULSE_PEER_CAP_QUERY);
+}
+static inline int pulse_peer_query_parse(const unsigned char *p,size_t n,uint32_t type,uint32_t *value) {
+    if(!p||!value||n!=PULSE_PEER_BYTES||memcmp(p,"PSP1",4)||pulse_peer_get(p+4)!=PULSE_PEER_QUERY_VERSION||
+       pulse_peer_get(p+8)!=type||pulse_peer_get(p+12)!=PULSE_PEER_CAP_QUERY)return 0;
+    *value=pulse_peer_get(p+16);
+    if(type==PULSE_PEER_HELLO||type==PULSE_PEER_NEGOTIATED)return *value==0;
+    if(type==PULSE_PEER_QUERY)return *value<PULSE_PEER_QUERY_COUNT;
+    return type==PULSE_PEER_ANSWER;
 }
 typedef struct {uint32_t values[PULSE_PEER_QUEUE];unsigned head,len;} PulsePeerQueue;
 static inline int pulse_peer_push(PulsePeerQueue *q,uint32_t value){

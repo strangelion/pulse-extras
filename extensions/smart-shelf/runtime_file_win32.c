@@ -63,3 +63,52 @@ done:
     if(!ok)SecureZeroMemory(out,cap);
     return ok;
 }
+
+/* The SDK supplies the materialization destination, never Lua. Only a new
+ * ordinary file can be created; existing files are not truncated. All
+ * parents remain held and the new handle is deleted on failure/cancel. */
+typedef uint32_t (*ShelfVfsCancel)(void *);
+int shelf_runtime_vfs_materialize(const unsigned char *path,size_t path_len,
+    const unsigned char *content,size_t len,ShelfVfsCancel cancel,void *user) {
+    if(!path||!path_len||path_len>4u*SHELF_FILE_PATH_MAX||memchr(path,0,path_len)||
+       !content||len<2||len>11||content[len-1]!='\n'||!cancel||cancel(user))return 0;
+    for(size_t i=0;i+1<len;i++)if(content[i]<'0'||content[i]>'9')return 0;
+    WCHAR name[SHELF_FILE_PATH_MAX+5]={L'\\',L'\\',L'?',L'\\'};
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)path,(int)path_len,name+4,SHELF_FILE_PATH_MAX);
+    if(n<=0||!shelf_file_path_valid(name+4,(size_t)n))return 0;
+    name[n+4]=0;
+    WCHAR drive[]={name[4],L':',L'\\',0};
+    if(GetDriveTypeW(drive)!=DRIVE_FIXED)return 0;
+    HANDLE parents[SHELF_FILE_COMPONENTS];size_t count=0;
+    HANDLE file=INVALID_HANDLE_VALUE;int ok=0;
+    BY_HANDLE_FILE_INFORMATION info;
+    for(int i=7;i<n+4;i++) {
+        if(name[i]!=L'\\')continue;
+        if(count>=SHELF_FILE_COMPONENTS||cancel(user))goto done;
+        name[i]=0;
+        HANDLE dir=CreateFileW(name,FILE_READ_ATTRIBUTES,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+        if(dir==INVALID_HANDLE_VALUE){name[i]=L'\\';goto done;}
+        parents[count++]=dir;
+        int valid=GetFileType(dir)==FILE_TYPE_DISK&&GetFileInformationByHandle(dir,&info)&&
+            (info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&!(info.dwFileAttributes&BAD_ATTR)&&verify_path(dir,name);
+        name[i]=L'\\';
+        if(!valid)goto done;
+    }
+    if(cancel(user))goto done;
+    file=CreateFileW(name,GENERIC_WRITE|FILE_READ_ATTRIBUTES|DELETE,0,NULL,CREATE_NEW,
+                     FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if(file==INVALID_HANDLE_VALUE||GetFileType(file)!=FILE_TYPE_DISK||!GetFileInformationByHandle(file,&info)||
+       (info.dwFileAttributes&(BAD_ATTR|FILE_ATTRIBUTE_DIRECTORY))||info.nNumberOfLinks!=1||!verify_path(file,name))goto done;
+    DWORD written=0;
+    if(cancel(user)||!WriteFile(file,content,(DWORD)len,&written,NULL)||written!=(DWORD)len||
+       !FlushFileBuffers(file)||cancel(user))goto done;
+    ok=1;
+done:
+    if(file!=INVALID_HANDLE_VALUE) {
+        if(!ok){FILE_DISPOSITION_INFO disposition={TRUE};(void)SetFileInformationByHandle(file,FileDispositionInfo,&disposition,sizeof(disposition));}
+        CloseHandle(file);
+    }
+    while(count)CloseHandle(parents[--count]);
+    return ok;
+}

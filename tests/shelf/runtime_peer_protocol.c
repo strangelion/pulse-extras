@@ -12,6 +12,12 @@ int main(void) {
     assert(!pulse_peer_parse(f,sizeof(f),PULSE_PEER_HELLO,&value));
     pulse_peer_frame(f,PULSE_PEER_RESULT,3);assert(!pulse_peer_parse(f,sizeof(f),PULSE_PEER_RESULT,&value));
     pulse_peer_frame(f,PULSE_PEER_RESULT,PULSE_PEER_FULL);assert(pulse_peer_parse(f,sizeof(f),PULSE_PEER_RESULT,&value)&&value==PULSE_PEER_FULL);
+    pulse_peer_query_frame(f,PULSE_PEER_HELLO,0);assert(pulse_peer_query_parse(f,sizeof(f),PULSE_PEER_HELLO,&value));
+    assert(!pulse_peer_parse(f,sizeof(f),PULSE_PEER_HELLO,&value));
+    pulse_peer_query_frame(f,PULSE_PEER_QUERY,7);assert(pulse_peer_query_parse(f,sizeof(f),PULSE_PEER_QUERY,&value)&&value==7);
+    pulse_peer_query_frame(f,PULSE_PEER_QUERY,8);assert(!pulse_peer_query_parse(f,sizeof(f),PULSE_PEER_QUERY,&value));
+    pulse_peer_query_frame(f,PULSE_PEER_ANSWER,UINT32_MAX);assert(pulse_peer_query_parse(f,sizeof(f),PULSE_PEER_ANSWER,&value)&&value==UINT32_MAX);
+    f[12]=1;assert(!pulse_peer_query_parse(f,sizeof(f),PULSE_PEER_ANSWER,&value));
     assert(pulse_peer_channel((const unsigned char *)"share_1",7));
     assert(!pulse_peer_channel((const unsigned char *)"../x",4));
     assert(!pulse_peer_channel((const unsigned char *)"A",1));

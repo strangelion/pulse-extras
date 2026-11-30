@@ -15,8 +15,10 @@ unsigned shelf_runtime_peer_pending(void *);
 int shelf_runtime_peer_peek(void *,unsigned,uint32_t *);
 int shelf_runtime_peer_consume(void *,unsigned);
 uint32_t shelf_runtime_peer_send(const unsigned char *,size_t,uint32_t,int (*)(void *),void *);
-typedef struct {unsigned char name[32];uint32_t input,result;} Client;
-static DWORD WINAPI work(void *p){Client *c=p;c->result=shelf_runtime_peer_send(c->name,strlen((const char *)c->name),c->input,NULL,NULL);return 0;}
+int shelf_runtime_peer_publish(void *,uint32_t,const uint32_t *);
+int shelf_runtime_peer_query(const unsigned char *,size_t,uint32_t,uint32_t *,int (*)(void *),void *);
+typedef struct {unsigned char name[32];uint32_t input,result,answer;int query;} Client;
+static DWORD WINAPI work(void *p){Client *c=p;c->result=c->query?(uint32_t)shelf_runtime_peer_query(c->name,strlen((const char *)c->name),c->input,&c->answer,NULL,NULL):shelf_runtime_peer_send(c->name,strlen((const char *)c->name),c->input,NULL,NULL);return 0;}
 static int exchange(void *server,Client *c,uint32_t expected){
     HANDLE thread=CreateThread(NULL,0,work,c,0,NULL);if(!thread)return 0;
     ULONGLONG end=GetTickCount64()+3000u;DWORD state;
@@ -37,6 +39,12 @@ int main(void){
     uint32_t v=0;for(unsigned i=0;i<8;i++){if(!shelf_runtime_peer_peek(server,i,&v)||v!=i){shelf_runtime_peer_close(server);return 5;}}
     if(!shelf_runtime_peer_consume(server,8)||shelf_runtime_peer_pending(server)){shelf_runtime_peer_close(server);return 6;}
     if(!exchange(server,&c,1)||!shelf_runtime_peer_peek(server,0,&v)||v!=42){shelf_runtime_peer_close(server);return 7;}
+    uint32_t values[8]={0,42,UINT32_MAX,0,0,0,0,0};
+    if(!shelf_runtime_peer_publish(server,7,values)){shelf_runtime_peer_close(server);return 9;}
+    c.query=1;c.input=0;if(!exchange(server,&c,1)||c.answer!=0){shelf_runtime_peer_close(server);return 10;}
+    c.input=1;if(!exchange(server,&c,1)||c.answer!=42){shelf_runtime_peer_close(server);return 11;}
+    c.input=2;if(!exchange(server,&c,1)||c.answer!=UINT32_MAX){shelf_runtime_peer_close(server);return 12;}
+    c.input=3;if(!exchange(server,&c,0)||shelf_runtime_peer_pending(server)!=1){shelf_runtime_peer_close(server);return 13;}
     shelf_runtime_peer_close(server);
     if(shelf_runtime_peer_send(c.name,strlen((const char *)c.name),0,NULL,NULL)!=0)return 8;
     return 0;

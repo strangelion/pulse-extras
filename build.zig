@@ -26,7 +26,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [55]std.Build.Module.Import = undefined,
+    all: [56]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -516,6 +516,7 @@ const Modules = struct {
                 .{ .name = "shelf_reducer", .module = shelf_reducer },
             },
         });
+        const sdk_peer_endpoint = b.createModule(.{ .root_source_file = b.path("shared/process/sdk_peer_endpoint.zig"), .target = target, .optimize = optimize });
         var modules = Modules{ .raw = raw, .abi = abi, .host = host, .commands = commands, .context = context_mod, .ui_model = ui_model, .ui_mount = ui_mount, .diagnostics = diagnostics, .process = process_mod, .text = text_mod, .vcs_capabilities = vcs_capabilities, .vcs_identity = vcs_identity, .vcs_risk = vcs_risk, .vcs_detect = vcs_detect, .vcs_provider = vcs_provider, .vcs_cli = vcs_cli, .vcs_snapshot = vcs_snapshot, .vcs_git = vcs_git, .vcs_jj = vcs_jj, .vcs_svn = vcs_svn, .vcs_hg = vcs_hg };
         modules.all = .{
             .{ .name = "companion_library", .module = companion_library },
@@ -529,6 +530,7 @@ const Modules = struct {
             .{ .name = "pulse_context", .module = context_mod },
             .{ .name = "path_syntax", .module = path_syntax },
             .{ .name = "pulse_owner_timer", .module = owner_timer },
+            .{ .name = "sdk_peer_endpoint", .module = sdk_peer_endpoint },
             .{ .name = "pulse_task_progress", .module = task_progress },
             .{ .name = "pulse_async_host", .module = async_host },
             .{ .name = "pulse_pickers", .module = pickers },
@@ -677,6 +679,7 @@ pub fn build(b: *std.Build) void {
         "shared/security/secret_protection.zig",
         "shared/diagnostics/probe_log.zig",
         "shared/process/run.zig",
+        "shared/process/sdk_peer_endpoint.zig",
         "shared/runtime/budget.zig",
         "shared/runtime/retention.zig",
         "shared/runtime/allocator.zig",

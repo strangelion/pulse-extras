@@ -58,6 +58,10 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, desktop_target: std.
         }),
     });
     share.root_module.addImport("share_config", share_config);
+    if (target.result.os.tag == .windows) {
+        share.root_module.addCSourceFile(.{ .file = b.path("extensions/smart-shelf/runtime_peer_win32.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+        share.root_module.link_libc = true;
+    }
     share.root_module.addAnonymousImport("share_desktop_digest", .{ .root_source_file = desktop_digest_source });
     const share_dev = b.step("share-dev", "Build the Share desktop application and Pulse adapter");
     share_dev.dependOn(&b.addInstallArtifact(desktop, .{}).step);

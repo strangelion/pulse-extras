@@ -20,6 +20,7 @@ extern fn shelf_runtime_peer_pending(*anyopaque) c_uint;
 extern fn shelf_runtime_peer_peek(*anyopaque, c_uint, *u32) c_int;
 extern fn shelf_runtime_peer_consume(*anyopaque, c_uint) c_int;
 extern fn shelf_runtime_peer_send([*]const u8, usize, u32, Cancel, ?*anyopaque) u32;
+extern fn shelf_runtime_peer_query([*]const u8, usize, u32, *u32, Cancel, ?*anyopaque) c_int;
 
 pub fn validChannel(name: []const u8) bool {
     if (name.len == 0 or name.len > channel_max or name[0] < 'a' or name[0] > 'z') return false;
@@ -57,7 +58,17 @@ pub const Client = struct {
         return true;
     }
     pub fn admits(self: *const Client, request: rpc.Request) bool {
-        return self.channel.len != 0 and self.attempts < max_send_attempts and std.mem.eql(u8, request.method, "peer.send") and request.arg != null;
+        const arg = request.arg orelse return false;
+        const query = std.mem.eql(u8, request.method, "peer.query");
+        return self.channel.len != 0 and self.attempts < max_send_attempts and (std.mem.eql(u8, request.method, "peer.send") or (query and arg < 8));
+    }
+    pub fn query(self: *Client, key: u32, cancel: Cancel, user: ?*anyopaque) ?[3]u32 {
+        if (self.channel.len == 0 or self.attempts >= max_send_attempts or key >= 8 or cancel(user) != 0) return null;
+        self.attempts += 1;
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+        var answer: u32 = 0;
+        if (shelf_runtime_peer_query(&self.channel.bytes, self.channel.len, key, &answer, cancel, user) != 1 or cancel(user) != 0) return null;
+        return .{ 1, answer, 0 };
     }
     pub fn send(self: *Client, value: u32, cancel: Cancel, user: ?*anyopaque) ?[3]u32 {
         if (self.channel.len == 0 or self.attempts >= max_send_attempts or cancel(user) != 0) return null;

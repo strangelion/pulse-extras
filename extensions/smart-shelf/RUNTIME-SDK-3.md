@@ -210,9 +210,7 @@ Both sides verify they are in the same native host process (not just the same
 user), reject remote clients, and negotiate version 1 plus scalar capability.
 Result 1 means accepted/queued, 2 means full; no ACK means unknown, never
 confirmed failure to deliver. An already queued message is not rolled back.
-Other native extensions can implement the shared `sdk_peer_protocol.h` wire
-contract and opt in with matching channels; Share/VCS are not implicitly
-enabled, and separate-process hosts are unsupported. Same-process native code
+Share and VCS use the same native transport and shared endpoint, with explicit session opt-in. Version 2 negotiates a separate read-only scalar query capability; `peer.query(key)` returns `(1, value, 0)` or unavailable, sharing the four-attempt budget with send. No fallback to V1 on query failure. Key 0 is snapshot schema 1, key 1 is Share usable tray count (unavailable until ready) or VCS panel-open flag, key 2 is Share tray-ready or VCS active flag, key 3 is pending open hint. Other keys are unavailable. `peer.connect.share` or `peer.connect.vcs` grants exactly one channel. V1 value 1 queues a coalesced open hint; other values are discarded. The receiver must explicitly confirm via Share settings or the VCS review command. Confirmation opens the ordinary empty Share window or normal VCS panel, not a transfer or Git operation. Opt-in is reset at deactivate/destroy. Separate-process hosts are unsupported. Same-process native code
 is trusted; other local processes may cause denial of service but are refused
 before negotiation. Close/revoke/disable/rescan/unload close pipes and queues.
 
@@ -234,10 +232,7 @@ digest-bound and provisional until successful worker exit and terminal admission
 | vfs.open / vfs.handle / vfs.close | none / none / own handle | Register, retrieve, retire a native read-only metadata mount |
 | vfs.refresh / vfs.navigate | own handle | Invalidate own root / open own root in a new tab |
 
-VFS exposes a root with one read-only directory named `value-N`; listing and
-stat are real native provider operations. It is a scalar metadata mount, not
-a general virtual file system: extract_file, extract_items and modify are
-not advertised. No host destination writes or arbitrary remote paths.
+VFS exposes a root with one read-only directory named `value-N` and one `value.txt` containing the decimal scalar plus newline. Listing, stat and single-file extraction are real native operations. The host supplies the extraction destination; Lua cannot supply a destination path. Windows accepts only a new ordinary fixed-drive file with verified non-reparse ancestors, refuses overwrite and attempts handle-based cleanup on failure. `extract_items` and `modify` are not advertised. This is not a general writable VFS.
 Registering does not automatically navigate. Configuration is immutable for
 a registration; close and register a new handle in a later invocation to change it.
 

@@ -15,6 +15,7 @@ const commands = @import("pulse_commands");
 const context = @import("pulse_context");
 const mount = @import("pulse_ui_mount");
 const owner_timer = @import("pulse_owner_timer");
+const peer_endpoint = @import("sdk_peer_endpoint");
 const project_route = @import("project_route.zig");
 const settings_mod = @import("settings.zig");
 const vcs_panel = @import("vcs_panel");
@@ -35,6 +36,10 @@ const Instance = struct {
     menu_id: commands.CommandId = 0,
     menu_accepting: bool = false,
     menu_invoking: bool = false,
+    peer: peer_endpoint.Endpoint = .{},
+    peer_accepting: bool = false,
+    peer_toggle_id: commands.CommandId = 0,
+    peer_review_id: commands.CommandId = 0,
     poll_enabled: bool = true,
     timer: owner_timer.Timer,
     auto_root: ?identity.Path = null,
@@ -45,7 +50,7 @@ const Instance = struct {
         const self: *Instance = @ptrCast(@alignCast(user));
         const settings_pending = if (self.settings) |settings| settings.hasPendingTask() else false;
         const panel_pending = if (self.binding) |binding| binding.hasPendingTask() else false;
-        self.timer.set(self.poll_enabled and (settings_pending or panel_pending)) catch |err| {
+        self.timer.set(self.poll_enabled and (settings_pending or panel_pending or self.peer.enabled())) catch |err| {
             diag.event(@errorName(err));
         };
     }
@@ -53,6 +58,14 @@ const Instance = struct {
     fn pollTasks(user: *anyopaque) void {
         const self: *Instance = @ptrCast(@alignCast(user));
         if (!self.poll_enabled) return;
+        if (self.peer.enabled()) {
+            if (!self.peer_accepting) {
+                self.peer.close();
+            } else {
+                const opened = if (self.binding) |binding| binding.model != null else false;
+                if (!self.peer.tick(.{ .mask = 15, .values = .{ 1, @intFromBool(opened), @intFromBool(self.active), @intFromBool(self.peer.pending_open), 0, 0, 0, 0 } })) diag.event("vcs-peer-closed");
+            }
+        }
         if (self.settings) |settings| settings.checkPendingTasks();
         if (self.binding) |binding| binding.checkPendingTask() catch |err| {
             if (binding.last_error == null or binding.last_error.? != err) diag.status("vcs-panel-task-poll", statusOf(err));
@@ -82,6 +95,16 @@ const Instance = struct {
         // A successful zero ID is unusable; never admit its callbacks.
         self.menu_accepting = self.menu_id != 0;
         diag.status("vcs-menu-registered", @intFromBool(self.menu_accepting));
+        var toggle = commands.descriptor("vcs.peer-toggle", "VCS: Toggle Smart Shelf link / 切换灵动架连接", &onPeerCommand);
+        toggle.kinds = commands.Kind.files | commands.Kind.directories | commands.Kind.background;
+        toggle.max_selection = 4096;
+        toggle.user = self;
+        self.peer_toggle_id = table.register(&toggle) catch 0;
+        var review = commands.descriptor("vcs.peer-review", "VCS: Open requested panel / 确认灵动架请求", &onPeerCommand);
+        review.kinds = toggle.kinds;
+        review.max_selection = 4096;
+        review.user = self;
+        self.peer_review_id = table.register(&review) catch 0;
     }
 
     fn openFromMenu(self: *Instance) host_mod.Error!void {
@@ -467,6 +490,27 @@ const FolderSelection = struct {
     }
 };
 
+fn onPeerCommand(user: ?*anyopaque, id: commands.CommandId, _: [*c]const commands.SelectionSnapshot) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    if (!self.peer_accepting or !self.poll_enabled or id == 0) return;
+    if (id == self.peer_toggle_id) {
+        if (self.peer.enabled()) {
+            self.peer.close();
+            diag.event("vcs-peer-disabled");
+        } else if (self.peer.open("vcs")) {
+            self.timer.set(true) catch {
+                self.peer.close();
+                diag.event("vcs-peer-timer-failed");
+                return;
+            };
+            diag.event("vcs-peer-enabled");
+        } else diag.event("vcs-peer-unavailable");
+        Instance.syncTaskTimer(self);
+    } else if (id == self.peer_review_id and self.peer.takeOpen()) {
+        self.openFromMenu() catch |err| diag.status("vcs-peer-open", statusOf(err));
+    }
+}
+
 fn invokeMenu(user: ?*anyopaque, id: commands.CommandId, snapshot: [*c]const commands.SelectionSnapshot) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.menu_accepting or self.menu_invoking or id == 0 or id != self.menu_id) return;
@@ -615,6 +659,7 @@ fn activate(raw: ?*anyopaque) callconv(.c) abi.Status {
             if (self.settings) |settings| {
                 if (settings.active and settings.page != 0 and settings.panel != null and !settings.poisoned) {
                     settings.setMainPanelFailed(true);
+                    self.peer_accepting = true;
                     diag.event("vcs-activated-settings-only");
                     return abi.ok;
                 }
@@ -622,12 +667,15 @@ fn activate(raw: ?*anyopaque) callconv(.c) abi.Status {
         }
         return statusOf(err);
     };
+    self.peer_accepting = true;
     diag.event(if (self.session != null) "vcs-activated-reviewed" else if (self.binding != null and self.binding.?.metadata_only) "vcs-activated-preview" else "vcs-activated-locked");
     return abi.ok;
 }
 
 fn deactivate(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
+    self.peer_accepting = false;
+    self.peer.close();
     self.poll_enabled = false;
     self.timer.close() catch |err| diag.status("vcs-owner-timer-close-failed", @intFromError(err));
     if (self.settings) |settings| settings.close() catch |err| diag.status("vcs-settings-deactivate", @intFromError(err));
@@ -641,6 +689,8 @@ fn deactivate(raw: ?*anyopaque) callconv(.c) void {
 fn destroy(raw: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw orelse return));
     self.menu_accepting = false;
+    self.peer_accepting = false;
+    self.peer.close();
     self.poll_enabled = false;
     const timer_outcome = self.timer.retireAtHostDestroy();
     switch (timer_outcome) {
@@ -662,6 +712,15 @@ fn destroy(raw: ?*anyopaque) callconv(.c) void {
         }
         self.menu_id = 0;
     }
+    if (self.menu_table) |table| {
+        for ([_]commands.CommandId{ self.peer_toggle_id, self.peer_review_id }) |id| {
+            if (id != 0) table.unregister(id) catch |err| {
+                if (err != error.State) diag.status("vcs-peer-command-unregister", @intFromError(err));
+            };
+        }
+    }
+    self.peer_toggle_id = 0;
+    self.peer_review_id = 0;
     self.menu_table = null;
     self.stop() catch |err| {
         diag.status("vcs-destroy-stop-failed", @intFromError(err));

@@ -1199,9 +1199,9 @@ pub const Instance = struct {
 
     fn runtimeRpcValues(self: *Instance, request: runtime_rpc.Request) ?[3]u32 {
         const method = request.method;
-        if (std.mem.eql(u8, method, "peer.send")) {
+        if (std.mem.eql(u8, method, "peer.send") or std.mem.eql(u8, method, "peer.query")) {
             if (self.runtime_work.mask & runtime_plan.peer_connect == 0 or !self.runtime_work.peer_client.admits(request)) return null;
-            return .{ 1, 0, 0 }; // actual send is performed by worker after admission
+            return .{ 1, 0, 0 }; // actual exchange is performed by worker after admission
         }
         if (std.mem.startsWith(u8, method, "peer.")) {
             const draft = if (self.runtime_peer_draft) |*d| d else return null;

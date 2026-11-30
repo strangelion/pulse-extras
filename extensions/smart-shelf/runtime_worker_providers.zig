@@ -4,6 +4,8 @@
 //! VFS callbacks are deliberately userdata-free: upstream unregister_mount
 //! cancels in-flight work but does not synchronously drain it.
 const std = @import("std");
+const builtin = @import("builtin");
+extern fn shelf_runtime_vfs_materialize([*]const u8, usize, [*]const u8, usize, *const fn (?*anyopaque) callconv(.c) u32, ?*anyopaque) c_int;
 const raw = @import("pulse_raw");
 const abi = @import("pulse_abi");
 const host_mod = @import("pulse_host");
@@ -79,12 +81,13 @@ pub const Native = struct {
                 self.table = .{ .vfs = t };
                 var desc = std.mem.zeroes(raw.PulseVfsMountDesc);
                 desc.size = @sizeOf(raw.PulseVfsMountDesc);
-                desc.capabilities = @intCast(raw.PULSE_VFS_CAP_LIST_DIR | raw.PULSE_VFS_CAP_STAT | raw.PULSE_VFS_CAP_READONLY);
+                desc.capabilities = @intCast(raw.PULSE_VFS_CAP_LIST_DIR | raw.PULSE_VFS_CAP_STAT | raw.PULSE_VFS_CAP_READONLY | raw.PULSE_VFS_CAP_EXTRACT_FILE);
                 desc.mount_id = abi.view(name);
                 desc.display_name = abi.view(title);
                 desc.list_dir = &listDir;
                 desc.stat = &stat;
-                // No extract/modify capability, no pointer to an Instance or
+                desc.extract_file = &extractFile;
+                // No modify capability, no pointer to an Instance or
                 // slot. A retired callback can only read its own mount ID.
                 break :blk create(t.context, &desc, &id);
             },
@@ -241,15 +244,41 @@ fn vfsRead(mount: abi.StringView, rel: abi.StringView, emit: raw.PulseVfsEmitEnt
     var buf: [32]u8 = undefined;
     const name = std.fmt.bufPrint(&buf, "value-{d}", .{value}) catch return abi.error_argument;
     const child = std.mem.eql(u8, path, name);
-    if (is_stat and !child) return abi.error_unavailable;
+    const file = std.mem.eql(u8, path, "value.txt");
+    if (is_stat and !child and !file) return abi.error_unavailable;
     if (!is_stat and child) return abi.ok;
     if (!is_stat and path.len != 0) return abi.error_argument;
     var entry = std.mem.zeroes(raw.PulseVfsEntry);
     entry.size = @sizeOf(raw.PulseVfsEntry);
-    entry.flags = @intCast(raw.PULSE_VFS_ENTRY_DIRECTORY | raw.PULSE_VFS_ENTRY_READONLY);
-    entry.name = abi.view(name);
-    entry.type_text = abi.view("Smart Shelf scalar snapshot");
-    if (cancelled(cancel[0].context) != 0 or publish(ctx, &entry) == 0) return abi.error_state;
+    if (!is_stat or child) {
+        entry.flags = @intCast(raw.PULSE_VFS_ENTRY_DIRECTORY | raw.PULSE_VFS_ENTRY_READONLY);
+        entry.name = abi.view(name);
+        entry.type_text = abi.view("Smart Shelf scalar snapshot");
+        if (cancelled(cancel[0].context) != 0 or publish(ctx, &entry) == 0) return abi.error_state;
+    }
+    if (!is_stat or file) {
+        var text_buf: [16]u8 = undefined;
+        const content = std.fmt.bufPrint(&text_buf, "{d}\n", .{value}) catch return abi.error_argument;
+        entry.flags = @intCast(raw.PULSE_VFS_ENTRY_READONLY);
+        entry.name = abi.view("value.txt");
+        entry.type_text = abi.view("Text");
+        entry.size_bytes = content.len;
+        if (cancelled(cancel[0].context) != 0 or publish(ctx, &entry) == 0) return abi.error_state;
+    }
+    return abi.ok;
+}
+
+fn extractFile(_: ?*anyopaque, mount: abi.StringView, rel: abi.StringView, dest: abi.StringView, cancel: [*c]const raw.PulseVfsCancelToken) callconv(.c) abi.Status {
+    const value = mountValue(mount) orelse return abi.error_argument;
+    if (!std.mem.eql(u8, abi.slice(rel) orelse return abi.error_argument, "value.txt")) return abi.error_argument;
+    const path = abi.slice(dest) orelse return abi.error_argument;
+    if (path.len == 0 or path.len > 960 or cancel == null) return abi.error_argument;
+    const cancelled = cancel[0].is_cancelled orelse return abi.error_argument;
+    if (cancelled(cancel[0].context) != 0) return abi.error_state;
+    var buf: [16]u8 = undefined;
+    const content = std.fmt.bufPrint(&buf, "{d}\n", .{value}) catch return abi.error_argument;
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return abi.error_unavailable;
+    if (shelf_runtime_vfs_materialize(path.ptr, path.len, content.ptr, content.len, cancelled, cancel[0].context) != 1) return abi.error_state;
     return abi.ok;
 }
 
@@ -295,7 +324,9 @@ const Fixture = struct {
     }
     fn emit(user: ?*anyopaque, entry: [*c]const raw.PulseVfsEntry) callconv(.c) u32 {
         const self: *Fixture = @ptrCast(@alignCast(user orelse return 0));
-        if (entry == null or !std.mem.eql(u8, abi.slice(entry[0].name) orelse return 0, "value-42")) return 0;
+        if (entry == null) return 0;
+        const name = abi.slice(entry[0].name) orelse return 0;
+        if (!std.mem.eql(u8, name, "value-42") and !(std.mem.eql(u8, name, "value.txt") and entry[0].size_bytes == 3)) return 0;
         self.published += 1;
         return 1;
     }
@@ -359,9 +390,12 @@ test "stateless VFS snapshot rejects noncanonical IDs, traversal and cancellatio
     try std.testing.expectEqual(abi.ok, listDir(null, id, abi.view(""), &Fixture.emit, &fixture, &cancel));
     try std.testing.expectEqual(abi.ok, listDir(null, id, abi.view("value-42"), &Fixture.emit, &fixture, &cancel));
     try std.testing.expectEqual(abi.ok, stat(null, id, abi.view("value-42"), &Fixture.emit, &fixture, &cancel));
+    try std.testing.expectEqual(abi.ok, stat(null, id, abi.view("value.txt"), &Fixture.emit, &fixture, &cancel));
+    try std.testing.expectEqual(abi.error_argument, extractFile(null, id, abi.view("../value.txt"), abi.view("ignored"), &cancel));
     try std.testing.expectEqual(abi.error_argument, listDir(null, id, abi.view("../value-42"), &Fixture.emit, &fixture, &cancel));
     try std.testing.expectEqual(abi.error_argument, listDir(null, abi.view("shelf-01-42"), abi.view(""), &Fixture.emit, &fixture, &cancel));
     fixture.cancelled = true;
     try std.testing.expectEqual(abi.error_state, listDir(null, id, abi.view(""), &Fixture.emit, &fixture, &cancel));
-    try std.testing.expectEqual(@as(u32, 2), fixture.published);
+    try std.testing.expectEqual(abi.error_state, extractFile(null, id, abi.view("value.txt"), abi.view("ignored"), &cancel));
+    try std.testing.expectEqual(@as(u32, 4), fixture.published);
 }
