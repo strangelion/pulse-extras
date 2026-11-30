@@ -190,8 +190,8 @@ pub fn modify(_: ?*anyopaque, mount: abi.StringView, changes: [*c]const raw.Puls
     } else {
         for (0..count) |i| {
             if (cancelled(cancel)) return abi.error_state;
-            const change = &changes[i];
-            if (change.size < @sizeOf(raw.PulseVfsChange)) return abi.error_argument;
+            if (changes[i].size < @sizeOf(raw.PulseVfsChange)) return abi.error_argument;
+            const change = changes[i];
             var value: ?u32 = null;
             if (change.kind == raw.PULSE_VFS_CHANGE_PUT) {
                 const source = abi.slice(change.source_path_utf8) orelse return abi.error_argument;
@@ -201,7 +201,7 @@ pub fn modify(_: ?*anyopaque, mount: abi.StringView, changes: [*c]const raw.Puls
                 if (shelf_vfs_read_scalar(source.ptr, source.len, &scalar) != 1) return abi.error_argument;
                 value = scalar;
             }
-            if (!stage(&next, change, value)) return abi.error_argument;
+            if (!stage(&next, &change, value)) return abi.error_argument;
         }
     }
     if (cancelled(cancel)) return abi.error_state;
