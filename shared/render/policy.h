@@ -105,6 +105,42 @@ static inline uint32_t pulse_render_gpu_backing(uint32_t w,uint32_t h,uint32_t q
 static inline int pulse_render_pool_fits(uint32_t used,uint32_t old,uint32_t next,uint32_t limit) {
     return next&&old<=used&&(uint64_t)used-old+next<=limit;
 }
+/* CPU submission time is a pressure proxy, not GPU completion or vsync.
+ * A user quality setting is a ceiling. Sustained overload reduces it;
+ * sustained headroom restores it. Ignore cold allocations in callers. */
+typedef struct {
+    uint32_t cap,over,under,average_us;
+} PulseFrameBudget;
+static inline void pulse_render_budget_reset(PulseFrameBudget *b){
+    *b=(PulseFrameBudget){.cap=4};
+}
+static inline void pulse_render_budget_note(PulseFrameBudget *b,uint64_t us,uint32_t interval_ms){
+    if(!b->cap)pulse_render_budget_reset(b);
+    if(!us||interval_ms<10||interval_ms>33)return;
+    if(us>1000000u)us=1000000u;
+    uint32_t sample=(uint32_t)us;
+    b->average_us=b->average_us?(b->average_us*7u+sample+4u)/8u:sample;
+    uint32_t budget=interval_ms*1000u;
+    if(b->average_us>budget*8u/10u){
+        b->under=0;
+        if(b->over<8)++b->over;
+        if(b->over==8&&b->cap>1){b->cap/=2;b->over=0;}
+    }else if(b->average_us<budget/2u){
+        b->over=0;
+        if(b->under<120)++b->under;
+        if(b->under==120&&b->cap<4){b->cap*=2;b->under=0;}
+    }else b->over=b->under=0;
+}
+static inline uint32_t pulse_render_budget_samples(PulseFrameBudget b,uint32_t requested){
+    return b.cap&&b.cap<requested?b.cap:requested;
+}
+#define PULSE_GPU_IDLE_BUDGET (8u*1024u*1024u)
+#define PULSE_GPU_IDLE_SLOTS 4u
+#define PULSE_GPU_IDLE_MS 1500u
+static inline int pulse_render_idle_fits(uint32_t active,uint32_t idle,uint32_t next){
+    return next&&((uint64_t)idle+next<=PULSE_GPU_IDLE_BUDGET)&&
+        ((uint64_t)active+idle+next<=PULSE_GPU_POOL_BUDGET);
+}
 /* Backend-neutral appearance and placement contract. Palette values use
  * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.
  * A material describes appearance, not access to the desktop backdrop. */

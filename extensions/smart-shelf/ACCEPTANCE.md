@@ -93,3 +93,5 @@ Edge continuity: move in small increments over a static desktop and during expan
 Shared surface/motion migration: native ABI and paint semantics must remain unchanged. Verify layout cache hit on position/color-only change, miss on width change, invalidate on font change, bounded eviction, teardown, and CPU/GPU recovery. Other extensions may consume the public headers but are not yet migrated.
 
 Shared device: validate two HWNDs using one D3D11 device and context, independent targets, nested paint deferred, pool budget downgrade, first renderer recovery while second continues, final release and physical GPU resource profiling. No cross-thread/cross-DLL sharing or Companion migration claimed.
+
+Idle source texture cache: verify exact-size cross-window identity, clearing, private/failed exclusion, budget eviction and last owner release. Adaptive sample ceiling: deterministic portable pressure/hysteresis tests; physical GPU timing and refresh pacing remain pending. No captured desktop textures enter the pool.

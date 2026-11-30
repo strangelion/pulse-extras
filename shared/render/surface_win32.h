@@ -36,6 +36,7 @@ typedef struct {
     ShelfGpu *gpu;
     PulseGpuPool *peer_pool; /* retained until first GPU creation or destruction */
     LARGE_INTEGER gpu_started;
+    uint64_t gpu_alloc_before,gpu_reuse_before,gpu_surface_before;
 } PulseSurfaceCache;
 typedef struct {
     HDC target,dc;
@@ -138,6 +139,8 @@ static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundn
             c->gpu=pulse_gpu_create(w,c->peer_pool);
             pulse_gpu_pool_release(c->peer_pool);c->peer_pool=NULL;
         }
+        if(c->gpu&&!c->gpu->interval_ms)c->gpu->interval_ms=pulse_window_frame_interval(w);
+        if(c->gpu){c->gpu_alloc_before=c->gpu->texture_allocations;c->gpu_reuse_before=c->gpu->texture_reuses;c->gpu_surface_before=c->gpu->surface_allocations;}
         if(c->gpu&&!c->retired&&shelf_gpu_begin(c->gpu,width,height,roundness,alpha,font_height,quality)){
             *out=c;return 1;
         }
@@ -163,6 +166,8 @@ static inline int pulse_surface_end_gpu(PulseSurfaceCache *c,int width,int heigh
             if(elapsed<1000000000000.0)us=(uint64_t)elapsed;
         }
         pulse_render_note_time(&c->stats,us);
+        pulse_gpu_note_frame(c->gpu,us,c->gpu_alloc_before==c->gpu->texture_allocations&&
+            c->gpu_reuse_before==c->gpu->texture_reuses&&c->gpu_surface_before==c->gpu->surface_allocations);
     }
     if(!ok||c->retired){c->gpu_disabled=1;shelf_gpu_release(c->gpu);c->gpu=NULL;pulse_render_note_bytes(&c->stats,0);}
     c->busy=0;

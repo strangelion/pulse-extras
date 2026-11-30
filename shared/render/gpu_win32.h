@@ -11,17 +11,85 @@ typedef HRESULT (WINAPI *ShelfD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *ShelfCompCreate)(IDXGIDevice *,REFIID,void **);
 typedef struct {
+    ID3D11Texture2D *texture;
+    UINT width,height;
+    ULONGLONG retired_at;
+} PulseGpuIdle;
+typedef struct {
     HMODULE d3d,dcomp;
     ID3D11Device *device;
     ID3D11DeviceContext *context;
     DWORD thread;
     uint32_t refs,used,mip_supported;
     void *active; /* one immediate-context paint lease */
+    PulseGpuIdle idle[PULSE_GPU_IDLE_SLOTS];
+    uint32_t idle_bytes;
+    uint64_t idle_hits,idle_evictions;
 } PulseGpuPool;
+static inline void pulse_gpu_idle_evict(PulseGpuPool *p,unsigned i){
+    PulseGpuIdle *e=&p->idle[i];
+    if(!e->texture)return;
+    p->idle_bytes-=e->width*e->height*4u;
+    e->texture->lpVtbl->Release(e->texture);
+    *e=(PulseGpuIdle){0};
+    pulse_render_inc(&p->idle_evictions);
+}
+static inline void pulse_gpu_idle_trim(PulseGpuPool *p,ULONGLONG now){
+    for(unsigned i=0;i<PULSE_GPU_IDLE_SLOTS;i++)
+        if(p->idle[i].texture&&(now-p->idle[i].retired_at>=PULSE_GPU_IDLE_MS||
+           FAILED(p->device->lpVtbl->GetDeviceRemovedReason(p->device))))pulse_gpu_idle_evict(p,i);
+}
+static inline int pulse_gpu_idle_evict_oldest(PulseGpuPool *p){
+    unsigned oldest=PULSE_GPU_IDLE_SLOTS;
+    for(unsigned i=0;i<PULSE_GPU_IDLE_SLOTS;i++)if(p->idle[i].texture&&
+       (oldest==PULSE_GPU_IDLE_SLOTS||p->idle[i].retired_at<p->idle[oldest].retired_at))oldest=i;
+    if(oldest==PULSE_GPU_IDLE_SLOTS)return 0;
+    pulse_gpu_idle_evict(p,oldest);return 1;
+}
+static inline ID3D11Texture2D *pulse_gpu_idle_take(PulseGpuPool *p,UINT w,UINT h){
+    pulse_gpu_idle_trim(p,GetTickCount64());
+    for(unsigned i=0;i<PULSE_GPU_IDLE_SLOTS;i++){
+        PulseGpuIdle *e=&p->idle[i];
+        if(e->texture&&e->width==w&&e->height==h){
+            ID3D11Texture2D *texture=e->texture;
+            p->idle_bytes-=w*h*4u;*e=(PulseGpuIdle){0};
+            pulse_render_inc(&p->idle_hits);return texture;
+        }
+    }
+    return NULL;
+}
+/* Takes ownership only on success. Source textures from a desktop lens,
+ * failed frame or other sensitive producer must never be offered. Clear
+ * every pixel before retirement; commands stay on the same GPU context. */
+static inline int pulse_gpu_idle_put(PulseGpuPool *p,ID3D11Texture2D *texture,UINT w,UINT h){
+    if(!texture||!p->device||!p->context||p->refs<2||!w||!h||
+       (uint64_t)w*h>PULSE_RENDER_GPU_PIXELS||
+       FAILED(p->device->lpVtbl->GetDeviceRemovedReason(p->device)))return 0;
+    uint32_t bytes=w*h*4u;
+    pulse_gpu_idle_trim(p,GetTickCount64());
+    while(!pulse_render_idle_fits(p->used,p->idle_bytes,bytes)){
+        if(!pulse_gpu_idle_evict_oldest(p))return 0;
+    }
+    unsigned slot=PULSE_GPU_IDLE_SLOTS;
+    for(unsigned i=0;i<PULSE_GPU_IDLE_SLOTS;i++)if(!p->idle[i].texture){slot=i;break;}
+    if(slot==PULSE_GPU_IDLE_SLOTS){
+        if(!pulse_gpu_idle_evict_oldest(p))return 0;
+        for(unsigned i=0;i<PULSE_GPU_IDLE_SLOTS;i++)if(!p->idle[i].texture){slot=i;break;}
+    }
+    if(slot==PULSE_GPU_IDLE_SLOTS)return 0;
+    ID3D11RenderTargetView *view=NULL;
+    if(FAILED(p->device->lpVtbl->CreateRenderTargetView(p->device,(ID3D11Resource *)texture,NULL,&view)))return 0;
+    const FLOAT clear[4]={0,0,0,0};
+    p->context->lpVtbl->ClearRenderTargetView(p->context,view,clear);
+    view->lpVtbl->Release(view);
+    p->idle[slot]=(PulseGpuIdle){texture,w,h,GetTickCount64()};
+    p->idle_bytes+=bytes;return 1;
+}
 static inline void pulse_gpu_pool_release(PulseGpuPool *p){
     if(!p)return;
     if(p->thread!=GetCurrentThreadId()||!p->refs)return;
     if(--p->refs)return;
+    for(unsigned i=0;i<PULSE_GPU_IDLE_SLOTS;i++)pulse_gpu_idle_evict(p,i);
     if(p->context){p->context->lpVtbl->ClearState(p->context);p->context->lpVtbl->Release(p->context);}
     if(p->device)p->device->lpVtbl->Release(p->device);
     if(p->dcomp)FreeLibrary(p->dcomp);
@@ -61,15 +129,27 @@ typedef struct {
     PulseD2D vector;
     PulseLiquid liquid;
     UINT width,height,scale,mip_supported,reserved;
-    uint64_t texture_allocations,surface_allocations,presentations;
+    uint64_t texture_allocations,texture_reuses,surface_allocations,presentations;
+    uint32_t private_texture,quality_seen,interval_ms;
+    PulseFrameBudget budget;
 } ShelfGpu;
 static inline void shelf_gpu_release(ShelfGpu *g) {
+    int failed=g->presenter.failed||g->vector.failed;
     pulse_comp_detach(&g->presenter);
     pulse_liquid_dispose(&g->liquid);
     pulse_d2d_dispose(&g->vector);
     if(g->mip_view)g->mip_view->lpVtbl->Release(g->mip_view);
     if(g->mips)g->mips->lpVtbl->Release(g->mips);
-    if(g->texture)g->texture->lpVtbl->Release(g->texture);
+    if(g->texture){
+        /* Release the active reservation before admitting an idle texture.
+         * Never park a failed, in-flight or desktop-derived frame. */
+        int parked=0;
+        if(g->pool&&!g->pool->active&&!g->private_texture&&g->presentations&&!failed&&g->reserved<=g->pool->used){
+            g->pool->used-=g->reserved;g->reserved=0;
+            parked=pulse_gpu_idle_put(g->pool,g->texture,g->width,g->height);
+        }
+        if(!parked)g->texture->lpVtbl->Release(g->texture);
+    }
     if(g->composition)g->composition->lpVtbl->Release(g->composition);
     if(g->pool){
         if(g->pool->active==g)g->pool->active=NULL;
@@ -101,10 +181,13 @@ static inline ShelfGpu *shelf_gpu_create(HWND w){return pulse_gpu_create(w,NULL)
 static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height,uint32_t quality) {
     if(!g->pool||g->pool->thread!=GetCurrentThreadId()||g->pool->active||g->presenter.failed||w<=0||h<=0||
        FAILED(g->device->lpVtbl->GetDeviceRemovedReason(g->device)))return 0;
-    UINT q=pulse_render_gpu_samples((uint32_t)w,(uint32_t)h,quality,g->mip_supported);
+    if(g->quality_seen!=quality+1u){g->quality_seen=quality+1u;pulse_render_budget_reset(&g->budget);}
+    UINT q=pulse_render_budget_samples(g->budget,pulse_render_gpu_samples((uint32_t)w,(uint32_t)h,quality,g->mip_supported));
     if(!q)return 0;
+    pulse_gpu_idle_trim(g->pool,GetTickCount64());
     PulseRenderCapacity capacity={0};uint32_t bytes=0;
     int lens=pulse_liquid_enabled(g->presenter.window);
+    if(lens)g->private_texture=1; /* permanently exclude this renderer from retirement */
     for(;q;q/=2){
         capacity=pulse_render_gpu_capacity((uint32_t)w*q,(uint32_t)h*q,g->scale==q?g->width:0,g->scale==q?g->height:0);
         bytes=pulse_render_gpu_backing(capacity.width,capacity.height,q,lens);
@@ -116,6 +199,8 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
     }
     if(!q||!capacity.width)return 0;
     g->pool->active=g;
+    while((uint64_t)g->pool->used-g->reserved+bytes+g->pool->idle_bytes>PULSE_GPU_POOL_BUDGET)
+        if(!pulse_gpu_idle_evict_oldest(g->pool))return 0;
     g->pool->used=g->pool->used-g->reserved+bytes;g->reserved=bytes;
     UINT cw=capacity.width,ch=capacity.height;
     if(!g->texture||g->width!=cw||g->height!=ch||g->scale!=q){
@@ -128,7 +213,12 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
         desc.Width=cw;desc.Height=ch;desc.MipLevels=1;desc.ArraySize=1;
         desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
         desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_RENDER_TARGET;
-        if(FAILED(g->device->lpVtbl->CreateTexture2D(g->device,&desc,NULL,&g->texture)))return 0;
+        if(!g->private_texture)g->texture=pulse_gpu_idle_take(g->pool,cw,ch);
+        if(g->texture)pulse_render_inc(&g->texture_reuses);
+        else{
+            if(FAILED(g->device->lpVtbl->CreateTexture2D(g->device,&desc,NULL,&g->texture)))return 0;
+            pulse_render_inc(&g->texture_allocations);
+        }
         static const GUID surface_iid={0xcafcb56c,0x6ac3,0x4889,{0xbf,0x47,0x9e,0x23,0xbb,0xd2,0x60,0xec}};
         IDXGISurface *surface=NULL;
         if(FAILED(g->texture->lpVtbl->QueryInterface(g->texture,&surface_iid,(void **)&surface)))return 0;
@@ -142,7 +232,7 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
             if(FAILED(g->device->lpVtbl->CreateTexture2D(g->device,&desc,NULL,&g->mips))||
                FAILED(g->device->lpVtbl->CreateShaderResourceView(g->device,(ID3D11Resource *)g->mips,NULL,&g->mip_view)))return 0;
         }
-        g->width=cw;g->height=ch;g->scale=q;pulse_render_inc(&g->texture_allocations);
+        g->width=cw;g->height=ch;g->scale=q;
     }
     if(pulse_liquid_enabled(g->presenter.window))
         (void)pulse_liquid_prepare(&g->liquid,g->presenter.window,g->device,g->context,w,h,roundness,quality);
@@ -169,6 +259,9 @@ static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
     if(replaced)pulse_render_inc(&g->surface_allocations);
     g->pool->active=NULL;
     return 1;
+}
+static inline void pulse_gpu_note_frame(ShelfGpu *g,uint64_t us,int warm){
+    if(warm)pulse_render_budget_note(&g->budget,us,g->interval_ms?g->interval_ms:16u);
 }
 static inline uint32_t shelf_gpu_logical_bytes(const ShelfGpu *g) {
     if(!g->scale)return 0;

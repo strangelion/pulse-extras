@@ -72,6 +72,18 @@ int main(void) {
     CHECK(pulse_render_pool_fits(60u,20u,24u,64u));
     CHECK(!pulse_render_pool_fits(60u,20u,25u,64u));
     CHECK(!pulse_render_pool_fits(10u,20u,1u,64u));
+    PulseFrameBudget budget={0};pulse_render_budget_reset(&budget);
+    for(unsigned i=0;i<7;i++)pulse_render_budget_note(&budget,15000,16);
+    CHECK(budget.cap==4);
+    pulse_render_budget_note(&budget,15000,16);CHECK(budget.cap==2);
+    for(unsigned i=0;i<8;i++)pulse_render_budget_note(&budget,15000,16);
+    CHECK(budget.cap==1&&pulse_render_budget_samples(budget,4)==1);
+    for(unsigned i=0;i<300;i++)pulse_render_budget_note(&budget,2000,16);
+    CHECK(budget.cap==4&&pulse_render_budget_samples(budget,2)==2);
+    pulse_render_budget_reset(&budget);CHECK(budget.cap==4);
+    CHECK(pulse_render_idle_fits(PULSE_GPU_POOL_BUDGET-1024u,0,1024));
+    CHECK(!pulse_render_idle_fits(PULSE_GPU_POOL_BUDGET-1024u,1024,1));
+    CHECK(!pulse_render_idle_fits(0,PULSE_GPU_IDLE_BUDGET,1));
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);

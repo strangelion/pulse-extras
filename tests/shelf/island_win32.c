@@ -270,6 +270,25 @@ int main(void) {
         pulse_d2d_clear(&pc->gpu->vector,RGB(22,44,66));
         CHECK(pulse_surface_end_gpu(pc,64,64)==1&&pool->active==NULL);
         CHECK(pool->used==pc->gpu->reserved+gpu->reserved&&pool->used<=PULSE_GPU_POOL_BUDGET);
+        ID3D11Texture2D *retired_texture=pc->gpu->texture;
+        pulse_surface_cache_destroy(peer);CHECK(DestroyWindow(peer));
+        CHECK(pool->refs==1&&pool->idle_bytes==64u*64u*4u);
+        peer=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"GPU peer reuse",WS_POPUP,0,0,64,64,NULL,NULL,NULL,NULL);
+        CHECK(peer&&pulse_surface_share_device(peer,gpu_island.window));
+        CHECK(pulse_surface_begin_gpu(peer,64,64,16,255,14,2,&pc)==1);
+        CHECK(pc->gpu->texture==retired_texture&&pc->gpu->texture_reuses==1&&pc->gpu->texture_allocations==0);
+        CHECK(pool->idle_hits==1&&pool->idle_bytes==0);
+        pulse_d2d_clear(&pc->gpu->vector,RGB(22,44,66));
+        CHECK(pulse_surface_end_gpu(pc,64,64)==1);
+        printf("GPU idle source reuse: hits=%llu; active=%u idle=%u\n",(unsigned long long)pool->idle_hits,pool->used,pool->idle_bytes);
+        /* A renderer marked private is never retired into the idle pool. */
+        pc->gpu->private_texture=1;
+        pulse_surface_cache_destroy(peer);CHECK(DestroyWindow(peer));
+        CHECK(pool->refs==1&&pool->idle_bytes==0);
+        peer=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"GPU peer recovery",WS_POPUP,0,0,64,64,NULL,NULL,NULL,NULL);
+        CHECK(peer&&pulse_surface_share_device(peer,gpu_island.window));
+        CHECK(pulse_surface_begin_gpu(peer,64,64,16,255,14,2,&pc)==1);
+        pulse_d2d_clear(&pc->gpu->vector,RGB(22,44,66));CHECK(pulse_surface_end_gpu(pc,64,64)==1);
         HWND original=gpu_island.window;
         gpu_cache->gpu->presenter.failed=1;
         for(unsigned attempt=0;attempt<4&&gpu_island.window;attempt++){
