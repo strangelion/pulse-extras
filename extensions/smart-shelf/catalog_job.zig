@@ -1,5 +1,6 @@
 //! Host-owned scan job; result and notification handle retained until terminal release.
 const builtin = @import("builtin");
+const std = @import("std");
 const raw = @import("pulse_raw");
 const progress = @import("pulse_task_progress");
 const catalog = @import("catalog.zig");
@@ -14,7 +15,7 @@ extern fn shelf_catalog_session_begin() c_int;
 extern fn shelf_catalog_session_end() c_int;
 
 pub const Session = enum { unavailable, clean, recovery };
-pub fn beginSession() Session {
+fn beginSession() Session {
     if (comptime builtin.os.tag != .windows or builtin.is_test) return .clean;
     return switch (shelf_catalog_session_begin()) {
         1 => .clean,
@@ -22,10 +23,30 @@ pub fn beginSession() Session {
         else => .unavailable,
     };
 }
-pub fn endSession() bool {
+fn endSession() bool {
     if (comptime builtin.os.tag != .windows or builtin.is_test) return true;
     return shelf_catalog_session_end() == 1;
 }
+
+// Stable host-task userdata. Only this worker performs durable marker flushes.
+pub const ConsentJob = struct {
+    pub const Mode = enum { begin, end };
+    mode: Mode = .begin,
+    result: Session = .unavailable,
+
+    pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
+        const self: *ConsentJob = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
+        if (ctx == null) return raw.PULSE_TASK_FAILED;
+        if (ctx[0].cancelled) |check| {
+            if (check(ctx[0].context) != 0) return raw.PULSE_TASK_CANCELLED;
+        }
+        self.result = switch (self.mode) {
+            .begin => beginSession(),
+            .end => if (endSession()) .clean else .unavailable,
+        };
+        return if (self.result == .unavailable) raw.PULSE_TASK_FAILED else raw.PULSE_TASK_COMPLETED;
+    }
+};
 
 pub const Owner = struct {
     handle: ?*anyopaque = null,
@@ -97,3 +118,22 @@ pub const Job = struct {
         return raw.PULSE_TASK_COMPLETED;
     }
 };
+
+test "consent worker distinguishes cancellation from completed durability" {
+    const Cancel = struct {
+        fn check(_: ?*anyopaque) callconv(.c) u32 {
+            return 1;
+        }
+    };
+    var job: ConsentJob = .{};
+    var ctx = std.mem.zeroes(raw.PulseTaskContext);
+    ctx.cancelled = &Cancel.check;
+    try std.testing.expectEqual(@as(u32, raw.PULSE_TASK_CANCELLED), ConsentJob.work(&job, &ctx));
+    try std.testing.expectEqual(Session.unavailable, job.result);
+    ctx.cancelled = null;
+    try std.testing.expectEqual(@as(u32, raw.PULSE_TASK_COMPLETED), ConsentJob.work(&job, &ctx));
+    try std.testing.expectEqual(Session.clean, job.result);
+    job = .{ .mode = .end };
+    try std.testing.expectEqual(@as(u32, raw.PULSE_TASK_COMPLETED), ConsentJob.work(&job, &ctx));
+    try std.testing.expectEqual(Session.clean, job.result);
+}

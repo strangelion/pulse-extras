@@ -430,6 +430,12 @@ pub const Instance = struct {
     catalog_prefs: catalog_mod.Prefs = .{},
     catalog_owner: catalog_job.Owner = .{},
     consent_session: bool = false,
+    consent_task: ?async_host.Task = null,
+    consent_starting: bool = false,
+    consent_job: catalog_job.ConsentJob = .{},
+    consent_attempted: bool = false,
+    consent_loaded: bool = false,
+    consent_close_pending: bool = false,
     consent_recovery: bool = false,
     consent_write_failed: bool = false,
     callback_depth: usize = 0,
@@ -565,7 +571,7 @@ pub const Instance = struct {
     }
 
     fn fileBusy(self: *const Instance) bool {
-        return self.runtime_committing or (if (self.profile_task) |task| task.occupied() else false);
+        return self.runtime_committing or self.consentBusy() or (if (self.profile_task) |task| task.occupied() else false);
     }
 
     fn startProfileFile(self: *Instance, path: []const u8) void {
@@ -720,7 +726,7 @@ pub const Instance = struct {
     }
 
     fn chooseCatalog(self: *Instance) void {
-        if (self.picker_request != 0 or self.fileBusy()) return;
+        if (!self.consent_session or self.picker_request != 0 or self.fileBusy()) return;
         self.closeWheel();
         const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse {
             self.setStatus("当前宿主不支持动作目录选择器");
@@ -742,7 +748,7 @@ pub const Instance = struct {
     }
 
     fn startCatalog(self: *Instance) void {
-        if (self.fileBusy() or self.picker_request != 0 or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
+        if (!self.consent_session or self.fileBusy() or self.picker_request != 0 or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
         self.catalog_reload_pending = false;
         self.closeWheel();
         self.runtime_bank.clear();
@@ -871,6 +877,11 @@ pub const Instance = struct {
     }
 
     fn catalogCommand(self: *Instance, id: []const u8) void {
+        if (!self.consent_session and !builtin.is_test) {
+            self.setStatus("授权尚未验证；请等待任务结束，失败时重新打开灵动架重试");
+            self.refreshPanel();
+            return;
+        }
         if (std.mem.eql(u8, id, action_catalog_dir)) {
             self.chooseCatalog();
             return;
@@ -1969,6 +1980,10 @@ pub const Instance = struct {
     fn openPanel(self: *Instance) host_mod.Error!void {
         if (!self.active or self.destroyed) return error.State;
         if (self.panel != null) {
+            if (!self.consent_session and !self.consentBusy()) {
+                self.consent_attempted = false;
+                self.ensureConsent();
+            }
             self.refreshPanel();
             return;
         }
@@ -1976,23 +1991,6 @@ pub const Instance = struct {
         if (!self.active or self.destroyed) return error.State;
         if (!self.profile_loaded) {
             self.profile_loaded = true;
-            if (catalog_job.prefsIo(&self.profile_buf, false)) |len| {
-                self.catalog_prefs.decode(self.profile_buf[0..len]) catch {
-                    self.catalog_prefs = .{};
-                    self.consent_write_failed = true;
-                };
-                if (self.catalog_prefs.directory_len != 0 and !action_sdk.validateDrop(&.{abi.view(self.catalog_prefs.path())})) {
-                    self.catalog_prefs.directory_len = 0;
-                    self.catalog_prefs.count = 0;
-                }
-            }
-            if (self.consent_recovery) {
-                self.catalog_prefs.count = 0;
-                self.setStatus("上次授权会话异常结束；请重新审核动作权限");
-                if (!runtime_persist.prune(&.{})) self.consent_write_failed = true;
-                _ = self.saveCatalogPrefs();
-                self.consent_recovery = false;
-            }
             if (native.loadProfile(&self.profile_buf, false)) |len| {
                 if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
                     self.adoptWheel(&cfg.wheel);
@@ -2041,7 +2039,11 @@ pub const Instance = struct {
         _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
         self.syncSelectionFromTray();
         self.refreshPanel();
-        if (self.catalog_prefs.directory_len != 0) {
+        if (!self.active or self.destroyed) return error.State;
+        self.consent_close_pending = false;
+        self.consent_attempted = false;
+        self.ensureConsent();
+        if (self.consent_session and self.catalog_prefs.directory_len != 0) {
             self.catalog_reload_pending = true;
             if (!self.fileBusy()) self.startCatalog() else self.timer.set(true) catch |err| diag.status("smart-shelf-catalog-reopen", @intFromError(err));
         }
@@ -2091,10 +2093,14 @@ pub const Instance = struct {
         if (self.destroyed) return error.State;
         _ = self.reducer.applyControl(.hide_surface, &self.tray_view, &self.selection, &self.registry, true);
         if (first_err) |err| return err;
+        if (self.active and !self.stopping and !self.destroying) {
+            self.consent_close_pending = true;
+            self.advanceConsentClose();
+        }
     }
 
     fn canFreeDestroyed(self: *const Instance) bool {
-        return self.destroyed and self.callback_depth == 0 and !self.runtime_committing and !self.timer_retained_at_destroy and
+        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
             !self.timer.delivering and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and
             self.island.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
     }
@@ -2115,15 +2121,137 @@ pub const Instance = struct {
         if (host_owned and self.canFreeDestroyed()) self.freeDestroyed();
     }
 
-    fn finishConsentSession(self: *Instance) void {
-        if (!self.consent_session) return;
-        if (!self.consent_write_failed and !self.consent_recovery) {
-            if (!catalog_job.endSession()) diag.event("smart-shelf-consent-session-dirty");
+    fn consentBusy(self: *const Instance) bool {
+        return self.consent_starting or (if (self.consent_task) |task| task.occupied() else false);
+    }
+
+    fn startConsentTask(self: *Instance, mode: catalog_job.ConsentJob.Mode) bool {
+        if (!self.active or self.destroyed or self.stopping or self.consentBusy()) return false;
+        self.consent_starting = true;
+        defer self.consent_starting = false;
+        const table = async_host.taskTable(self.host) catch return false;
+        if (!self.active or self.destroyed or self.stopping) return false;
+        self.consent_task = async_host.Task.init(table) catch return false;
+        self.consent_job = .{ .mode = mode };
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf consent durability");
+        desc.type = abi.view("smart-shelf.consent");
+        desc.work = &catalog_job.ConsentJob.work;
+        desc.user = &self.consent_job;
+        self.timer.set(true) catch return false;
+        self.consent_task.?.start(&desc) catch return false;
+        return self.active and !self.destroyed and !self.stopping;
+    }
+
+    fn loadConsent(self: *Instance) void {
+        if (self.consent_loaded) return;
+        self.consent_loaded = true;
+        if (catalog_job.prefsIo(&self.profile_buf, false)) |len| {
+            self.catalog_prefs.decode(self.profile_buf[0..len]) catch {
+                self.catalog_prefs = .{};
+                self.consent_write_failed = true;
+            };
+            if (self.catalog_prefs.directory_len != 0 and !action_sdk.validateDrop(&.{abi.view(self.catalog_prefs.path())})) {
+                self.catalog_prefs.directory_len = 0;
+                self.catalog_prefs.count = 0;
+            }
+        }
+        if (self.consent_recovery) {
+            self.catalog_prefs.count = 0;
+            self.setStatus("上次授权会话异常结束；请重新审核动作权限");
+            if (!runtime_persist.prune(&.{})) self.consent_write_failed = true;
+            _ = self.saveCatalogPrefs();
+            self.consent_recovery = false;
+        }
+        if (self.catalog_prefs.directory_len != 0) self.catalog_reload_pending = true;
+    }
+
+    fn ensureConsent(self: *Instance) void {
+        if (!self.active or self.destroyed or self.panel == null or self.consentBusy()) return;
+        if (self.consent_session) {
+            self.loadConsent();
+            return;
+        }
+        if (self.consent_attempted) return;
+        self.consent_attempted = true;
+        if (comptime builtin.is_test) {
+            self.consent_session = true;
+            self.consent_loaded = true;
+            return;
+        }
+        if (!self.catalog_owner.acquire()) {
+            self.setStatus("另一个实例正在使用动作授权；自定义动作禁用");
+            self.refreshPanel();
+            return;
+        }
+        if (!self.startConsentTask(.begin)) {
+            if (!self.consentBusy()) self.catalog_owner.release();
+            self.setStatus("无法启动授权持久化任务；自定义动作禁用");
+        } else self.setStatus("正在验证授权持久化；自定义动作暂不可用");
+        self.refreshPanel();
+    }
+
+    fn finishConsentTask(self: *Instance) void {
+        if (self.consent_starting) return;
+        const state = if (self.consent_task) |*task| blk: {
+            if (!task.occupied()) return;
+            break :blk (task.pollReleasedTerminal() catch return) orelse return;
+        } else return;
+        if (self.destroyed) return;
+        const mode = self.consent_job.mode;
+        const result = self.consent_job.result;
+        self.consent_task = null;
+        if (mode == .end) {
+            if (state != .completed or result != .clean) diag.event("smart-shelf-consent-session-dirty");
+            self.finishConsentSession();
+            self.consent_attempted = false;
+            if (self.active and self.panel != null) self.ensureConsent();
+            return;
+        }
+        if (state != .completed or result == .unavailable) {
+            self.finishConsentSession();
+            self.setStatus("授权持久化失败；自定义动作禁用");
+        } else {
+            self.consent_session = true;
+            self.consent_recovery = result == .recovery;
+            self.consent_write_failed = false;
+            if (self.active and self.panel != null) {
+                self.setStatus("动作授权检查完成");
+                self.loadConsent();
+            }
+        }
+        self.refreshPanel();
+    }
+
+    fn advanceConsentClose(self: *Instance) void {
+        if (!self.consent_close_pending or self.panel != null or self.fileBusy() or self.runtime_surfaces_bank.retained() or self.picker_request != 0) return;
+        self.consent_close_pending = false;
+        if (!self.consent_session or self.consent_write_failed or self.consent_recovery) {
+            self.finishConsentSession();
+            return;
+        }
+        if (comptime builtin.is_test) {
+            self.finishConsentSession();
+            return;
         }
         self.consent_session = false;
+        if (!self.startConsentTask(.end) and !self.consentBusy()) {
+            diag.event("smart-shelf-consent-session-dirty");
+            self.finishConsentSession();
+        }
+    }
+
+    // Stop/destroy never waits for a flush or creates a host task.
+    // An unfinished clean checkpoint intentionally leaves the marker dirty.
+    fn finishConsentSession(self: *Instance) void {
+        if (self.consentBusy()) return;
+        self.consent_session = false;
+        self.consent_loaded = false;
+        self.consent_recovery = false;
+        self.consent_close_pending = false;
         self.catalog_owner.release();
         self.catalog_prefs = .{};
-        self.profile_loaded = false;
     }
 
     fn cleanupHostResources(self: *Instance) void {
@@ -2201,10 +2329,13 @@ fn onOwnerTick(user: *anyopaque) void {
     self.serviceRuntimeRpc();
     if (self.destroyed or !self.active) return;
     self.finishProfileFile();
+    self.finishConsentTask();
+    if (self.destroyed or !self.active) return;
     self.retryRuntimeWorkerProviders();
+    self.advanceConsentClose();
     if (self.destroyed or !self.active) return;
     if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners()) {
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -2493,31 +2624,12 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     if (self.destroyed or self.destroying or self.callback_depth != 1) return abi.error_state;
     if (self.active) return abi.ok;
     self.finishProfileFile();
+    self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
     if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
-    // The lease covers active and unconfirmed-retirement sessions. Clean
-    // deactivation releases it and reloads consent on the next activation.
-    if (!self.catalog_owner.acquire()) {
-        diag.event("smart-shelf-catalog-owner-unavailable");
-        return abi.error_state;
-    }
-
-    if (!self.consent_session) {
-        const session = catalog_job.beginSession();
-        if (session == .unavailable) {
-            self.catalog_owner.release();
-            return abi.error_state;
-        }
-        self.consent_session = true;
-        self.consent_recovery = session == .recovery;
-        self.consent_write_failed = false;
-    }
-    var admitted = false;
-    defer {
-        if (!admitted and self.open_command_id == 0 and !self.destroyed) self.finishConsentSession();
-    }
+    self.finishConsentSession();
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
@@ -2534,7 +2646,6 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     }
 
     if (self.destroyed or self.destroying) return abi.error_state;
-    admitted = true;
     self.owner_epoch += 1;
     self.active = true;
     _ = self.reducer.applyControl(.{ .activate = self.owner_epoch }, &self.tray_view, &self.selection, &self.registry, true);
@@ -2572,6 +2683,8 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.stopping = true;
     defer self.stopping = false;
     self.active = false;
+    self.consent_close_pending = false;
+    if (self.consent_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-consent-cancel", @intFromError(err));
     _ = self.reducer.applyControl(.begin_stop, &self.tray_view, &self.selection, &self.registry, false);
     self.timer.close() catch |err| diag.status("smart-shelf-timer-close", @intFromError(err));
     self.cleanupHostResources();
@@ -2596,6 +2709,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.timer_retained_at_destroy = timer_outcome == .callback_retained;
     if (self.profile_task) |*task| task.retireAtHostDestroy();
+    if (self.consent_task) |*task| task.retireAtHostDestroy();
     catalog_job.close(&self.catalog_scan.watch);
     catalog_job.close(&self.catalog_watch);
     self.destroyed = true;
