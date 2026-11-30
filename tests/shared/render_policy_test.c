@@ -46,6 +46,14 @@ int main(void) {
     printf("GPU smoke: d3d_hw=%u warp=%u texture_clear=%u dcomp_surface=%u vk_instance=%u physical=%u graphics=%u device=%u queue=%u; interop not tested\n",
         gpu.d3d_hardware,gpu.d3d_warp,gpu.d3d_texture,gpu.dcomp_surface,
         gpu.vk_instance,gpu.vk_physical,gpu.vk_graphics_queue,gpu.vk_device,gpu.vk_queue);
+    printf("GPU composition: d2d_texture=%u dcomp_draw=%u dcomp_commit=%u; no live HWND attachment\n",
+        gpu.d2d_gpu_texture,gpu.dcomp_draw,gpu.dcomp_commit);
+    printf("Vulkan results: instance=%u/%d enumerate=%u/%d device=%u/%d (attempted/result)\n",
+        gpu.vk_instance_attempted,gpu.vk_instance_result,gpu.vk_enumerate_attempted,gpu.vk_enumerate_result,
+        gpu.vk_device_attempted,gpu.vk_device_result);
+    CHECK(!gpu.d2d_gpu_texture||gpu.d3d_texture);
+    CHECK(!gpu.dcomp_draw||gpu.dcomp_surface);
+    CHECK(!gpu.dcomp_commit||gpu.dcomp_draw);
     CHECK(!(gpu.d3d_hardware&&gpu.d3d_warp));
     CHECK(!gpu.d3d_texture||gpu.d3d_hardware||gpu.d3d_warp);
     CHECK(!gpu.dcomp_surface||gpu.d3d_texture);

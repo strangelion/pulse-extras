@@ -28,12 +28,17 @@ typedef struct {
     struct {float c,r0,r1,start,sweep;ID2D1PathGeometry *path;} sectors[64];
     unsigned sector_next;
 } PulseD2D;
-static inline void pulse_d2d_dispose(PulseD2D *d) {
+static inline void pulse_d2d_release_target(PulseD2D *d) {
     if(d->active&&d->target)ID2D1DCRenderTarget_EndDraw(d->target,NULL,NULL);
-    for(unsigned i=0;i<64;i++)if(d->sectors[i].path)ID2D1PathGeometry_Release(d->sectors[i].path);
-    if(d->format)d->format->lpVtbl->Release(d->format);
+    d->active=0;
     if(d->brush)ID2D1SolidColorBrush_Release(d->brush);
     if(d->target)ID2D1DCRenderTarget_Release(d->target);
+    d->brush=NULL;d->target=NULL;
+}
+static inline void pulse_d2d_dispose(PulseD2D *d) {
+    pulse_d2d_release_target(d);
+    for(unsigned i=0;i<64;i++)if(d->sectors[i].path)ID2D1PathGeometry_Release(d->sectors[i].path);
+    if(d->format)d->format->lpVtbl->Release(d->format);
     if(d->writer)d->writer->lpVtbl->Release(d->writer);
     if(d->factory)ID2D1Factory_Release(d->factory);
     if(d->dwrite)FreeLibrary(d->dwrite);
@@ -49,6 +54,7 @@ static inline int pulse_d2d_init(PulseD2D *d) {
     /* Local GUID values avoid requiring a new import library. */
     static const GUID factory_iid={0x06152247,0x6f50,0x465a,{0x92,0x45,0x11,0x8b,0xfd,0x3b,0x60,0x07}};
     static const GUID writer_iid={0xb859ee5a,0xd838,0x4b5b,{0xa2,0xe8,0x1a,0xdc,0x7d,0x93,0xdb,0x48}};
+    if(!d->factory||!d->writer){
     d->d2d=LoadLibraryExW(L"d2d1.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     d->dwrite=LoadLibraryExW(L"dwrite.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!d->d2d||!d->dwrite)goto failed;
@@ -57,6 +63,7 @@ static inline int pulse_d2d_init(PulseD2D *d) {
     if(!create||!write)goto failed;
     if(FAILED(create(D2D1_FACTORY_TYPE_SINGLE_THREADED,&factory_iid,NULL,(void **)&d->factory)))goto failed;
     if(FAILED(write(DWRITE_FACTORY_TYPE_ISOLATED,&writer_iid,(IUnknown **)&d->writer)))goto failed;
+    }
     D2D1_RENDER_TARGET_PROPERTIES props={0};
     props.type=D2D1_RENDER_TARGET_TYPE_SOFTWARE;
     props.pixelFormat.format=DXGI_FORMAT_B8G8R8A8_UNORM;

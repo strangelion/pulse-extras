@@ -69,3 +69,5 @@ R0 gates: portable renderer policy fixture, explicit system-loader diagnostic (m
 R1 wheel gates: actual DC sector pixel, cached geometry reuse, label clipping/trimming, high contrast and GDI fallback; monitor interval arithmetic tested, installed-host pacing/visual validation remains NOT RUN.
 
 GPU fixture: report hardware versus WARP, exact D3D texture clear/readback result, DirectComposition premultiplied surface creation, and Vulkan instance/physical/logical device and graphics queue results separately. A loader or device smoke result is not live-window rendering, performance, external-memory or device-loss acceptance.
+
+Additional rendering gates: target recreation retains factory/format; alpha-only reuse rejects invalid/pending images and defers destruction; GPU fixture reports DXGI vector drawing, premultiplied pixel, DComp surface draw and commit independently, and Vulkan VkResult per attempted operation. Installed-host GPU visual attachment and performance are not yet accepted.

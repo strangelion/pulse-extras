@@ -9,9 +9,12 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dxgi1_2.h>
+#include "d2d_win32.h"
 
 typedef struct {
-    uint32_t d3d_hardware,d3d_warp,d3d_texture,dcomp_surface;
+    uint32_t d3d_hardware,d3d_warp,d3d_texture,dcomp_surface,d2d_gpu_texture,dcomp_draw,dcomp_commit;
+    int32_t vk_instance_result,vk_enumerate_result,vk_device_result;
+    uint32_t vk_instance_attempted,vk_enumerate_attempted,vk_device_attempted;
     uint32_t vk_instance,vk_physical,vk_graphics_queue,vk_device,vk_queue;
 } PulseGpuSmoke;
 typedef HRESULT (WINAPI *PulseD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
@@ -20,6 +23,16 @@ typedef HRESULT (WINAPI *PulseCompCreate)(IDXGIDevice *,REFIID,void **);
 /* IDCompositionDevice's C declaration in some MinGW headers omits the
  * inherited IUnknown slots. Describe only the documented COM ABI prefix
  * used by this fixture, with explicit base slots and no C++ dependency. */
+typedef struct PulseCompSurface PulseCompSurface;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(PulseCompSurface *,REFIID,void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(PulseCompSurface *);
+    ULONG (STDMETHODCALLTYPE *Release)(PulseCompSurface *);
+    HRESULT (STDMETHODCALLTYPE *BeginDraw)(PulseCompSurface *,const RECT *,REFIID,void **,POINT *);
+    HRESULT (STDMETHODCALLTYPE *EndDraw)(PulseCompSurface *);
+} PulseCompSurfaceVtbl;
+struct PulseCompSurface {const PulseCompSurfaceVtbl *lpVtbl;};
+_Static_assert(offsetof(PulseCompSurfaceVtbl,BeginDraw)==3*sizeof(void *),"DComp surface ABI");
 typedef struct PulseCompDevice PulseCompDevice;
 typedef struct {
     HRESULT (STDMETHODCALLTYPE *QueryInterface)(PulseCompDevice *,REFIID,void **);
@@ -30,7 +43,7 @@ typedef struct {
     HRESULT (STDMETHODCALLTYPE *GetFrameStatistics)(PulseCompDevice *,void *);
     HRESULT (STDMETHODCALLTYPE *CreateTargetForHwnd)(PulseCompDevice *,HWND,BOOL,void **);
     HRESULT (STDMETHODCALLTYPE *CreateVisual)(PulseCompDevice *,void **);
-    HRESULT (STDMETHODCALLTYPE *CreateSurface)(PulseCompDevice *,UINT,UINT,DXGI_FORMAT,DXGI_ALPHA_MODE,IUnknown **);
+    HRESULT (STDMETHODCALLTYPE *CreateSurface)(PulseCompDevice *,UINT,UINT,DXGI_FORMAT,DXGI_ALPHA_MODE,PulseCompSurface **);
 } PulseCompDeviceVtbl;
 struct PulseCompDevice {const PulseCompDeviceVtbl *lpVtbl;};
 _Static_assert(offsetof(PulseCompDeviceVtbl,CreateSurface)==8*sizeof(void *),"DirectComposition ABI prefix");
@@ -43,7 +56,9 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     ID3D11Device *device=NULL;ID3D11DeviceContext *ctx=NULL;
     ID3D11Texture2D *texture=NULL,*readback=NULL;
     ID3D11RenderTargetView *view=NULL;
-    IDXGIDevice *dxgi=NULL;PulseCompDevice *comp=NULL;IUnknown *surface=NULL;
+    IDXGIDevice *dxgi=NULL;PulseCompDevice *comp=NULL;PulseCompSurface *surface=NULL;
+    IDXGISurface *dx_surface=NULL;ID3D11Texture2D *comp_texture=NULL;
+    ID2D1RenderTarget *gpu_target=NULL;PulseD2D vector={0};
     PulseD3DCreate create=(PulseD3DCreate)(void *)GetProcAddress(d3d,"D3D11CreateDevice");
     if(!create)goto done;
     HRESULT hr=create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,NULL,0,
@@ -75,14 +90,63 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
         ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)readback,0);
     }
     if(!out->d3d_texture)goto done;
+    /* Reusable factory creates a DXGI-backed render target. Render directly
+     * into the D3D texture and verify premultiplied BGRA by a fixture-only
+     * staging readback. No GPU readback in the real shelf paint path. */
+    static const GUID surface_iid={0xcafcb56c,0x6ac3,0x4889,{0xbf,0x47,0x9e,0x23,0xbb,0xd2,0x60,0xec}};
+    if(pulse_d2d_init(&vector)&&SUCCEEDED(texture->lpVtbl->QueryInterface(texture,&surface_iid,(void **)&dx_surface))){
+        D2D1_RENDER_TARGET_PROPERTIES props={0};
+        props.type=D2D1_RENDER_TARGET_TYPE_DEFAULT;
+        props.pixelFormat.format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        props.pixelFormat.alphaMode=D2D1_ALPHA_MODE_PREMULTIPLIED;
+        props.dpiX=96;props.dpiY=96;
+        if(SUCCEEDED(ID2D1Factory_CreateDxgiSurfaceRenderTarget(vector.factory,dx_surface,&props,&gpu_target))){
+            D2D1_COLOR_F tint={0,1,0,.5f};
+            ID2D1RenderTarget_BeginDraw(gpu_target);
+            ID2D1RenderTarget_Clear(gpu_target,&tint);
+            if(SUCCEEDED(ID2D1RenderTarget_EndDraw(gpu_target,NULL,NULL))){
+                ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)readback,(ID3D11Resource *)texture);
+                if(SUCCEEDED(ctx->lpVtbl->Map(ctx,(ID3D11Resource *)readback,0,D3D11_MAP_READ,0,&mapped))){
+                    const unsigned char *p=mapped.pData;
+                    if(p&&mapped.RowPitch>=16&&p[0]==0&&p[1]>=127&&p[1]<=128&&p[2]==0&&p[3]>=127&&p[3]<=128)
+                        out->d2d_gpu_texture=1;
+                    ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)readback,0);
+                }
+            }
+        }
+    }
     composition=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!composition)goto done;
     PulseCompCreate comp_create=(PulseCompCreate)(void *)GetProcAddress(composition,"DCompositionCreateDevice");
     if(!comp_create||FAILED(device->lpVtbl->QueryInterface(device,&dxgi_iid,(void **)&dxgi)))goto done;
     if(FAILED(comp_create(dxgi,&comp_iid,(void **)&comp)))goto done;
     if(SUCCEEDED(comp->lpVtbl->CreateSurface(comp,4,4,DXGI_FORMAT_B8G8R8A8_UNORM,
-        DXGI_ALPHA_MODE_PREMULTIPLIED,&surface)))out->dcomp_surface=1;
+        DXGI_ALPHA_MODE_PREMULTIPLIED,&surface))){
+        out->dcomp_surface=1;
+        /* BeginDraw returns an atlas texture and an offset, not necessarily
+         * a standalone 4x4 texture. Respect the reported destination. */
+        static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
+        POINT offset={0};
+        if(SUCCEEDED(surface->lpVtbl->BeginDraw(surface,NULL,&texture_iid,(void **)&comp_texture,&offset))){
+            int copied=0;
+            if(comp_texture&&offset.x>=0&&offset.y>=0){
+                D3D11_TEXTURE2D_DESC atlas={0};comp_texture->lpVtbl->GetDesc(comp_texture,&atlas);
+                if((uint64_t)offset.x+4u<=atlas.Width&&(uint64_t)offset.y+4u<=atlas.Height){
+                    D3D11_BOX box={0,0,0,4,4,1};
+                    ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)comp_texture,0,(UINT)offset.x,(UINT)offset.y,0,
+                        (ID3D11Resource *)texture,0,&box);
+                    copied=1;
+                }
+            }
+            if(comp_texture){comp_texture->lpVtbl->Release(comp_texture);comp_texture=NULL;}
+            if(SUCCEEDED(surface->lpVtbl->EndDraw(surface))&&copied)out->dcomp_draw=1;
+            if(out->dcomp_draw&&SUCCEEDED(comp->lpVtbl->Commit(comp)))out->dcomp_commit=1;
+        }
+    }
 done:
+    if(gpu_target)ID2D1RenderTarget_Release(gpu_target);
+    if(dx_surface)dx_surface->lpVtbl->Release(dx_surface);
+    pulse_d2d_dispose(&vector);
     if(surface)surface->lpVtbl->Release(surface);
     if(comp)comp->lpVtbl->Release(comp);
     if(dxgi)dxgi->lpVtbl->Release(dxgi);
@@ -148,7 +212,8 @@ static inline void pulse_vk_smoke(PulseGpuSmoke *out) {
     if(!create||!destroy)goto done;
     PulseVkAppInfo app={.type=0,.app="PulseExtras render fixture",.api_version=1u<<22};
     PulseVkInstanceInfo info={.type=1,.app=&app};
-    if(create(&info,NULL,&instance)!=0||!instance)goto done;
+    out->vk_instance_attempted=1;out->vk_instance_result=create(&info,NULL,&instance);
+    if(out->vk_instance_result!=0||!instance)goto done;
     out->vk_instance=1;
     PulseVkEnumerate enumerate=(PulseVkEnumerate)get(instance,"vkEnumeratePhysicalDevices");
     PulseVkFamilies family_query=(PulseVkFamilies)get(instance,"vkGetPhysicalDeviceQueueFamilyProperties");
@@ -157,9 +222,12 @@ static inline void pulse_vk_smoke(PulseGpuSmoke *out) {
     PulseVkGetDeviceProc device_proc=(PulseVkGetDeviceProc)get(instance,"vkGetDeviceProcAddr");
     if(!enumerate||!family_query||!create_device||!destroy_device||!device_proc)goto done;
     uint32_t count=0;
-    if(enumerate(instance,&count,NULL)!=0||!count||count>64)goto done;
+    out->vk_enumerate_attempted=1;out->vk_enumerate_result=enumerate(instance,&count,NULL);
+    if(out->vk_enumerate_result!=0||!count||count>64)goto done;
     physical=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,(SIZE_T)count*sizeof(*physical));
-    if(!physical||enumerate(instance,&count,physical)!=0)goto done;
+    if(!physical)goto done;
+    out->vk_enumerate_result=enumerate(instance,&count,physical);
+    if(out->vk_enumerate_result!=0)goto done;
     out->vk_physical=count;
     for(uint32_t i=0;i<count;i++){
         uint32_t n=0;family_query(physical[i],&n,NULL);
@@ -174,7 +242,8 @@ static inline void pulse_vk_smoke(PulseGpuSmoke *out) {
             PulseVkQueueInfo q={.type=2,.family=j,.count=1,.priorities=&priority};
             PulseVkDeviceInfo d={.type=3,.count=1,.queues=&q};
             PulseVkDevice device=NULL;
-            if(create_device(physical[i],&d,NULL,&device)!=0||!device)continue;
+            out->vk_device_attempted=1;out->vk_device_result=create_device(physical[i],&d,NULL,&device);
+            if(out->vk_device_result!=0||!device)continue;
             out->vk_device=1;
             PulseVkGetQueue get_queue=(PulseVkGetQueue)device_proc(device,"vkGetDeviceQueue");
             PulseVkQueue queue=NULL;

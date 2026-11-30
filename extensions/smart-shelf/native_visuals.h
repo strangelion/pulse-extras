@@ -152,6 +152,7 @@ typedef struct {
     HFONT font;
     int font_height;
     uint32_t busy,retired;
+    int alpha_width,alpha_height,alpha_valid;
     PulseRenderStats stats;
     PulseD2D d2d;
 } ShelfCache;
@@ -171,15 +172,15 @@ static inline void shelf_bitmap_dispose(ShelfBitmap *b) {
 static inline void shelf_cache_reset(ShelfCache *c) {
     GdiFlush();
     /* Release any DC target referencing the old bitmap before resize. */
-    int disabled=c->d2d.failed;
-    pulse_d2d_dispose(&c->d2d);c->d2d.failed=disabled;
+    pulse_d2d_release_target(&c->d2d);
+    c->alpha_valid=0;
     shelf_bitmap_dispose(&c->color);shelf_bitmap_dispose(&c->alpha);
     if(c->font)DeleteObject(c->font);
     c->font=NULL;c->font_height=0;
     pulse_render_note_bytes(&c->stats,0);
 }
 static inline void shelf_cache_free(ShelfCache *c) {
-    shelf_cache_reset(c);HeapFree(GetProcessHeap(),0,c);
+    shelf_cache_reset(c);pulse_d2d_dispose(&c->d2d);HeapFree(GetProcessHeap(),0,c);
 }
 static inline void shelf_cache_destroy(HWND w) {
     ShelfCache *c=(ShelfCache *)RemovePropW(w,SHELF_CACHE_PROP);
@@ -298,6 +299,7 @@ static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float 
 }
 static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE alpha) {
     if(!b->cache||b->cache->retired)return 0;
+    b->cache->alpha_valid=0;
     ShelfBitmap *out=&b->cache->alpha;
     HDC dc=out->dc;
     SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
@@ -307,7 +309,26 @@ static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE 
     shelf_apply_mask_stride(out->pixels,b->width,b->height,out->width,radius);
     SIZE size={b->width,b->height};POINT origin={0,0};
     BLENDFUNCTION blend={AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
-    return UpdateLayeredWindow(w,NULL,NULL,&size,dc,&origin,0,&blend,ULW_ALPHA)!=0;
+    int ok=UpdateLayeredWindow(w,NULL,NULL,&size,dc,&origin,0,&blend,ULW_ALPHA)!=0;
+    if(ok&&!b->cache->retired){
+        b->cache->alpha_width=b->width;b->cache->alpha_height=b->height;b->cache->alpha_valid=1;
+    }
+    return ok;
+}
+/* Only called for a frozen wheel exit scene. If paint is pending, the
+ * cached image may be stale; use the ordinary WM_PAINT path instead. */
+static inline int shelf_represent_alpha(HWND w,int width,int height,BYTE alpha) {
+    ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
+    if(!c||c->busy||c->retired||!c->alpha_valid||
+       c->alpha_width!=width||c->alpha_height!=height||GetUpdateRect(w,NULL,FALSE))return 0;
+    c->busy=1;
+    SIZE size={width,height};POINT origin={0,0};BLENDFUNCTION blend={AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
+    int ok=UpdateLayeredWindow(w,NULL,NULL,&size,c->alpha.dc,&origin,0,&blend,ULW_ALPHA)!=0;
+    if(ok)pulse_render_inc(&c->stats.alpha_reused);
+    c->busy=0;
+    if(c->retired){shelf_cache_free(c);return 1;}
+    if(!ok)c->alpha_valid=0;
+    return ok;
 }
 static inline void shelf_release_buffer(ShelfPaint *b) {
     if(!b->cache)return;

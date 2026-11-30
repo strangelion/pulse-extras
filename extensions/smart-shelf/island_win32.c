@@ -361,7 +361,7 @@ static void animate(Island *s,HWND w) {
     if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active&&!s->hover_track.active&&!s->drop_track.active&&!s->count_track.active&&!s->wheel_track.active) KillTimer(w,island_timer);
 }
 static void schedule(Island *s,HWND w) {
-    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||s->hover_track.active||s->drop_track.active||s->count_track.active||s->wheel_track.active||(s->task_active&&shelf_visual_motion(s->visual)))&&!SetTimer(w,island_timer,16,NULL)) {
+    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||s->hover_track.active||s->drop_track.active||s->count_track.active||s->wheel_track.active||(s->task_active&&shelf_visual_motion(s->visual)))&&!SetTimer(w,island_timer,shelf_frame_interval(w),NULL)) {
         shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
         shelf_snap(&s->opacity,s->closing?0.0f:1.0f);
         shelf_snap(&s->feedback_track,0.0f);
@@ -415,7 +415,7 @@ static void begin_close(Island *s,HWND w) {
     RemovePropW(w,shelf_drag_prop);
     shelf_access_close(&s->access);
     hotkey(s,w);detach(s,w);
-    shelf_snap(&s->opacity,1.0f);
+    (void)shelf_advance(&s->opacity,GetTickCount64(),shelf_duration(s->visual,150));
     shelf_retarget(&s->opacity,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
     schedule(s,w);
 }

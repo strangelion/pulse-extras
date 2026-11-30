@@ -43,7 +43,7 @@ static inline int pulse_render_bitmap_fits(uint32_t w,uint32_t h,uint32_t scale)
 /* Monotonic, bounded per-surface telemetry. No logging or frame allocation. */
 typedef struct {
     uint64_t frames,presented,fallback,skipped,allocations,allocation_failures;
-    uint64_t total_us,max_us;
+    uint64_t total_us,max_us,alpha_reused;
     uint32_t bytes,peak_bytes;
 } PulseRenderStats;
 static inline void pulse_render_inc(uint64_t *v) {if(*v<UINT64_MAX)++*v;}

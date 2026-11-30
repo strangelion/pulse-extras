@@ -287,7 +287,12 @@ static void animate(Surface *s,HWND w) {
     if(s->closing) {
         (void)shelf_advance(&s->exit_track,GetTickCount64(),110);
         if(!s->exit_track.active||!shelf_visual_motion(s->visual)) {DestroyWindow(w);return;}
-        s->layer_alpha=shelf_alpha(s->visual,s->exit_track.current);InvalidateRect(w,NULL,FALSE);
+        uint32_t next=shelf_alpha(s->visual,s->exit_track.current);
+        if(next!=s->layer_alpha){
+            s->layer_alpha=next;
+            if(s->layer_mode!=1||!shelf_represent_alpha(w,s->frame.width,s->frame.height,(BYTE)next))
+                if(IsWindow(w))InvalidateRect(w,NULL,FALSE);
+        }
         return;
     }
     if(automatic_tick(s,w))return;
@@ -305,6 +310,7 @@ static void animate(Surface *s,HWND w) {
 static void dismiss(Surface *s,HWND w) {
     if(s->closing)return;
     s->closing=1;s->pressed=-1;s->callback=NULL;s->auto_state.armed=0;
+    InvalidateRect(w,NULL,FALSE); /* first exit frame freezes current scene */
     shelf_access_close(&s->access);
     if(GetCapture()==w) ReleaseCapture();
     shelf_snap(&s->exit_track,shelf_opacity_progress(s->visual,s->layer_alpha));
@@ -363,7 +369,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_SETFOCUS:case WM_KILLFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_CANCELMODE: s->pressed=-1; DestroyWindow(w); return 0;
         case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE) { DestroyWindow(w); return 0; } break;
-        case WM_SETTINGCHANGE: animate(s,w); InvalidateRect(w,NULL,FALSE); return 0;
+        case WM_SETTINGCHANGE: InvalidateRect(w,NULL,FALSE); animate(s,w); return 0;
         case WM_DPICHANGED: case WM_DISPLAYCHANGE: DestroyWindow(w); return 0;
         case WM_CLOSE: DestroyWindow(w); return 0;
         case WM_NCDESTROY:

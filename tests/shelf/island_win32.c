@@ -140,8 +140,13 @@ int main(void) {
     shelf_release_buffer(&p);
     p=shelf_begin_buffer(cache_window,target,4096,4096);
     CHECK(!p.cache&&p.dc==target);
+    ID2D1Factory *saved_factory=cached->d2d.factory;
+    IDWriteFactory *saved_writer=cached->d2d.writer;
     p=shelf_begin_buffer(cache_window,target,512,512);
     CHECK(p.cache&&p.cache->alpha.width==512);
+    CHECK(p.cache->d2d.factory==saved_factory&&p.cache->d2d.writer==saved_writer);
+    CHECK(!p.cache->d2d.target&&!p.cache->alpha_valid);
+    CHECK(!shelf_represent_alpha(cache_window,512,512,127));
     shelf_release_buffer(&p);
     p=shelf_begin_buffer(cache_window,target,65,65);
     CHECK(p.cache&&p.cache->alpha.width==128);
