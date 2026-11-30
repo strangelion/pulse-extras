@@ -39,18 +39,22 @@ void main() {
     gain=gain*gain*(3-2*gain);
     vec2 warped=origin+delta*gain,border=min(warped-.5,lens.crop.zw-.5-warped);
     float blur=min(lens.sampling.z*(.35+.65*edge),max(0,min(border.x,border.y)));
-    vec3 c=readAt(warped)*.4;
+    vec3 center=readAt(warped),c=center;
     if(blur>.001)
-        c+=(readAt(warped+vec2(blur,0))+readAt(warped-vec2(blur,0))+
+        c=center*.4+(readAt(warped+vec2(blur,0))+readAt(warped-vec2(blur,0))+
             readAt(warped+vec2(0,blur))+readAt(warped-vec2(0,blur)))*.15;
-    else c=readAt(warped);
-    vec2 dispersion=n*lens.sampling.w*bevel*clamp(border/(lens.sampling.w+1),vec2(0),vec2(1));
     if(lens.sampling.w>0){
-        c.r=mix(c.r,readAt(warped+dispersion).r,.55);
-        c.b=mix(c.b,readAt(warped-dispersion).b,.55);
+        vec2 dispersion=n*lens.sampling.w*bevel*clamp(border/(lens.sampling.w+1),vec2(0),vec2(1));
+        vec3 red=any(notEqual(dispersion,vec2(0)))?readAt(warped+dispersion):center;
+        vec3 blue=any(notEqual(dispersion,vec2(0)))?readAt(warped-dispersion):center;
+        c.rb=mix(c.rb,vec2(red.r,blue.b),.55);
     }
-    float fresnel=pow(edge,3)*(.06+.18*clamp(dot(n,normalize(vec2(-.5,-1))),0,1));
-    c=mix(c,vec3(1),fresnel*lens.effects.x);
+    // The two soft rim lobes follow the local surface normal. The center
+    // stays clear and never receives a fixed highlight stripe.
+    float facing=dot(n,normalize(vec2(-.65,-1)));
+    float key=max(0,facing),fill=max(0,-facing);
+    float rim=pow(edge,3)*(.26*key*key*key+.12*fill*fill*fill);
+    c=mix(c,vec3(1),clamp(rim*lens.effects.x,0,.55));
     // Output is opaque lens imagery. The presenter applies the common
     // rounded alpha mask and text independently, like the D3D backend.
     dst.pixels[id.y*uint(lens.shape.x)+id.x]=packUnorm4x8(vec4(clamp(c.bgr,0,1),1));

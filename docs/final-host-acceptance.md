@@ -89,3 +89,25 @@ Companion or Share acceptance.
 ### Smart Shelf first signed preview
 
 HOST DEFERRED. Apply the [Smart Shelf acceptance matrix](../extensions/smart-shelf/ACCEPTANCE.md) and the Share/VCS peer coexistence cases to the exact installed candidate. Confirm actual Pulse version, candidate SHA-256, worker digest and explicit action approval, consent recovery, Lua isolation, native UI, VFS and uninstall. Do not infer installed acceptance from official archive verification or signature checks.
+
+### Smart Shelf rendering and native-window retest
+
+Windows build 26300, Intel Iris Xe (32.0.101.7092), one active physical
+display at 144 DPI, installed Pulse 1.0.62 build
+`20261128T024817Z-622E8FF2`. Tested in an isolated extension store with
+the unsigned development archive
+`68847fdc758f06f440098124bfe7e6f267d693c6d06689f1f9110c164640b3fd`.
+The installed process loaded the DLL with SHA-256
+`193247e9528a4fe3f9454bf3c28c03afc4a407ac7cb275a47d43d3d3a3ef234d`.
+
+| Case | Result |
+| --- | --- |
+| GPU lens and interop on Intel Iris Xe | Hardware fixture PASS. Same-adapter BGRA8 copy, keyed mutex transfer, distortion, shared session budget, advancing capture generation, expired or displaced frame rejection, and close with pending work. Hidden DirectComposition present succeeded. |
+| Native Acrylic, Mica and Mica Alt corners | HOST PASS. The compositor used the requested native window types. All four corners for each material followed a controlled red/blue background. The two sampled interior points did not respond to the background change. Visible Acrylic blur and material fidelity remain unverified. |
+| Liquid Glass consent and fallback | HOST PASS for explicit consent, safe fallback, and revocation. Live refraction is BLOCKED in this test. The diagnostic recorded `0x80070510` (`ERROR_CONTENT_BLOCKED`) from the `ProtectedContentMaskedOut` path. The island presented Solid and did not submit those pixels to either lens backend. A metadata-only DXGI probe opened the same display successfully and reported protected frames. |
+| Native island and settings | Targeted Win32 cases passed. The earlier installed manager build opened one movable window from the directory menu and reopened it in the same directory after close. The final installed renderer did not rerun unrelated UI cases. Physical drag, side-button hardware, multi-monitor, multi-DPI, device-loss, and installed performance and resource budgets remain open. |
+
+The system corner test covers the 150% display used in this run. The GPU
+fixture does not establish live Vulkan refraction in Pulse. Signed package
+lifecycle and the remaining mandatory installed checks are required before
+merging this branch.

@@ -3,12 +3,55 @@
  * documented skip; failure after matching capabilities is a hard error. */
 #include "../../shared/render/vulkan/interop_win32.h"
 #include "../../shared/render/vulkan/present_win32.h"
+#include "../../shared/render/vulkan/live_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 #define OK(x) do {VkResult r_=(x);if(r_!=VK_SUCCESS){fprintf(stderr,"FAIL line %d: %s = %d\n",__LINE__,#x,(int)r_);exit(1);}}while(0)
 typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
     ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
+static void verify_live_frames(ID3D11Device *d3d,ID3D11Texture2D *source,ID3D11Texture2D *dest){
+    PulseVkLive *live=NULL;
+    PulseVkLiveFrame frame={.sw=64,.sh=64,.x=16,.y=16,.w=33,.h=31,.radius=12,
+        .crop_left=-800,.crop_top=10,.optics={11,0,0,0,0},.generation=1,.sampled_at=GetTickCount64()};
+    int result;
+    ULONGLONG start=GetTickCount64();
+    do{
+        result=pulse_vk_live_try(&live,d3d,source,dest,&frame);
+        CHECK(result>=0);
+        if(!result)Sleep(1);
+    }while(!result&&GetTickCount64()-start<5000);
+    CHECK(result==1);
+    /* Publish an invalidated view first, then advance generation before
+       every poll so no exact-generation result can ever be accepted. */
+    ++frame.crop_left;
+    ++frame.generation;
+    frame.sampled_at=GetTickCount64();
+    CHECK(pulse_vk_live_try(&live,d3d,source,dest,&frame)==0);
+    start=GetTickCount64();
+    do{
+        ++frame.generation;
+        frame.sampled_at=GetTickCount64();
+        result=pulse_vk_live_try(&live,d3d,source,dest,&frame);
+        CHECK(result>=0);
+        if(!result)Sleep(1);
+    }while(!result&&GetTickCount64()-start<5000);
+    CHECK(result==1);
+    /* An incompatible crop must immediately fall back, even if its
+       size and local origin are unchanged. A retired capture starts empty. */
+    ++frame.crop_left;
+    CHECK(pulse_vk_live_try(&live,d3d,source,dest,&frame)==0);
+    pulse_vk_live_release(&live);
+    CHECK(!live);
+    CHECK(pulse_vk_live_try(&live,d3d,source,dest,&frame)==0);
+    ++frame.generation;
+    /* An expired in-flight frame must never be copied. */
+    Sleep(120);
+    CHECK(pulse_vk_live_try(&live,d3d,source,dest,&frame)==0);
+    pulse_vk_live_release(&live);
+    CHECK(!live);
+    puts("PASS: live Vulkan publishes under advancing capture generations, rejects old crop and expired input, and resets on capture retirement");
+}
 int main(int argc,char **argv){
     CHECK(argc==2);
     HMODULE vk=LoadLibraryExW(L"vulkan-1.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -148,6 +191,7 @@ int main(int argc,char **argv){
     ULONGLONG start=GetTickCount64();
     while((r=pulse_vk_session_close(&session))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
     OK(r);CHECK(!group.clients&&!group.reserved);
+    verify_live_frames(d3d,ramp_texture,result_texture);
     read->lpVtbl->Release(read);ramp_texture->lpVtbl->Release(ramp_texture);result_texture->lpVtbl->Release(result_texture);
     HMODULE dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(dcomp){

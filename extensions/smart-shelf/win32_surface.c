@@ -177,6 +177,7 @@ static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
         int hh=(shelf_dpi_scale(w,11)*q);
         if(hw<4) hw=4;
         COLORREF color=high?GetSysColor(s->hover==i?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT):RGB(245,248,255);
+        if(!s->edit_mode&&lstrcmpW(f->slots[i].label,L"空槽")==0)continue;
         label(d,dc,c,r,&f->slots[i],high||f->slots[i].enabled!=0,hw,hh,color);
     }
     if(high) {
@@ -263,7 +264,10 @@ static void commit(Surface *s,int i) {
     (void)cb(user,1,i,0);
 }
 static int trigger_down(const Surface *s) {
-    if(s->invocation==2)return GetAsyncKeyState(VK_MBUTTON)<0;
+    if(s->invocation==2){
+        int key=s->visual.trigger==4?(int)s->visual.hotkey_key:VK_MBUTTON;
+        return GetAsyncKeyState(key)<0;
+    }
     if(s->invocation!=1||!shelf_valid_chord(s->visual.hotkey_key,s->visual.hotkey_mods))return 0;
     uint32_t mods=s->visual.hotkey_mods;
     return GetAsyncKeyState((int)s->visual.hotkey_key)<0&&

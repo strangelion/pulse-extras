@@ -14,6 +14,15 @@
 #include "vulkan/live_win32.h"
 #endif
 #define PULSE_LIQUID_PROP L"PulseExtras.Render.LiquidConsent.v1"
+#define PULSE_LIQUID_ERROR_PROP L"PulseExtras.Render.LiquidError.v1"
+
+static inline void pulse_liquid_note(HWND w,HRESULT hr) {
+    HANDLE status=(HANDLE)(uintptr_t)(uint32_t)hr;
+    HANDLE previous=GetPropW(w,PULSE_LIQUID_ERROR_PROP);
+    if(previous==status)return;
+    if(hr)(void)SetPropW(w,PULSE_LIQUID_ERROR_PROP,status);
+    else RemovePropW(w,PULSE_LIQUID_ERROR_PROP);
+}
 #define PULSE_LIQUID_EXTRA_PAD 8u
 #define PULSE_LIQUID_AFFINITY 0x11u
 typedef HRESULT (WINAPI *PulseShaderCompile)(const void *,SIZE_T,LPCSTR,const void *,void *,LPCSTR,LPCSTR,UINT,UINT,ID3D10Blob **,ID3D10Blob **);
@@ -38,7 +47,7 @@ typedef struct {
     PulseLiquidParams last_params;
 #ifdef PULSE_ENABLE_VULKAN
     PulseVkLive *vk_live;
-    uint64_t vk_generation,vk_stable_since;
+    uint64_t vk_generation,vk_sampled_at,vk_stable_since;
     UINT vk_sw,vk_sh,vk_w,vk_h;
     uint32_t vk_checked,vk_disabled,vk_ready;
 #endif
@@ -59,10 +68,13 @@ static const char pulse_liquid_hlsl[]=
     " float2 gain=saturate(room/(abs(delta)+sampling.z+sampling.w+1)); gain=gain*gain*(3-2*gain);\n"
     " float2 warped=origin+delta*gain; float2 border=min(warped-.5,crop.zw-.5-warped);\n"
     " float blur=min(sampling.z*(.35+.65*edge),max(0,min(border.x,border.y)));\n"
-    " float3 c=readAt(warped)*.40+(readAt(warped+float2(blur,0))+readAt(warped-float2(blur,0))+readAt(warped+float2(0,blur))+readAt(warped-float2(0,blur)))*.15;\n"
-    " float2 dispersion=n*sampling.w*bevel*saturate(border/(sampling.w+1)); c.r=lerp(c.r,readAt(warped+dispersion).r,.55); c.b=lerp(c.b,readAt(warped-dispersion).b,.55);\n"
-    " float fresnel=pow(edge,3)*(.06+.18*saturate(dot(n,normalize(float2(-.5,-1)))));\n"
-    " c=lerp(c,float3(1,1,1),fresnel*effects.x); return float4(saturate(c),1); }\n";
+    " float3 center=readAt(warped),c=center;\n"
+    " if(blur>.001) c=center*.40+(readAt(warped+float2(blur,0))+readAt(warped-float2(blur,0))+readAt(warped+float2(0,blur))+readAt(warped-float2(0,blur)))*.15;\n"
+    " if(sampling.w>0){ float2 dispersion=n*sampling.w*bevel*saturate(border/(sampling.w+1));\n"
+    "   float2 pair=center.rb; if(any(dispersion!=0)) pair=float2(readAt(warped+dispersion).r,readAt(warped-dispersion).b); c.rb=lerp(c.rb,pair,.55); }\n"
+    " float facing=dot(n,normalize(float2(-.65,-1))); float key=max(0,facing),fill=max(0,-facing);\n"
+    " float rim=pow(edge,3)*(.26*key*key*key+.12*fill*fill*fill);\n"
+    " c=lerp(c,float3(1,1,1),min(.55,rim*effects.x)); return float4(saturate(c),1); }\n";
 static inline void pulse_liquid_bitmap_release(PulseLiquid *l) {
     if(l->bitmap)ID2D1Bitmap_Release(l->bitmap);
     l->bitmap=NULL;l->bitmap_target=NULL;
@@ -149,7 +161,7 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
         if(l->input)l->input->lpVtbl->Release(l->input);
         l->srv=NULL;l->input=NULL;l->valid=0;l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN
-        l->vk_ready=0;
+        pulse_vk_live_release(&l->vk_live);l->vk_ready=0;
 #endif
         desc.Width=in.width;desc.Height=in.height;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->input))||
@@ -162,7 +174,7 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
         if(l->output)l->output->lpVtbl->Release(l->output);
         l->rtv=NULL;l->output=NULL;l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN
-        l->vk_ready=0;
+        pulse_vk_live_release(&l->vk_live);l->vk_ready=0;
 #endif
         desc.Width=out.width;desc.Height=out.height;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->output))||
@@ -193,53 +205,65 @@ static inline int pulse_liquid_render(PulseLiquid *l,ID3D11Device *device,ID3D11
     ctx->lpVtbl->ClearState(ctx);
     return SUCCEEDED(device->lpVtbl->GetDeviceRemovedReason(device));
 }
-static inline int pulse_liquid_connect(PulseLiquid *l,ID3D11Device *device,HMONITOR monitor) {
+static inline HRESULT pulse_liquid_connect(PulseLiquid *l,ID3D11Device *device,HMONITOR monitor) {
     static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
     static const GUID output_iid={0x00cddea8,0x939b,0x4b83,{0xa3,0x40,0xa6,0x85,0x22,0x66,0x66,0xcc}};
     IDXGIDevice *dxgi=NULL;IDXGIAdapter *adapter=NULL;
-    int ok=0;
-    if(FAILED(device->lpVtbl->QueryInterface(device,&dxgi_iid,(void **)&dxgi)))goto done;
-    if(FAILED(dxgi->lpVtbl->GetAdapter(dxgi,&adapter)))goto done;
+    HRESULT hr=device->lpVtbl->QueryInterface(device,&dxgi_iid,(void **)&dxgi);
+    if(FAILED(hr))goto done;
+    hr=dxgi->lpVtbl->GetAdapter(dxgi,&adapter);
+    if(FAILED(hr))goto done;
+    hr=DXGI_ERROR_NOT_FOUND;
     for(UINT i=0;i<32;i++){
         IDXGIOutput *output=NULL;
         if(FAILED(adapter->lpVtbl->EnumOutputs(adapter,i,&output)))break;
         DXGI_OUTPUT_DESC desc={0};
-        if(SUCCEEDED(output->lpVtbl->GetDesc(output,&desc))&&desc.Monitor==monitor&&
-           desc.AttachedToDesktop&&desc.Rotation==DXGI_MODE_ROTATION_IDENTITY){
+        int matches=SUCCEEDED(output->lpVtbl->GetDesc(output,&desc))&&desc.Monitor==monitor&&desc.AttachedToDesktop;
+        if(matches){
+            hr=DXGI_ERROR_UNSUPPORTED;
             IDXGIOutput1 *o1=NULL;
-            if(SUCCEEDED(output->lpVtbl->QueryInterface(output,&output_iid,(void **)&o1))){
-                if(SUCCEEDED(o1->lpVtbl->DuplicateOutput(o1,(IUnknown *)device,&l->dup))){
-                    l->monitor=monitor;l->desktop=desc.DesktopCoordinates;ok=1;
+            if(desc.Rotation==DXGI_MODE_ROTATION_IDENTITY){
+                hr=output->lpVtbl->QueryInterface(output,&output_iid,(void **)&o1);
+                if(SUCCEEDED(hr)){
+                    hr=o1->lpVtbl->DuplicateOutput(o1,(IUnknown *)device,&l->dup);
+                    if(SUCCEEDED(hr)){l->monitor=monitor;l->desktop=desc.DesktopCoordinates;}
+                    o1->lpVtbl->Release(o1);
                 }
-                o1->lpVtbl->Release(o1);
             }
         }
         output->lpVtbl->Release(output);
-        if(ok)break;
+        if(matches)break;
     }
 done:
     if(adapter)adapter->lpVtbl->Release(adapter);
     if(dxgi)dxgi->lpVtbl->Release(dxgi);
-    return ok;
+    return hr;
 }
 static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *device,ID3D11DeviceContext *ctx,
                                        int width,int height,int diameter,uint32_t quality,PulseLensOptions optics,int pressured) {
     int was_ready=l->ready!=0;
     l->ready=0;
     if(!pulse_liquid_admitted(w)||width<=0||height<=0||width>2048||height>2048){
+        pulse_liquid_note(w,pulse_liquid_enabled(w)?DXGI_ERROR_UNSUPPORTED:S_OK);
         pulse_liquid_capture_release(l);return 0;
     }
     ULONGLONG now=GetTickCount64();
     if(l->failed||now<l->retry_at){l->poll_interval=132;return 0;}
     HMONITOR monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
-    RECT r={0};if(!GetWindowRect(w,&r))return 0;
+    RECT r={0};
+    if(!GetWindowRect(w,&r)){pulse_liquid_note(w,E_HANDLE);return 0;}
     if(l->dup&&monitor!=l->monitor)pulse_liquid_capture_release(l);
-    if(!pulse_liquid_shaders(l,device))return 0;
-    if(!l->dup&&!pulse_liquid_connect(l,device,monitor)){l->retry_at=now+2000;l->poll_interval=132;return 0;}
+    if(!pulse_liquid_shaders(l,device)){pulse_liquid_note(w,E_FAIL);return 0;}
+    if(!l->dup){
+        HRESULT hr=pulse_liquid_connect(l,device,monitor);
+        if(FAILED(hr)){pulse_liquid_note(w,hr);l->retry_at=now+2000;l->poll_interval=132;return 0;}
+    }
     /* Single-output, unrotated capture only. Do not use partially valid
      * pixels when a window crosses an output or is beyond its desktop. */
     if(r.left<l->desktop.left||r.top<l->desktop.top||r.right>l->desktop.right||r.bottom>l->desktop.bottom||
-       r.right-r.left!=width||r.bottom-r.top!=height){pulse_liquid_capture_release(l);return 0;}
+       r.right-r.left!=width||r.bottom-r.top!=height){
+        pulse_liquid_note(w,DXGI_ERROR_UNSUPPORTED);pulse_liquid_capture_release(l);return 0;
+    }
     PulseRenderRect display={l->desktop.left,l->desktop.top,l->desktop.right,l->desktop.bottom};
     PulseRenderRect window={r.left,r.top,r.right,r.bottom};
     optics=pulse_render_lens_clamp(optics);
@@ -269,10 +293,10 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                 if(now-l->miss_since>=120&&(!l->last_reconnect||now-l->last_reconnect>=500)){
                     pulse_liquid_capture_release(l);l->last_reconnect=now;
                 }
-                l->visible=0;return 0;
+                pulse_liquid_note(w,hr);l->visible=0;return 0;
             }
         }else if(FAILED(hr)){
-            pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;
+            pulse_liquid_note(w,hr);pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;
         }else{
             static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
             ID3D11Texture2D *desktop=NULL;
@@ -289,14 +313,21 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                     ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)l->input,0,0,0,0,(ID3D11Resource *)desktop,0,&box);
                     l->crop=(RECT){wanted.left,wanted.top,wanted.right,wanted.bottom};l->valid=1;covered=1;
 #ifdef PULSE_ENABLE_VULKAN
-                    ++l->vk_generation;l->vk_ready=0;
+                    ++l->vk_generation;l->vk_sampled_at=now;
 #endif
                 }
                 desktop->lpVtbl->Release(desktop);
             }
             if(resource)resource->lpVtbl->Release(resource);
-            if(FAILED(l->dup->lpVtbl->ReleaseFrame(l->dup))){pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
-            if(!l->valid){pulse_liquid_images_release(l);return 0;}
+            hr=l->dup->lpVtbl->ReleaseFrame(l->dup);
+            if(FAILED(hr)){pulse_liquid_note(w,hr);pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
+            if(!l->valid){
+                /* Distinguish a masked frame from DuplicateOutput denial. */
+                pulse_liquid_note(w,info.ProtectedContentMaskedOut?HRESULT_FROM_WIN32(ERROR_CONTENT_BLOCKED):E_FAIL);
+                pulse_liquid_images_release(l);
+                l->last_poll=now;l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,0,pressured);
+                return 0;
+            }
             if(!reuse)was_ready=0;
         }
     }
@@ -317,17 +348,20 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN
     if(!l->vk_checked){l->vk_checked=1;l->vk_disabled=!pulse_vk_live_requested();}
-    if(!unchanged)l->vk_ready=0;
+    /* The D3D cache can only be reused if D3D rendered its pixels. */
+    unchanged=unchanged&&!l->vk_ready;
+    l->vk_ready=0;
     if(!l->vk_disabled){
         if(l->vk_sw!=cw||l->vk_sh!=ch||l->vk_w!=(UINT)width||l->vk_h!=(UINT)height){
             pulse_vk_live_release(&l->vk_live);l->vk_stable_since=now;l->vk_ready=0;
             l->vk_sw=cw;l->vk_sh=ch;l->vk_w=(UINT)width;l->vk_h=(UINT)height;
         }
         if(!l->vk_stable_since)l->vk_stable_since=now;
-        if(l->vk_ready&&unchanged)l->ready=1;
-        else if(now-l->vk_stable_since>=250u){
-            PulseVkLiveFrame frame={cw,ch,(uint32_t)params.crop[0],(uint32_t)params.crop[1],
-                (uint32_t)width,(uint32_t)height,(uint32_t)(diameter/2),optics,l->vk_generation};
+        if(now-l->vk_stable_since>=250u){
+            PulseVkLiveFrame frame={.sw=cw,.sh=ch,.x=(uint32_t)params.crop[0],.y=(uint32_t)params.crop[1],
+                .w=(uint32_t)width,.h=(uint32_t)height,.radius=(uint32_t)(diameter/2),
+                .crop_left=l->crop.left,.crop_top=l->crop.top,.optics=optics,
+                .generation=l->vk_generation,.sampled_at=l->vk_sampled_at};
             int result=pulse_vk_live_try(&l->vk_live,device,l->input,l->output,&frame);
             if(result>0){l->vk_ready=1;l->ready=1;}
             else if(result<0)l->vk_disabled=1;
@@ -336,6 +370,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
 #endif
     if(!l->ready)l->ready=unchanged?1u:(uint32_t)pulse_liquid_render(l,device,ctx,&params);
     if(l->ready){
+        pulse_liquid_note(w,S_OK);
         l->last_params=params;l->window=r;
         if(!l->visible){l->visible=1;l->fade_start=now;}
     }else l->visible=0;

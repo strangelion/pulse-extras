@@ -252,6 +252,34 @@ See packaged `ACTION-SDK.md`. The declaration SDK adds live local action discove
 
 Runtime definitions use `PULSE-SHELF-LUA/1` with reviewed source, allowed step names and approved worker SHA-256; the panel displays the exact capability list. Execute on click via one retained Pulse task. The packaged `pack_runtime.py` generates inert records and `RUNTIME-SDK.md` defines the versioned API. Isolated Lua returns a bounded plan; the owner checks grant, epoch, tray revision and selected IDs before actual broker operations. Independent process uses AppContainer with zero requested capabilities and private Job Object; no uncontained fallback. Runtime definitions use the 4096-byte catalog bound. Actual installed-host and isolation acceptance remain open.
 
-## Independent settings and wheel confirmation (new preview)
+## Smart Shelf management, shortcuts, and window materials
 
-Open Smart Shelf, then **Settings / 打开独立设置窗口**, or click the wheel center. The independent resizable native window has four categories: wheel layout, input, appearance and profiles. Changes share the current owner/profile; use Save profile to persist them. Close settings independently without closing the tray. The action catalog remains in the host panel. For hold/release, choose the explicit island/global or host shortcut and the release confirmation mode. Hold the chord, move to an enabled sector, then release; no movement, center, disabled/outside sector or focus loss cancels. Explicit Open wheel remains click/Enter compatible. Dwell and gesture are opt-in, limited to copy/select/refresh; scripts still require click or intentional key release. Dwell delay 150–1000 ms and travel 12–64 DIP. Imported external profiles do not enable dwell or gesture automatically. Wheel and island render supersampled when within the pixel budget, with per-pixel alpha rounded edges; fallback retains the legacy shape. Island has finite hover, drop, count and wheel-link transitions; reduced-motion/high-contrast settings remain respected. Host acceptance pending.
+The Pulse context-menu action opens one movable, resizable Smart Shelf window.
+Its Overview contains the island, wheel and tray controls. The action catalog,
+permissions, profile and wheel controls use the same window. Closing it also
+retires the island, wheel and associated activity. Opening it again from the
+same folder does not reuse a closed control.
+
+Click a sector in the larger wheel editor, then pick the exact binding from the
+action list or clear the slot. Editing never runs the action. The input page
+displays keyboard names or the recorded mouse side button. Ctrl/Alt keyboard
+chords retain their global or Pulse scope when explicitly selected. Mouse side
+buttons are received only over the island. No global mouse hook is installed.
+Inbound drags animate inward after Pulse accepts the copy-reference request.
+The status remains a submission acknowledgement. Reduced motion suppresses the
+decorative movement.
+
+Window Effects offers five preview cards for Solid, Acrylic, Mica, Mica Alt
+and Liquid Glass. Acrylic, Mica and Mica Alt request Windows backdrop types
+3, 2 and 4. Windows supplies the corner radius for these three materials.
+Solid and Liquid Glass use the island's configured radius.
+
+The liquid renderer uses an authorized GPU-local desktop crop, rounded-distance
+normals, edge displacement, chromatic dispersion and two soft directional rim
+lobes. Its D3D and Vulkan paths share these optics. Vulkan can retain a result
+for the same view for up to 100 ms after the source advances. Changes in
+geometry or optics invalidate incompatible results. Capture revocation and
+Windows-masked content discard the crop and stop presenting lens pixels. The
+island shows Solid when live sampling is unavailable. Old simulated choices
+migrate to Solid when loading saved profiles. Installed-host results are tracked in the
+[final host acceptance record](final-host-acceptance.md).

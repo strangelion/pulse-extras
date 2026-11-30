@@ -1,7 +1,12 @@
 #include "live_win32.h"
 #include "session_win32.h"
 #include "pulse_lens_spv.h"
-#include <string.h>
+#include <stdio.h>
+
+/* Only delayed results from a still-valid capture of the same geometry
+ * may bridge a newer desktop frame. Exact-generation static frames do
+ * not expire. No result can cross a capture session boundary. */
+#define LIVE_MAX_DELAY_MS 100u
 /* Globally bounded per module: includes pending retirements. Slot owner
  * is acquired atomically; only that owner touches its object pointer.
  * A failed driver cannot cause unbounded allocation or timer growth. */
@@ -11,7 +16,7 @@ static LiveSlot slots[LIVE_LIMIT];
 struct PulseVkLive {
     PulseVkDxDevice group;
     PulseVkDxSession session;
-    PulseVkLiveFrame submitted;
+    PulseVkLiveFrame submitted,presented;
     unsigned slot;
     UINT_PTR timer;
     ULONGLONG retired_at;
@@ -20,11 +25,21 @@ int pulse_vk_live_requested(void){
     WCHAR value[2]={0};
     return GetEnvironmentVariableW(L"PULSE_SHELF_VULKAN",value,2)==1&&value[0]==L'1';
 }
-static int same(const PulseVkLiveFrame *a,const PulseVkLiveFrame *b){
+static int same_view(const PulseVkLiveFrame *a,const PulseVkLiveFrame *b){
     return a->sw==b->sw&&a->sh==b->sh&&a->x==b->x&&a->y==b->y&&a->w==b->w&&a->h==b->h&&
-        a->radius==b->radius&&a->generation==b->generation&&
+        a->radius==b->radius&&a->crop_left==b->crop_left&&a->crop_top==b->crop_top&&
         a->optics.refraction==b->optics.refraction&&a->optics.blur==b->optics.blur&&
         a->optics.dispersion==b->optics.dispersion&&a->optics.highlight==b->optics.highlight;
+}
+static int usable(const PulseVkLiveFrame *a,const PulseVkLiveFrame *b,ULONGLONG now){
+    return a->generation&&same_view(a,b)&&(a->generation==b->generation||
+        (a->generation<b->generation&&now>=a->sampled_at&&now-a->sampled_at<=LIVE_MAX_DELAY_MS));
+}
+static void note_failure(const char *stage,VkResult result){
+    char message[160];
+    (void)snprintf(message,sizeof(message),"Pulse Vulkan lens %s (VkResult %d); D3D11 fallback\n",
+        stage,(int)result);
+    OutputDebugStringA(message);
 }
 static int dimensions_same(const PulseVkLive *l,const PulseVkLiveFrame *f){
     return l->session.source_width==f->sw&&l->session.source_height==f->sh&&
@@ -77,11 +92,14 @@ static PulseVkLive *open_live(ID3D11Device *device,const PulseVkLiveFrame *f,int
     if(!l){InterlockedExchange(&slots[i].owner,0);return NULL;}
     slots[i].object=l;l->slot=i;
     VkResult r=pulse_vk_session_device_open(&l->group,device);
-    if(r==VK_SUCCESS)r=pulse_vk_session_open(&l->session,&l->group,f->sw,f->sh,f->w,f->h,
-        pulse_lens_spv,sizeof(pulse_lens_spv));
+    const char *stage="device open";
+    if(r==VK_SUCCESS){
+        stage="interop session open";
+        r=pulse_vk_session_open(&l->session,&l->group,f->sw,f->sh,f->w,f->h,
+            pulse_lens_spv,sizeof(pulse_lens_spv));
+    }
     if(r!=VK_SUCCESS){
-        (void)close_now(l);*unsupported=1;
-        OutputDebugStringW(L"Pulse Vulkan lens unavailable; D3D11 fallback\n");return NULL;
+        note_failure(stage,r);(void)close_now(l);*unsupported=1;return NULL;
     }
     return l;
 }
@@ -90,7 +108,10 @@ int pulse_vk_live_try(PulseVkLive **live,ID3D11Device *device,ID3D11Texture2D *s
     if(!live||!device||!source||!dest||!f)return -1;
     PulseVkLensConfig c={.source_width=f->sw,.source_height=f->sh,.source_stride=f->sw,
         .x=f->x,.y=f->y,.width=f->w,.height=f->h,.radius=f->radius,.optics=f->optics};
-    if(!pulse_vk_lens_config_valid(c))return 0;
+    if(!pulse_vk_lens_config_valid(c)){
+        if(*live)(*live)->presented.generation=0;
+        return 0;
+    }
     PulseVkLive *l=*live;
     if(l&&!dimensions_same(l,f)){pulse_vk_live_release(live);return 0;}
     if(!l){
@@ -98,26 +119,38 @@ int pulse_vk_live_try(PulseVkLive **live,ID3D11Device *device,ID3D11Texture2D *s
         l=open_live(device,f,&unsupported);*live=l;
         if(!l)return unsupported?-1:0;
     }
+    ULONGLONG now=GetTickCount64();
     VkResult r;
+    const char *stage="poll";
     if(l->session.state==PULSE_VK_SESSION_PENDING||l->session.state==PULSE_VK_SESSION_OUTPUT){
+        if(!same_view(&l->submitted,f))l->submitted.generation=0;
         r=pulse_vk_session_poll(&l->session);
-        if(r==VK_NOT_READY)return 0;
+        if(r==VK_NOT_READY)goto present;
         if(r!=VK_SUCCESS)goto failed;
-        if(same(&l->submitted,f)){
+        if(usable(&l->submitted,f,now)){
+            stage="copy";
             r=pulse_vk_session_copy(&l->session,dest,0,0);
-            if(r==VK_SUCCESS)return 1;
-            if(r==VK_NOT_READY)return 0;
-            goto failed;
+            if(r==VK_SUCCESS)l->presented=l->submitted;
+        }else{
+            stage="discard";
+            r=pulse_vk_session_discard(&l->session);
         }
-        r=pulse_vk_session_discard(&l->session);
-        if(r==VK_NOT_READY)return 0;
+        if(r==VK_NOT_READY)goto present;
         if(r!=VK_SUCCESS)goto failed;
     }
-    r=pulse_vk_session_submit(&l->session,source,0,0,c);
-    if(r==VK_SUCCESS){l->submitted=*f;return 0;}
-    if(r==VK_NOT_READY)return 0;
+    if(l->presented.generation!=f->generation||!same_view(&l->presented,f)){
+        stage="submit";
+        r=pulse_vk_session_submit(&l->session,source,0,0,c);
+        if(r==VK_SUCCESS)l->submitted=*f;
+        else if(r!=VK_NOT_READY)goto failed;
+    }
+present:
+    if(usable(&l->presented,f,now))return 1;
+    /* A D3D fallback is about to overwrite the caller's output. */
+    l->presented.generation=0;
+    return 0;
 failed:
+    note_failure(stage,r);
     pulse_vk_live_release(live);
-    OutputDebugStringW(L"Pulse Vulkan lens failed; D3D11 fallback\n");
     return -1;
 }

@@ -102,20 +102,29 @@ V8 optics: verify all parameter endpoints, old-profile defaults, live updates wi
 
 Optional Vulkan compute: verify actual SPIR-V dispatch, deterministic synthetic ramp, edge clipping and odd workgroups, rejected bounds/aliasing, pending fence ownership, no blocking in runtime, clean teardown. Linux software driver does not establish Windows hardware or external-memory interoperability. No live Vulkan backend selection until those checks pass.
 
-Vulkan Windows bridge: require exact DXGI LUID and importable BGRA8, dedicated NT-handle memory, EXTERNAL ownership and keyed mutex roundtrip twice, checked pixel readback in fixture, busy destruction rejection. Distinguish SKIP from PASS; require compatible physical Windows hardware before enabling live renderer. No desktop capture or runtime CPU readback in bridge. Shader-output buffer must have TRANSFER_SRC and be synchronized on caller queue; live lens wiring remains pending.
+Vulkan Windows bridge: require exact DXGI LUID and importable BGRA8, dedicated NT-handle memory, EXTERNAL ownership and keyed mutex roundtrip twice, checked pixel readback in fixture, busy destruction rejection. Distinguish SKIP from PASS; require compatible physical Windows hardware before enabling live renderer. No desktop capture or runtime CPU readback in bridge. Shader-output buffer must have TRANSFER_SRC and be synchronized on caller queue; the optional live lens requires installed-host acceptance.
 
 Require full bidirectional D3D11/Vulkan lens fixture on a physical compatible device: D3D11 uploads synthetic ramp, Vulkan input transfer and shader dispatch use device-local storage, output transfer returns through independent keyed mutex; baseline and refraction differ at edge, center stable. CI SKIP is not PASS. The optional compute backend uses dynamically resolved device commands and the same validated SPIR-V across both CI platforms.
 
 ### Consolidated remaining renderer acceptance
 
 - Current D3D11/CPU path: real desktop motion, DPI/monitor edges, optics consent, visual quality, frame timing, and teardown.
-- Optional Vulkan: download `windows-vulkan-hardware-fixture` from Vulkan CI, run `dx-interop.exe lens.spv` on a compatible Windows GPU. Require actual PASS (not SKIP), including session submit/poll/copy, two sessions sharing a device, busy/drop, and pending close. Only then wire the session into live presentation with fallback.
+- Optional Vulkan: download `windows-vulkan-hardware-fixture` from Vulkan CI, run `dx-interop.exe lens.spv` on a compatible Windows GPU. Require actual PASS (not SKIP), including session submit/poll/copy, two sessions sharing a device, busy/drop, and pending close. Test the live opt-in renderer separately on the same device.
 - Other consumers: migrate as a single integration milestone, profile memory/latency and stress under real workloads; no claim of universal frontend renderer yet.
 
 Common 2D batch: require verified ordered premultiplied compositing, clipped atlas sprites, rounded edge and empty clear; reject overflow without GPU submission. Linux fixture exercises 100 visible synthetic sprites in one dispatch, not 100 independently managed desktop pets. Physical profiling, text/path support and actual integration remain within the two existing milestones.
 
 Batch primitives and presenter: verify grayscale mask upload with padded stride and invalid bounds, antialiased geometry, clip/tint/gradient, hidden DComp commit on compatible hardware, then actual visible window and fallback in application integration. Caller retains ownership of arbitrary text shaping/path generation. No extra stage beyond current two milestones.
 
-Experimental Smart Shelf build: confirm default build unchanged; test `PULSE_SHELF_VULKAN=1` plus separate liquid consent on compatible Windows GPU. Verify visible lens with stable geometry, exact generation rejection, D3D fallback while busy and on unsupported driver, DPI/crop change, permission revoke and close during in-flight work. Record actual Vulkan results and compare frame timing; the experimental DLL is not a signed release. Bounded retired resources on an unresponsive driver are a known failure-mode tradeoff.
+For the experimental Smart Shelf build, set `PULSE_SHELF_VULKAN=1` and grant
+separate liquid consent on a compatible Windows GPU. Verify that continuous
+desktop updates still publish Vulkan frames. Require exact view geometry and
+optics, and reject delayed results over 100 ms after the source advances.
+Verify D3D fallback when the Vulkan result is unusable, and Solid when capture
+is refused or reports protected content. Include DPI/crop changes, revocation
+and closing while work is pending. Record which backend actually drew the
+lens, and measure frame timing and resource release on the installed build.
+The experimental DLL is unsigned. An unresponsive driver can keep a bounded
+number of retired resources alive.
 
 Capture idle: verify pointer-only duplication notifications do not trigger texture copy or shader work for an unchanged covered crop; protected or uncovered frames must not reuse stale pixels. Companion scaled sprites: compare premultiplied output to independent reference, verify no atlas bleed and no added persistent resources. Independent HWNDs are not a 100-pet GPU batch; visible hardware validation remains required.

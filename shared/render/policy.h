@@ -188,7 +188,7 @@ static inline uint32_t pulse_render_lens_interval(uint32_t refresh,uint32_t qual
 typedef enum {
     PULSE_MATERIAL_CLASSIC=0,PULSE_MATERIAL_MINIMAL=1,PULSE_MATERIAL_OUTLINE=2,
     PULSE_MATERIAL_GRADIENT=3,PULSE_MATERIAL_GLASS=4,PULSE_MATERIAL_ACRYLIC=5,
-    PULSE_MATERIAL_SYSTEM_ACRYLIC=6,PULSE_MATERIAL_SYSTEM_GLASS=7,PULSE_MATERIAL_LIQUID=8
+    PULSE_MATERIAL_SYSTEM_ACRYLIC=6,PULSE_MATERIAL_MICA=7,PULSE_MATERIAL_LIQUID=8,PULSE_MATERIAL_MICA_ALT=9
 } PulseMaterial;
 typedef struct {uint32_t base,accent,ink;} PulsePalette;
 static inline PulsePalette pulse_render_palette(uint32_t palette,uint32_t inherited) {
@@ -213,8 +213,6 @@ typedef struct {
 } PulseMaterialTransition;
 static inline PulseMaterialVisual pulse_render_material(uint32_t palette,uint32_t inherited,uint32_t style){
     PulsePalette p=pulse_render_palette(palette,inherited);
-    if(style==PULSE_MATERIAL_SYSTEM_ACRYLIC)style=PULSE_MATERIAL_ACRYLIC;
-    if(style==PULSE_MATERIAL_SYSTEM_GLASS||style==PULSE_MATERIAL_LIQUID)style=PULSE_MATERIAL_GLASS;
     PulseMaterialVisual v={p.base,p.accent,p.ink,0,0,0,0,1,style!=PULSE_MATERIAL_MINIMAL?1.0f:0.0f};
     if(style>=PULSE_MATERIAL_GRADIENT&&style<=PULSE_MATERIAL_ACRYLIC){
         v.top=style==PULSE_MATERIAL_GLASS?.32f:style==PULSE_MATERIAL_ACRYLIC?.15f:.10f;

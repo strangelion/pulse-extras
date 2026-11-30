@@ -81,6 +81,8 @@ const action_confirm = "shelf.confirm";
 const action_dwell = "shelf.dwell";
 const action_gesture = "shelf.gesture";
 const action_settings_window = "shelf.settings_window";
+const native_manager = builtin.os.tag == .windows and !builtin.is_test;
+const manager_nodes = [_]?usize{ 1, 2, 5, 6, 7, 10, 20, 21, 8, 47, 34, 35, 36, null, 38, 39, 40, 48, 41, 42, 43, 44, 45, 46 };
 const settings_nodes = [_]usize{ 9, 11, 12, 13, 14, 15, 24, 10, 28, 30, 49, 50, 51, 25, 26, 27, 29, 31, 20, 16, 17, 18, 19, 22, 23, 32 };
 const settings_commands = [_][]const u8{ "", action_inner, action_outer, action_slot, action_bind, action_lines, action_editor, action_wheel, action_trigger, action_record, action_confirm, action_dwell, action_gesture, action_motion, action_theme, action_opacity, action_icons, action_effect, action_island, action_save_profile, action_load_profile, action_export_profile, action_import_profile, action_file_import, action_file_export, action_cancel_file };
 const action_cancel_file = "shelf.cancel_file";
@@ -97,6 +99,25 @@ const action_catalog_forget = "shelf.catalog_forget";
 const action_sdk_report = "shelf.sdk_report";
 
 const panel_title = "Smart Shelf / 灵动架";
+
+fn shortcutLabel(visual: profile.Visual, out: []u8) []const u8 {
+    if (visual.trigger == 4) return if (visual.hotkey_key == 5)
+        "轮盘快捷键  [鼠标侧键 1]  ·  点击录制"
+    else
+        "轮盘快捷键  [鼠标侧键 2]  ·  点击录制";
+    var key_buf: [4]u8 = undefined;
+    const key = visual.hotkey_key;
+    const name = if (key == 0x20) "Space" else if (key >= 0x70 and key <= 0x87)
+        std.fmt.bufPrint(&key_buf, "F{d}", .{key - 0x6f}) catch ""
+    else
+        std.fmt.bufPrint(&key_buf, "{c}", .{@as(u8, @truncate(key))}) catch "";
+    return std.fmt.bufPrint(out, "轮盘快捷键  [{s}{s}{s}{s}]  ·  点击录制", .{
+        if (visual.hotkey_mods & 2 != 0) "Ctrl + " else "",
+        if (visual.hotkey_mods & 1 != 0) "Alt + " else "",
+        if (visual.hotkey_mods & 4 != 0) "Shift + " else "",
+        name,
+    }) catch "轮盘快捷键 · 点击录制";
+}
 const panel_commands = [_]abi.StringView{
     abi.view(action_copy_path),
     abi.view(action_select_next),
@@ -276,10 +297,11 @@ const PanelFrame = struct {
             1 => "触发：灵动架中键",
             2 => "触发：中键与自定义全局快捷键",
             3 => "触发：Pulse 宿主内快捷键",
+            4 => "触发：灵动岛鼠标侧键",
             else => "触发：仅显式按钮",
         }, action_trigger);
         self.nodes[29] = ui_model.button(if (inst.visual.icons != 0) "图标：开启" else "图标：关闭", action_icons);
-        const key_text = std.fmt.bufPrint(&self.shortcut_buf, "录制快捷键 / Record ({s}{s}{s}VK {d})", .{ if (inst.visual.hotkey_mods & 2 != 0) "Ctrl+" else "", if (inst.visual.hotkey_mods & 1 != 0) "Alt+" else "", if (inst.visual.hotkey_mods & 4 != 0) "Shift+" else "", inst.visual.hotkey_key }) catch "录制快捷键";
+        const key_text = shortcutLabel(inst.visual, &self.shortcut_buf);
         self.nodes[30] = ui_model.button(key_text, action_record);
         self.nodes[31] = ui_model.button(if (inst.visual.effect != 0) "效果：柔和回弹光效" else "效果：简洁", action_effect);
         self.nodes[32] = ui_model.button("取消文件、目录或 Lua 任务 / Cancel task", action_cancel_file);
@@ -474,6 +496,7 @@ pub const Instance = struct {
     destroying: bool = false,
     stopping: bool = false,
     panel_refreshing: bool = false,
+    manager_close_pending: bool = false,
     timer_retained_at_destroy: bool = false,
     catalog_scan: catalog_job.Job = .{},
     catalog_watch: ?*anyopaque = null,
@@ -540,7 +563,7 @@ pub const Instance = struct {
                 self.visual = cfg.visual;
                 // Imported profiles cannot silently enable a global shortcut.
                 if (operation == 3) {
-                    self.visual.trigger = @min(self.visual.trigger, 1);
+                    if (self.visual.trigger != 4) self.visual.trigger = @min(self.visual.trigger, 1);
                     if (self.visual.confirm >= 2) self.visual.confirm = 1;
                 }
                 if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
@@ -668,7 +691,7 @@ pub const Instance = struct {
                         self.closeWheel();
                         const previous = self.visual;
                         self.visual = cfg.visual;
-                        self.visual.trigger = @min(self.visual.trigger, 1);
+                        if (self.visual.trigger != 4) self.visual.trigger = @min(self.visual.trigger, 1);
                         if (self.visual.confirm >= 2) self.visual.confirm = 1;
                         if (previous.trigger == 3 and !self.updateHostShortcut()) {
                             self.visual = previous;
@@ -784,7 +807,7 @@ pub const Instance = struct {
     }
 
     fn startCatalog(self: *Instance) void {
-        if (!self.consent_session or self.fileBusy() or self.picker_request != 0 or self.catalog_prefs.directory_len == 0 or !self.active or self.panel == null) return;
+        if (!self.consent_session or self.fileBusy() or self.picker_request != 0 or self.catalog_prefs.directory_len == 0 or !self.active or !self.panelActive()) return;
         self.catalog_reload_pending = false;
         self.closeWheel();
         self.runtime_bank.clear();
@@ -794,7 +817,7 @@ pub const Instance = struct {
         self.runtime_surface_draft = null;
         self.catalog.ready = false;
         self.retireRuntimeSurfaces(null);
-        if (!self.active or self.destroyed or self.panel == null) return;
+        if (!self.active or self.destroyed or !self.panelActive()) return;
         catalog_job.close(&self.catalog_watch);
         const table = async_host.taskTable(self.host) catch {
             self.setStatus("宿主任务接口不可用，动作保持禁用");
@@ -828,7 +851,7 @@ pub const Instance = struct {
     }
 
     fn finishCatalog(self: *Instance, state: async_host.TaskState, apply: bool) void {
-        if (!self.active or !apply or self.panel == null) {
+        if (!self.active or !apply or !self.panelActive()) {
             catalog_job.close(&self.catalog_scan.watch);
             return;
         }
@@ -891,7 +914,7 @@ pub const Instance = struct {
     }
 
     fn invokeRuntimeSurface(self: *Instance, digest: catalog_mod.Digest) void {
-        if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return;
+        if (!self.active or self.destroyed or !self.panelActive() or !self.catalog.ready or self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return;
         for (self.catalog.entries[0..self.catalog.count]) |*entry| {
             if (entry.operation == .lua_runtime and std.mem.eql(u8, &entry.digest, &digest)) {
                 _ = self.invokeAction(entry.idText());
@@ -947,15 +970,9 @@ pub const Instance = struct {
             const saved = self.saveCatalogPrefs();
             self.setStatus(if (saved and self.runtime_store_ready) "目录、授权和动作存储已移除（源文件未删除）" else "已撤销授权；授权或动作存储清理失败，持久存储已禁用");
         } else if (std.mem.eql(u8, id, action_catalog_search)) {
-            const panel = self.panel orelse return;
-            const get = panel.table.get_state orelse {
-                self.setStatus("宿主不支持搜索输入读取");
-                self.refreshPanel();
-                return;
-            };
             var query: [129]u8 = undefined;
-            var needed: u32 = 0;
-            if (get(panel.table.context, panel.id, abi.view("shelf.catalog.query"), &query, query.len, &needed) != abi.ok or needed > 128 or !catalog_mod.textValid(query[0..needed], 128, true)) {
+            const needed = self.readCatalogQuery(&query) orelse query.len;
+            if (needed > 128 or !catalog_mod.textValid(query[0..needed], 128, true)) {
                 self.setStatus("搜索词无效");
                 self.refreshPanel();
                 return;
@@ -1075,7 +1092,7 @@ pub const Instance = struct {
             self.island.drop = &onIslandDrop;
             self.updateIsland();
             self.island.gpu_peer = self.native_surface.window;
-            if (!self.island.open()) self.setStatus("原生灵动架不可用");
+            if (!self.island.open()) self.setStatus("原生灵动架不可用") else self.watchPanelLifetime();
         }
         self.refreshPanel();
     }
@@ -1132,7 +1149,7 @@ pub const Instance = struct {
     }
 
     fn chooseRuntimeFile(self: *Instance, entry: *const catalog_mod.Entry) catalog_mod.Result {
-        if (self.fileBusy() or self.picker_request != 0 or self.panel == null or !entry.lua_rpc or self.runtime_file_next == std.math.maxInt(u32)) return .refused;
+        if (self.fileBusy() or self.picker_request != 0 or !self.panelActive() or !entry.lua_rpc or self.runtime_file_next == std.math.maxInt(u32)) return .refused;
         const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse return .refused;
         const pick = table.open_files orelse return .refused;
         if (table.cancel == null) return .refused;
@@ -1155,7 +1172,7 @@ pub const Instance = struct {
     }
 
     fn startRuntimeGranted(self: *Instance, entry: *const catalog_mod.Entry, file_path: ?[]const u8) catalog_mod.Result {
-        if (self.fileBusy() or self.picker_request != 0 or self.panel == null or (entry.lua_mask & runtime_plan.file_read != 0) != (file_path != null)) return .refused;
+        if (self.fileBusy() or self.picker_request != 0 or !self.panelActive() or (entry.lua_mask & runtime_plan.file_read != 0) != (file_path != null)) return .refused;
         self.closeWheel();
         if (!self.runtime_work.prepare(entry.luaSource(), entry.lua_mask, entry.lua_worker, entry.digest, self.selection.count, self.tray_view.items.len)) {
             self.setStatus("Lua 输入或当前选择不符合限制");
@@ -1263,7 +1280,7 @@ pub const Instance = struct {
     }
 
     fn runtimeCurrent(self: *const Instance) bool {
-        if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or
+        if (!self.active or self.destroyed or !self.panelActive() or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or
             !self.catalog_prefs.enabled(self.runtime_work.definition_digest) or self.owner_epoch != self.runtime_epoch or
             self.tray_view.revision != self.runtime_revision or !self.tray_snapshot_ready or self.tray_error or self.tray_view.isOverflowed() or
             !std.mem.eql(u64, self.runtime_ticket.selectedIds(), self.selection.selectedIds())) return false;
@@ -1389,7 +1406,7 @@ pub const Instance = struct {
         self.runtime_draft = null;
         self.runtime_persistent = null;
         self.runtime_surface_draft = null;
-        if (!self.active or self.destroyed or self.panel == null) return;
+        if (!self.active or self.destroyed or !self.panelActive()) return;
         if (!apply or state == .cancelled or self.runtime_work.cancelled.load(.acquire)) {
             self.setStatus("Lua 已取消，没有提交动作");
             self.island.signal(4);
@@ -1482,7 +1499,7 @@ pub const Instance = struct {
             }
             const outcome = if (title_len == 0) runtime_surfaces.Outcome.failed else self.runtime_surfaces_bank.commit(draft, self.owner_epoch, self.host, self.commands_table, title[0..title_len], self, &onRuntimeCommand, &onRuntimePanel, &onRuntimeStatus, &runtimeSurfaceGate, &runtimeProviderGate);
             if (outcome == .failed or outcome == .partial or !runtimeSurfaceGate(self)) {
-                if (!self.active or self.destroyed or self.panel == null) return;
+                if (!self.active or self.destroyed or !self.panelActive()) return;
                 self.setStatus(if (session_committed or outcome == .partial) "Lua 资源部分提交，剩余宿主动作已停止" else "Lua 界面资源提交失败，剩余动作未执行");
                 return;
             }
@@ -1506,7 +1523,7 @@ pub const Instance = struct {
             if (result == .submitted) submitted = true;
             executed += 1;
         }
-        if (!self.active or self.destroyed or self.panel == null) return;
+        if (!self.active or self.destroyed or !self.panelActive()) return;
         if (executed != p.len) {
             self.setStatus(if (executed == 0 and !session_committed) "Lua 动作未执行：上下文变化或调用失败" else "Lua 计划部分执行；剩余动作已停止，不回滚已完成操作");
             self.island.signal(3);
@@ -1628,7 +1645,7 @@ pub const Instance = struct {
     fn openWheelFrom(self: *Instance, editing: bool, invocation: u32) void {
         if (self.native_surface.window != null and invocation != 0) return;
         self.closeWheel();
-        if (!self.active or self.destroyed or self.panel == null) return;
+        if (!self.active or self.destroyed or !self.panelActive()) return;
         self.editor_mode = editing;
         if (self.native_surface.window != null) return;
         const m = native.Surface.metrics() orelse {
@@ -1644,7 +1661,9 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         };
-        const size: i32 = @intFromFloat(@ceil(layout.outer_radius * 2.0 * scale));
+        const diameter = layout.outer_radius * 2.0 * scale;
+        const dimension = @min(m.right - m.left, m.bottom - m.top);
+        const size: i32 = @min(dimension, @as(i32, @intFromFloat(@ceil(diameter * (if (editing) @as(f32, 1.45) else 1.0)))));
         if (size < 1 or size > 4096 or size > m.right - m.left or size > m.bottom - m.top) return;
         const x = std.math.clamp(m.x - @divTrunc(size, 2), m.left, m.right - size);
         const y = std.math.clamp(m.y - @divTrunc(size, 2), m.top, m.bottom - size);
@@ -1685,13 +1704,13 @@ pub const Instance = struct {
             self.closeWheel();
             self.setStatus("无法打开原生轮盘，使用普通面板");
             self.refreshPanel();
-        }
+        } else self.watchPanelLifetime();
     }
 
     fn slotLabel(self: *const Instance, id: []const u8) []const u8 {
         if (self.visual.icons != 0) {
-            if (std.mem.eql(u8, id, action_copy_path)) return "▣ 复制路径";
-            if (std.mem.eql(u8, id, action_select_next)) return "↻ 切换选择";
+            if (std.mem.eql(u8, id, action_copy_path)) return "▣ 复制";
+            if (std.mem.eql(u8, id, action_select_next)) return "↻ 切换";
             if (std.mem.eql(u8, id, action_refresh)) return "↺ 刷新";
         }
         if (self.catalog.find(id)) |entry| return entry.titleText();
@@ -1699,9 +1718,16 @@ pub const Instance = struct {
     }
 
     fn editWheelSlot(self: *Instance, slot: usize) void {
+        self.edit_slot = slot;
+        if (comptime native_manager) {
+            self.closeWheel();
+            self.setStatus("为选中的扇区选择一个动作，或清空该扇区");
+            self.refreshPanel();
+            self.settings_window.focusBinding();
+            return;
+        }
         const next = self.nextBinding(self.wheel_config.idAt(slot));
         self.storeBinding(slot, next);
-        self.edit_slot = slot;
         self.native_surface.frame.slots[slot].set(self.slotLabel(self.wheel_config.idAt(slot)), true);
         native.repaint(&self.native_surface);
         self.setStatus("已编辑槽位，完成后保存配置");
@@ -1718,7 +1744,11 @@ pub const Instance = struct {
         };
         if (std.mem.eql(u8, id, action_trigger)) {
             const previous = self.visual;
-            self.visual.trigger = (self.visual.trigger + 1) % 4;
+            if (previous.trigger == 4) {
+                self.visual.trigger = 0;
+                self.visual.hotkey_key = 0x20;
+                self.visual.hotkey_mods = 3;
+            } else self.visual.trigger = (self.visual.trigger + 1) % 4;
             if (self.visual.trigger == 3 and self.visual.hotkey_key == 0x20) self.visual.hotkey_key = 'K';
             if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
                 self.visual = previous;
@@ -1809,7 +1839,7 @@ pub const Instance = struct {
                 },
                 .reveal => if (!sdk_actions.revealAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable),
                 .search => if (!sdk_actions.searchAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable),
-                .lua_runtime => return if (self.active and self.panel != null and self.tray_snapshot_ready and !self.tray_error and !self.tray_view.isOverflowed()) shelf.action.Capability.allow() else shelf.action.Capability.deny(.provider_unavailable),
+                .lua_runtime => return if (self.active and self.panelActive() and self.tray_snapshot_ready and !self.tray_error and !self.tray_view.isOverflowed()) shelf.action.Capability.allow() else shelf.action.Capability.deny(.provider_unavailable),
                 else => {},
             }
             break :blk e.baseId();
@@ -1883,7 +1913,7 @@ pub const Instance = struct {
         self.tray_view = next_view;
         self.tray_error = false;
         self.tray_snapshot_ready = true;
-        if (changed and self.panel != null and self.catalog.ready and !catalog_job.dirty(self.catalog_watch)) {
+        if (changed and self.panelActive() and self.catalog.ready and !catalog_job.dirty(self.catalog_watch)) {
             if (self.tray_view.isOverflowed()) {
                 self.runtime_bank.clear();
             } else {
@@ -1896,6 +1926,20 @@ pub const Instance = struct {
         self.refreshPanel();
     }
 
+    fn readCatalogQuery(self: *Instance, out: *[129]u8) ?usize {
+        if (comptime native_manager) return self.settings_window.query(out);
+        const panel = self.panel orelse return null;
+        const get = panel.table.get_state orelse return null;
+        var needed: u32 = 0;
+        if (get(panel.table.context, panel.id, abi.view("shelf.catalog.query"), out, out.len, &needed) != abi.ok) return null;
+        return needed;
+    }
+
+    fn panelActive(self: *const Instance) bool {
+        if (comptime native_manager) return self.settings_window.window != null;
+        return self.panel != null;
+    }
+
     fn updateSettingsWindow(self: *Instance) void {
         if (self.settings_window.window == null) return;
         for (settings_nodes, 0..) |index, row| {
@@ -1904,31 +1948,92 @@ pub const Instance = struct {
             if (self.destroyed or self.settings_window.window == null) return;
             self.settings_window.label(@intCast(row), text, node.enabled.present == 0 or node.enabled.value != 0);
         }
+        for (manager_nodes, settings_mod.manager_first..) |maybe_index, row| {
+            const index = maybe_index orelse continue;
+            const node = &self.panel_frame.nodes[index];
+            if (self.destroyed or self.settings_window.window == null) return;
+            self.settings_window.label(@intCast(row), abi.slice(node.text.value) orelse "", node.enabled.present == 0 or node.enabled.value != 0);
+        }
         const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
         self.settings_window.label(settings_mod.status_index, status, true);
         self.settings_window.appearance(&self.visual, self.island.liquid_allowed);
+        self.updateBindingChoices();
+    }
+
+    fn updateBindingChoices(self: *Instance) void {
+        if (comptime !native_manager) return;
+        self.settings_window.resetBindings();
+        const bound = self.wheel_config.idAt(self.edit_slot);
+        const labels = [_][]const u8{ "清空槽位", "复制路径", "切换选中项", "刷新托盘" };
+        for (profile.ids, labels, 0..) |id, label, index| {
+            self.settings_window.addBinding(@intCast(index), label, std.mem.eql(u8, id, bound));
+        }
+        if (self.catalog.ready and !catalog_job.dirty(self.catalog_watch)) {
+            for (self.catalog.entries[0..self.catalog.count], profile.ids.len..) |*entry, index| {
+                self.settings_window.addBinding(@intCast(index), entry.titleText(), std.mem.eql(u8, entry.idText(), bound));
+            }
+        }
+    }
+
+    fn applyBindingChoice(self: *Instance, choice: usize) void {
+        const id = if (choice < profile.ids.len)
+            profile.ids[choice]
+        else blk: {
+            const index = choice - profile.ids.len;
+            if (!self.catalog.ready or catalog_job.dirty(self.catalog_watch) or index >= self.catalog.count) return;
+            break :blk self.catalog.entries[index].idText();
+        };
+        self.storeBinding(self.edit_slot, id);
+        self.setStatus("已修改轮盘槽位。可在配置管理中保存。");
+        self.refreshPanel();
     }
 
     fn openSettingsWindow(self: *Instance) void {
-        if (!self.active or self.destroyed or self.panel == null) return;
+        if (!self.active or self.destroyed or !self.panelActive()) return;
         self.settings_window.user = self;
         self.settings_window.callback = &onSettingsCommand;
         if (!self.settings_window.open()) {
             self.setStatus("独立设置窗口不可用");
-        }
+        } else self.watchPanelLifetime();
         self.refreshPanel();
+    }
+
+    fn watchesPanelLifetime(self: *const Instance) bool {
+        return self.mount != null and (self.island.window != null or
+            self.native_surface.window != null or self.settings_window.window != null);
+    }
+
+    fn watchPanelLifetime(self: *Instance) void {
+        if (self.watchesPanelLifetime()) {
+            self.timer.set(true) catch |err| diag.status("smart-shelf-panel-watch", @intFromError(err));
+        }
+    }
+
+    fn retireClosedHostPanel(self: *Instance) host_mod.Error!void {
+        const panel = self.panel orelse return;
+        const mount = self.mount orelse return;
+        // Update can also return STATE for a rejected tree. Only MountGet's
+        // STATE confirms that the host has removed the panel and its callbacks.
+        _ = mount.get(panel.id) catch |err| {
+            if (err == error.State) {
+                diag.event("smart-shelf-host-panel-closed");
+                try self.closePanel();
+            }
+        };
     }
 
     fn refreshPanel(self: *Instance) void {
         if (!self.active or self.destroyed or self.panel_refreshing) return;
         self.panel_refreshing = true;
         defer self.panel_refreshing = false;
+        self.retireClosedHostPanel() catch |err| diag.status("smart-shelf-host-panel-close", @intFromError(err));
         self.updateIsland();
         if (!self.active or self.destroyed) return;
-        const panel = &(self.panel orelse return);
+        if (!self.panelActive()) return;
         self.panel_frame.build(self);
         self.updateSettingsWindow();
         if (!self.active or self.destroyed) return;
+        const panel = &(self.panel orelse return);
         panel.update(&self.panel_frame.tree) catch |err| {
             diag.status("smart-shelf-panel-update", @intFromError(err));
         };
@@ -2059,7 +2164,10 @@ pub const Instance = struct {
 
     fn openPanel(self: *Instance) host_mod.Error!void {
         if (!self.active or self.destroyed) return error.State;
-        if (self.panel != null) {
+        try self.retireClosedHostPanel();
+        if (!self.active or self.destroyed) return error.State;
+        if (self.panelActive()) {
+            if (comptime native_manager) if (!self.settings_window.open()) return error.State;
             if (!self.consent_session and !self.consentBusy()) {
                 self.consent_attempted = false;
                 self.ensureConsent();
@@ -2082,40 +2190,43 @@ pub const Instance = struct {
             }
         }
         if (!self.active or self.destroyed) return error.State;
-        self.panel_frame.build(self);
-        var panel = try ui_model.Panel.open(self.host, panel_title, &self.panel_frame.tree);
-        var subs: [panel_commands.len]u64 = @splat(0);
-        var transferred = false;
-        errdefer if (!transferred and !self.destroyed) {
-            for (&subs) |*sub| {
-                if (sub.* == 0) continue;
-                if (panel.unsubscribe(sub.*)) |_| {
-                    sub.* = 0;
-                } else |err| {
-                    diag.status("smart-shelf-open-rollback-unsub", @intFromError(err));
+        if (comptime native_manager) {
+            self.settings_window.user = self;
+            self.settings_window.callback = &onSettingsCommand;
+            if (!self.settings_window.open()) return error.Unavailable;
+            self.settings_window.setQuery(self.catalog_query[0..self.catalog_query_len]);
+        } else {
+            self.panel_frame.build(self);
+            var panel = try ui_model.Panel.open(self.host, panel_title, &self.panel_frame.tree);
+            var subs: [panel_commands.len]u64 = @splat(0);
+            var transferred = false;
+            errdefer if (!transferred and !self.destroyed) {
+                for (&subs) |*sub| {
+                    if (sub.* == 0) continue;
+                    if (panel.unsubscribe(sub.*)) |_| {
+                        sub.* = 0;
+                    } else |err| {
+                        diag.status("smart-shelf-open-rollback-unsub", @intFromError(err));
+                    }
                 }
+                if (panel.close()) |_| {} else |err| {
+                    diag.status("smart-shelf-open-rollback-close", @intFromError(err));
+                    self.panel = panel;
+                    self.panel_subs = subs;
+                }
+            };
+            for (panel_commands, 0..) |cmd, i| {
+                if (!self.active or self.destroyed) return error.State;
+                subs[i] = try panel.subscribeCommand(abi.slice(cmd).?, &onPanelCommand, self);
             }
-            if (panel.close()) |_| {} else |err| {
-                diag.status("smart-shelf-open-rollback-close", @intFromError(err));
-                self.panel = panel;
-                self.panel_subs = subs;
-            }
-        };
-        for (panel_commands, 0..) |cmd, i| {
             if (!self.active or self.destroyed) return error.State;
-            subs[i] = try panel.subscribeCommand(abi.slice(cmd).?, &onPanelCommand, self);
-        }
-        if (!self.active or self.destroyed) return error.State;
 
-        self.panel = panel;
-        self.panel_subs = subs;
-        transferred = true;
-        self.mount = ui_mount.Mount.init(self.host) catch null;
-        if (!self.active or self.destroyed) return error.State;
-        if (self.mount) |m| {
-            m.request(panel.id, .sidebar) catch |err| diag.status("smart-shelf-mount-refused", @intFromError(err));
+            self.panel = panel;
+            self.panel_subs = subs;
+            transferred = true;
+            self.mount = ui_mount.Mount.init(self.host) catch null;
+            if (!self.active or self.destroyed) return error.State;
         }
-        if (!self.active or self.destroyed) return error.State;
         _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
         self.syncSelectionFromTray();
         self.refreshPanel();
@@ -2130,6 +2241,7 @@ pub const Instance = struct {
     }
 
     fn closePanel(self: *Instance) host_mod.Error!void {
+        self.manager_close_pending = false;
         if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
         self.closeWheel();
         if (self.destroyed) return error.State;
@@ -2167,6 +2279,7 @@ pub const Instance = struct {
             if (panel.close()) |_| {
                 self.panel = null;
                 self.panel_subs = @splat(0);
+                self.mount = null;
             } else |err| {
                 if (first_err == null) first_err = err;
             }
@@ -2182,7 +2295,7 @@ pub const Instance = struct {
 
     fn canFreeDestroyed(self: *const Instance) bool {
         return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
-            !self.timer.delivering and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and
+            !self.timer.delivering and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and
             self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
     }
 
@@ -2249,7 +2362,7 @@ pub const Instance = struct {
     }
 
     fn ensureConsent(self: *Instance) void {
-        if (!self.active or self.destroyed or self.panel == null or self.consentBusy()) return;
+        if (!self.active or self.destroyed or !self.panelActive() or self.consentBusy()) return;
         if (self.consent_session) {
             self.loadConsent();
             return;
@@ -2287,7 +2400,7 @@ pub const Instance = struct {
             if (state != .completed or result != .clean) diag.event("smart-shelf-consent-session-dirty");
             self.finishConsentSession();
             self.consent_attempted = false;
-            if (self.active and self.panel != null) self.ensureConsent();
+            if (self.active and self.panelActive()) self.ensureConsent();
             return;
         }
         if (state != .completed or result == .unavailable) {
@@ -2297,7 +2410,7 @@ pub const Instance = struct {
             self.consent_session = true;
             self.consent_recovery = result == .recovery;
             self.consent_write_failed = false;
-            if (self.active and self.panel != null) {
+            if (self.active and self.panelActive()) {
                 self.setStatus("动作授权检查完成");
                 self.loadConsent();
             }
@@ -2306,7 +2419,7 @@ pub const Instance = struct {
     }
 
     fn advanceConsentClose(self: *Instance) void {
-        if (!self.consent_close_pending or self.panel != null or self.fileBusy() or self.runtime_surfaces_bank.retained() or self.picker_request != 0) return;
+        if (!self.consent_close_pending or self.panelActive() or self.fileBusy() or self.runtime_surfaces_bank.retained() or self.picker_request != 0) return;
         self.consent_close_pending = false;
         if (!self.consent_session or self.consent_write_failed or self.consent_recovery) {
             self.finishConsentSession();
@@ -2406,6 +2519,14 @@ fn onOwnerTick(user: *anyopaque) void {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-disarm", @intFromError(err));
         return;
     }
+    if (self.manager_close_pending) {
+        self.closePanel() catch |err| diag.status("smart-shelf-close-window", @intFromError(err));
+        if (!self.active or self.destroyed) return;
+    }
+    if (self.watchesPanelLifetime()) {
+        self.retireClosedHostPanel() catch |err| diag.status("smart-shelf-host-panel-close", @intFromError(err));
+        if (!self.active or self.destroyed) return;
+    }
     self.runtime_peer_bank.tick(self, &runtimePeerGate);
     self.serviceRuntimeRpc();
     if (self.destroyed or !self.active) return;
@@ -2415,8 +2536,8 @@ fn onOwnerTick(user: *anyopaque) void {
     self.retryRuntimeWorkerProviders();
     self.advanceConsentClose();
     if (self.destroyed or !self.active) return;
-    if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners()) {
+    if (self.panelActive() and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -2435,7 +2556,7 @@ fn runtimeSurfaceGate(user: *anyopaque) bool {
 
 fn runtimePeerGate(user: *anyopaque, digest: catalog_mod.Digest) bool {
     const self: *Instance = @ptrCast(@alignCast(user));
-    if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return false;
+    if (!self.active or self.destroyed or !self.panelActive() or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return false;
     for (self.catalog.entries[0..self.catalog.count]) |*entry| {
         if (entry.operation == .lua_runtime and entry.lua_mask & runtime_plan.peer_listen != 0 and std.mem.eql(u8, &entry.digest, &digest)) return true;
     }
@@ -2444,7 +2565,7 @@ fn runtimePeerGate(user: *anyopaque, digest: catalog_mod.Digest) bool {
 
 fn runtimeProviderGate(user: *anyopaque, digest: catalog_mod.Digest) bool {
     const self: *Instance = @ptrCast(@alignCast(user));
-    if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return false;
+    if (!self.active or self.destroyed or !self.panelActive() or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return false;
     for (self.catalog.entries[0..self.catalog.count]) |*entry| {
         if (entry.operation == .lua_runtime and entry.lua_mask & runtime_plan.ui_data != 0 and std.mem.eql(u8, &entry.digest, &digest)) return true;
     }
@@ -2497,7 +2618,7 @@ fn onRuntimeFilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) call
     self.picker = null;
     const digest = self.runtime_picker_digest orelse return;
     self.runtime_picker_digest = null;
-    if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest) or self.owner_epoch != self.runtime_epoch or self.tray_view.revision != self.runtime_revision or !std.mem.eql(u64, self.runtime_ticket.selectedIds(), self.selection.selectedIds())) return;
+    if (!self.active or self.destroyed or !self.panelActive() or !self.catalog.ready or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest) or self.owner_epoch != self.runtime_epoch or self.tray_view.revision != self.runtime_revision or !std.mem.eql(u64, self.runtime_ticket.selectedIds(), self.selection.selectedIds())) return;
     if (result[0].outcome != pickers.accepted or result[0].path_count != 1 or result[0].paths == null) {
         self.setStatus("未授权文件读取，Lua 未执行");
         self.refreshPanel();
@@ -2520,7 +2641,7 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
     if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
     self.picker_request = 0;
     self.picker = null;
-    if (!self.active or self.destroyed or self.panel == null) return;
+    if (!self.active or self.destroyed or !self.panelActive()) return;
     if (result[0].outcome != pickers.accepted or result[0].path_count != 1 or result[0].paths == null) {
         self.setStatus("文件选择取消或失败，配置未改变");
         self.refreshPanel();
@@ -2554,7 +2675,7 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     self.callback_depth += 1;
     defer self.leaveCallback(false);
-    if (!self.active or self.destroyed or self.runtime_committing or self.panel == null) return;
+    if (!self.active or self.destroyed or self.runtime_committing or !self.panelActive()) return;
     if (event == 1) self.openWheel();
     if (event == 5) self.openWheelFrom(false, 1);
     if (event == 6) self.openWheelFrom(false, 2);
@@ -2568,9 +2689,10 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     }
     if (event == 3) {
         const previous = self.visual;
+        self.visual.trigger = self.island.visual.trigger;
         self.visual.hotkey_key = self.island.visual.hotkey_key;
         self.visual.hotkey_mods = self.island.visual.hotkey_mods;
-        if (self.visual.trigger == 3 and !self.updateHostShortcut()) {
+        if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
             self.visual = previous;
             self.setStatus("宿主快捷键不支持或冲突，保留旧设置");
         } else self.setStatus("快捷键已修改，保存后持久化");
@@ -2605,7 +2727,7 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     const self: *Instance = @ptrCast(@alignCast(user orelse return -1));
     self.callback_depth += 1;
     defer self.leaveCallback(false);
-    if (!self.active or self.destroyed or self.runtime_committing or self.panel == null or self.reducer.surface == .hidden) return -1;
+    if (!self.active or self.destroyed or self.runtime_committing or !self.panelActive() or self.reducer.surface == .hidden) return -1;
     const layout = self.wheel_layout orelse return -1;
     if (event == 2) {
         const frame = self.scheduler.advance(native.nowMs());
@@ -2678,7 +2800,27 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     self.callback_depth += 1;
     defer self.leaveCallback(false);
-    if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing or self.panel == null) return;
+    if (!self.active or self.destroyed or !self.panelActive()) return;
+    if (index == settings_mod.close_request) {
+        if (self.callback_depth == 1 and !self.runtime_committing) {
+            self.closePanel() catch |err| diag.status("smart-shelf-close-window", @intFromError(err));
+        } else {
+            self.manager_close_pending = true;
+            self.timer.set(true) catch |err| diag.status("smart-shelf-close-deferred", @intFromError(err));
+        }
+        return;
+    }
+    if (self.callback_depth != 1 or self.runtime_committing) return;
+    if (index >= settings_mod.binding_first and index - settings_mod.binding_first < profile.ids.len + catalog_mod.max_actions) {
+        self.applyBindingChoice(index - settings_mod.binding_first);
+        return;
+    }
+    if (index >= settings_mod.manager_first and index - settings_mod.manager_first < manager_nodes.len) {
+        const node = manager_nodes[index - settings_mod.manager_first] orelse return;
+        const id = abi.slice(self.panel_frame.nodes[node].command.value) orelse return;
+        handlePanelCommand(self, id);
+        return;
+    }
     if (index >= settings_mod.position_first and index < settings_mod.position_first + 10) {
         self.visual.island_position = index - settings_mod.position_first;
         self.refreshPanel();
@@ -2694,15 +2836,17 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.style_first and index < settings_mod.style_first + 9) {
-        self.visual.island_style = index - settings_mod.style_first;
+    if (index >= settings_mod.style_first and index < settings_mod.style_first + 10) {
+        const style = index - settings_mod.style_first;
+        if (style != 0 and style < 6) return;
+        self.visual.island_style = style;
         if (self.visual.island_style == 8) self.setStatus("真实折射需读取所在显示器桌面图像，仅保留 GPU 局部纹理，不保存、不上传；岛会被排除于系统捕获。请单独授权。");
         self.refreshPanel();
         return;
     }
     if (index == settings_mod.liquid_toggle and self.visual.island_style == 8) {
         self.island.liquid_allowed = @intFromBool(self.island.liquid_allowed == 0);
-        self.setStatus(if (self.island.liquid_allowed != 0) "本次屏幕采样已授权；硬件不支持时回退" else "屏幕采样已撤销");
+        self.setStatus(if (self.island.liquid_allowed != 0) "本次屏幕采样已授权。Windows 遮蔽内容或采集不可用时显示纯色。" else "屏幕采样已撤销");
         self.refreshPanel();
         return;
     }
@@ -2781,7 +2925,10 @@ fn handlePanelCommand(self: *Instance, id: []const u8) void {
         self.executeRefresh();
     } else if (std.mem.eql(u8, id, action_record)) {
         if (self.island.window == null) self.toggleIsland();
-        if (!self.island.recordShortcut()) self.setStatus("录制不可用，请打开并聚焦灵动架");
+        self.setStatus(if (self.island.recordShortcut())
+            "请在灵动岛按 Ctrl/Alt 组合键或鼠标侧键，Esc 取消"
+        else
+            "录制不可用，请打开并聚焦灵动架");
         self.refreshPanel();
     } else if (std.mem.eql(u8, id, action_cancel_file)) {
         self.cancelProfileFile();
@@ -2834,7 +2981,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
-    if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     self.finishConsentSession();
 
@@ -2903,7 +3050,7 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
-    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
@@ -3039,6 +3186,7 @@ fn writeWin32Clipboard(utf8_path: []const u8) bool {
 
 const MockHost = struct {
     provide_tray: bool = true,
+    provide_mount: bool = false,
     tray_entries: []const raw.PulseTrayEntry = &.{},
     tray_revision: u64 = 1,
     fail_unregister: bool = false,
@@ -3100,6 +3248,16 @@ const MockHost = struct {
             t.snapshot = &traySnapshot;
             t.subscribe = &traySubscribe;
             t.unsubscribe = &trayUnsubscribe;
+            return abi.ok;
+        }
+        if (self.provide_mount and std.mem.eql(u8, name, ui_mount.interface_name) and version == ui_mount.version_1) {
+            if (size < @sizeOf(ui_mount.TableV1)) return abi.error_abi;
+            const t: *ui_mount.TableV1 = @ptrCast(@alignCast(out orelse return abi.error_abi));
+            t.* = std.mem.zeroes(ui_mount.TableV1);
+            t.size = @sizeOf(ui_mount.TableV1);
+            t.version = ui_mount.version_1;
+            t.context = self;
+            t.get = &panelMountGet;
             return abi.ok;
         }
         if (std.mem.eql(u8, name, ui_model.interface_name) and version == ui_model.version_1) {
@@ -3171,6 +3329,14 @@ const MockHost = struct {
         self.panel_opens += 1;
         self.cmd_count = 0;
         out_id.* = self.panel_opens;
+        return abi.ok;
+    }
+
+    fn panelMountGet(ctx: ?*anyopaque, id: u64, info: [*c]ui_mount.Info) callconv(.c) abi.Status {
+        const self: *MockHost = @ptrCast(@alignCast(ctx orelse return abi.error_argument));
+        if (!self.panel_open or id != self.panel_opens) return abi.error_state;
+        if (info == null or info.*.size != @sizeOf(ui_mount.Info)) return abi.error_argument;
+        info.*.placement = @backingInt(ui_mount.Placement.sidebar);
         return abi.ok;
     }
 
@@ -3330,6 +3496,28 @@ test "Smart Shelf selection and panel lifecycle on a 512 KiB owner thread" {
     const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, smallStackSelection, .{&failure});
     thread.join();
     if (failure) |err| return err;
+}
+
+test "Smart Shelf reopens after the host removes its sidebar and subscriptions" {
+    var mock: MockHost = .{ .provide_mount = true };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+    const previous = inst.panel.?.id;
+    // The host X clears its own panel and callbacks without calling the plugin.
+    mock.panel_open = false;
+    mock.cmd_count = 0;
+    mock.open_invoke.?(mock.open_user, 1, null);
+    try std.testing.expect(mock.panel_open);
+    try std.testing.expect(previous != inst.panel.?.id);
+    try std.testing.expectEqual(@as(u32, 2), mock.panel_opens);
+    mock.clickPanelCommand(action_close);
+    try std.testing.expect(!mock.panel_open);
 }
 
 test "Smart Shelf rejects malformed tray snapshot and retains Instance if unregister fails" {

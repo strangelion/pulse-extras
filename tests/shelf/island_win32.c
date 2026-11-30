@@ -34,6 +34,12 @@ typedef struct {
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
 void shelf_island_update(Island *);
+static int accept_one(void *ctx,const void *paths,size_t n) {
+    (void)ctx;return paths&&n==1;
+}
+static void capture_event(void *ctx,uint32_t event) {
+    *(uint32_t *)ctx=event;
+}
 static int reject(void *ctx,const void *paths,size_t n) {
     (void)ctx;(void)paths;(void)n;return 0;
 }
@@ -325,7 +331,8 @@ int main(void) {
     CHECK(system.window&&IsWindow(system.window));
     if(pulse_backdrop_active(system.window)){
         CHECK(system.layer_mode==3&&!(GetWindowLongPtrW(system.window,GWL_EXSTYLE)&WS_EX_LAYERED));
-        puts("DWM system backdrop request accepted and foreground composited; visible blur not measured");
+        RECT bounds={0};CHECK(GetWindowRgnBox(system.window,&bounds)==ERROR);
+        puts("DWM backdrop and foreground composed with native corners; visible blur not measured");
     }else puts("DWM system backdrop unavailable; ordinary renderer retained");
     system.visual.island_style=0;shelf_island_update(&system);
     CHECK(system.window&&IsWindow(system.window)&&!pulse_backdrop_active(system.window));
@@ -334,6 +341,29 @@ int main(void) {
     CHECK(shelf_island_open(&unconsented));
     CHECK(!pulse_liquid_enabled(unconsented.window)&&!unconsented.liquid_allowed);
     CHECK(shelf_island_close(&unconsented));
+    uint32_t input_event=0;
+    Island input={0};input.user=&input_event;input.event=capture_event;
+    input.drop=accept_one;input.drop_ready=1;input.visual.opacity=255;
+    CHECK(shelf_island_open(&input)&&input.target);
+    input.recording=1;
+    SendMessageW(input.window,WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON2),0);
+    CHECK(input_event==3&&!input.recording&&input.visual.trigger==4&&
+          input.visual.hotkey_key==VK_XBUTTON2&&!input.visual.hotkey_mods&&!input.hotkey_registered);
+    input_event=0;
+    SendMessageW(input.window,WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON1),0);
+    CHECK(!input_event);
+    SendMessageW(input.window,WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON2),0);
+    CHECK(input_event==1);
+    data=shelf_drag_data(source_path,sizeof(source_path)-1);CHECK(data);
+    POINTL drop_point={0};DWORD effect=DROPEFFECT_COPY;
+    CHECK(IDropTarget_Drop((IDropTarget *)input.target,&data->iface,0,drop_point,&effect)==S_OK);
+    CHECK(effect==DROPEFFECT_COPY&&input.feedback==6);
+    input.drop=reject;effect=DROPEFFECT_COPY;
+    CHECK(IDropTarget_Drop((IDropTarget *)input.target,&data->iface,0,drop_point,&effect)==S_OK);
+    CHECK(effect==DROPEFFECT_NONE&&input.feedback==3);
+    IDataObject_Release(&data->iface);
+    SendMessageW(input.window,WM_CLOSE,0,0);
+    CHECK(!input.window);
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};
