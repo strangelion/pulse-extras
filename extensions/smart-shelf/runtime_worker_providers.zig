@@ -5,6 +5,7 @@
 //! cancels in-flight work but does not synchronously drain it.
 const std = @import("std");
 const builtin = @import("builtin");
+extern fn shelf_runtime_vfs_extract_items([*]const u8, usize, u32, u32, *const fn (?*anyopaque) callconv(.c) u32, ?*anyopaque) c_int;
 extern fn shelf_runtime_vfs_materialize([*]const u8, usize, [*]const u8, usize, *const fn (?*anyopaque) callconv(.c) u32, ?*anyopaque) c_int;
 const raw = @import("pulse_raw");
 const abi = @import("pulse_abi");
@@ -81,12 +82,13 @@ pub const Native = struct {
                 self.table = .{ .vfs = t };
                 var desc = std.mem.zeroes(raw.PulseVfsMountDesc);
                 desc.size = @sizeOf(raw.PulseVfsMountDesc);
-                desc.capabilities = @intCast(raw.PULSE_VFS_CAP_LIST_DIR | raw.PULSE_VFS_CAP_STAT | raw.PULSE_VFS_CAP_READONLY | raw.PULSE_VFS_CAP_EXTRACT_FILE);
+                desc.capabilities = @intCast(raw.PULSE_VFS_CAP_LIST_DIR | raw.PULSE_VFS_CAP_STAT | raw.PULSE_VFS_CAP_READONLY | raw.PULSE_VFS_CAP_EXTRACT_FILE | raw.PULSE_VFS_CAP_EXTRACT_ITEMS);
                 desc.mount_id = abi.view(name);
                 desc.display_name = abi.view(title);
                 desc.list_dir = &listDir;
                 desc.stat = &stat;
                 desc.extract_file = &extractFile;
+                desc.extract_items = &extractItems;
                 // No modify capability, no pointer to an Instance or
                 // slot. A retired callback can only read its own mount ID.
                 break :blk create(t.context, &desc, &id);
@@ -282,6 +284,44 @@ fn extractFile(_: ?*anyopaque, mount: abi.StringView, rel: abi.StringView, dest:
     return abi.ok;
 }
 
+// Entire selection is validated before creating any destination entry.
+fn batchMask(value: u32, rel_paths: [*c]const abi.StringView, count: u32) ?u32 {
+    if (rel_paths == null or count == 0 or count > 2) return null;
+    var name_buf: [32]u8 = undefined;
+    const folder = std.fmt.bufPrint(&name_buf, "value-{d}", .{value}) catch return null;
+    var mask: u32 = 0;
+    for (0..count) |i| {
+        const path = abi.slice(rel_paths[i]) orelse return null;
+        const bit: u32 = if (std.mem.eql(u8, path, "value.txt")) 1 else if (std.mem.eql(u8, path, folder)) 2 else return null;
+        if (mask & bit != 0) return null;
+        mask |= bit;
+    }
+    return mask;
+}
+
+fn extractItems(_: ?*anyopaque, mount: abi.StringView, rel_paths: [*c]const abi.StringView, count: u32, dest: abi.StringView, op: [*c]const raw.PulseVfsOperation) callconv(.c) abi.Status {
+    const value = mountValue(mount) orelse return abi.error_argument;
+    const mask = batchMask(value, rel_paths, count) orelse return abi.error_argument;
+    const path = abi.slice(dest) orelse return abi.error_argument;
+    if (path.len == 0 or path.len > 960 or op == null or op[0].size < @sizeOf(raw.PulseVfsOperation) or op[0].cancel == null) return abi.error_argument;
+    const cancel = op[0].cancel;
+    const cancelled = cancel[0].is_cancelled orelse return abi.error_argument;
+    if (cancelled(cancel[0].context) != 0) return abi.error_state;
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return abi.error_unavailable;
+    if (shelf_runtime_vfs_extract_items(path.ptr, path.len, value, mask, cancelled, cancel[0].context) != 1) {
+        if (op[0].message) |message| message(op[0].context, abi.view("Smart Shelf extraction refused or incomplete; destination entries are never overwritten."));
+        return abi.error_state;
+    }
+    if (op[0].progress) |progress| {
+        var buf: [16]u8 = undefined;
+        const content = std.fmt.bufPrint(&buf, "{d}\n", .{value}) catch unreachable;
+        const bytes: u64 = if (mask & 1 != 0) content.len else 0;
+        const done = raw.PulseVfsProgress{ .size = @sizeOf(raw.PulseVfsProgress), .completed_bytes = bytes, .total_bytes = bytes, .completed_items = count, .total_items = count };
+        progress(op[0].context, &done);
+    }
+    return abi.ok;
+}
+
 fn listDir(_: ?*anyopaque, mount: abi.StringView, rel: abi.StringView, emit: raw.PulseVfsEmitEntryFn, ctx: ?*anyopaque, cancel: [*c]const raw.PulseVfsCancelToken) callconv(.c) abi.Status {
     return vfsRead(mount, rel, emit, ctx, cancel, false);
 }
@@ -398,4 +438,16 @@ test "stateless VFS snapshot rejects noncanonical IDs, traversal and cancellatio
     try std.testing.expectEqual(abi.error_state, listDir(null, id, abi.view(""), &Fixture.emit, &fixture, &cancel));
     try std.testing.expectEqual(abi.error_state, extractFile(null, id, abi.view("value.txt"), abi.view("ignored"), &cancel));
     try std.testing.expectEqual(@as(u32, 4), fixture.published);
+}
+
+test "VFS bulk selection admits only distinct existing siblings" {
+    const both = [_]abi.StringView{ abi.view("value.txt"), abi.view("value-42") };
+    try std.testing.expectEqual(@as(?u32, 3), batchMask(42, &both, both.len));
+    try std.testing.expectEqual(@as(?u32, 1), batchMask(42, &both, 1));
+    try std.testing.expect(batchMask(43, &both, both.len) == null);
+    const duplicate = [_]abi.StringView{ both[0], both[0] };
+    try std.testing.expect(batchMask(42, &duplicate, duplicate.len) == null);
+    const traversal = [_]abi.StringView{abi.view("../value.txt")};
+    try std.testing.expect(batchMask(42, &traversal, traversal.len) == null);
+    try std.testing.expect(batchMask(42, null, 1) == null);
 }

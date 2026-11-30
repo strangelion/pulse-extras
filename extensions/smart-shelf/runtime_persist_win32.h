@@ -35,6 +35,7 @@ int shelf_runtime_store(unsigned op,const unsigned char *digests,size_t count,ui
     if(op==1){if(!store_set(&store,digests,*version,*present,values))goto done;changed=1;}
     else if(op==2)changed=store_remove(&store,digests);
     else changed=store_prune(&store,digests,count);
+    if(changed<0)goto done;
     if(!changed){ok=1;goto done;}
     n=(DWORD)store_encode(&store,bytes);HKEY key=NULL;
     if(RegCreateKeyExW(HKEY_CURRENT_USER,PREF_KEY,0,NULL,REG_OPTION_NON_VOLATILE,KEY_SET_VALUE,NULL,&key,NULL)==ERROR_SUCCESS){

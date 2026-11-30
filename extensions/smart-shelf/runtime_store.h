@@ -53,14 +53,14 @@ static size_t store_encode(const ShelfStore *s,unsigned char b[STORE_BYTES]) {
     return STORE_HEADER+(size_t)s->count*STORE_ROW;
 }
 static void store_get(const ShelfStore *s,const unsigned char digest[32],uint64_t *version,uint32_t *present,uint32_t values[STORE_SLOTS]) {
-    int i=store_index(s,digest);*version=0;*present=0;memset(values,0,STORE_SLOTS*sizeof(*values));
+    int i=store_index(s,digest);*version=s->clock;*present=0;memset(values,0,STORE_SLOTS*sizeof(*values));
     if(i>=0){const ShelfStoreRow *r=&s->rows[i];*version=r->version;*present=r->present;memcpy(values,r->values,sizeof(r->values));}
 }
 /* Compare-and-set against the version loaded at invocation. No eviction. */
 static int store_set(ShelfStore *s,const unsigned char digest[32],uint64_t expected,uint32_t present,const uint32_t values[STORE_SLOTS]) {
     int i=store_index(s,digest);
     if(!store_valid_values(present,values)||s->clock==UINT64_MAX)return 0;
-    if((i<0?0:s->rows[i].version)!=expected)return 0;
+    if((i<0?s->clock:s->rows[i].version)!=expected)return 0;
     if(i<0){if(s->count==STORE_MAX)return 0;i=(int)s->count++;}
     ShelfStoreRow *r=&s->rows[i];memcpy(r->digest,digest,32);r->version=++s->clock;r->present=present;memcpy(r->values,values,sizeof(r->values));return 1;
 }
@@ -69,14 +69,18 @@ static void store_remove_index(ShelfStore *s,uint32_t i) {
     memset(&s->rows[--s->count],0,sizeof(s->rows[0]));
 }
 static int store_remove(ShelfStore *s,const unsigned char digest[32]) {
-    int i=store_index(s,digest);if(i<0)return 0;store_remove_index(s,(uint32_t)i);return 1;
+    /* Even an absent revoke fences previously loaded absent drafts. */
+    if(s->clock==UINT64_MAX)return -1;
+    int i=store_index(s,digest);if(i>=0)store_remove_index(s,(uint32_t)i);
+    s->clock++;return 1;
 }
 static int store_prune(ShelfStore *s,const unsigned char *digests,size_t count) {
-    int changed=0;
+    if(s->clock==UINT64_MAX)return -1;
     for(uint32_t i=0;i<s->count;){int keep=0;
         for(size_t j=0;j<count;j++)if(!memcmp(s->rows[i].digest,digests+j*32,32)){keep=1;break;}
-        if(keep)i++;else{store_remove_index(s,i);changed=1;}
+        if(keep)i++;else store_remove_index(s,i);
     }
-    return changed;
+    /* Fence absent snapshots on every catalog grant reconciliation. */
+    s->clock++;return 1;
 }
 #endif

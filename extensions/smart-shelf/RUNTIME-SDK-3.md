@@ -39,6 +39,8 @@ The UI displays the SDK version and exact declared permissions before approval.
 | tray.item (zero-based uint32 index) | item flags, low/high 32 bits of item size in bytes |
 | workbench.appearance | official appearance flags, opacity percent, font scale milli |
 | workbench.visual | official window effect, accent ARGB, appearance flags |
+| workbench.locale | locale flags, effective primary language (2–3 lowercase ASCII bytes packed little-endian), preferred primary language or zero for system |
+| diagnostics.last | own session error status as unsigned 32-bit bit pattern, low/high sequence words |
 | sdk.probe.<tag> | queried table version, non-null method count, total method count |
 
 Tags are exact enum names in shared/pulse/interfaces.zig, e.g. context_v1,
@@ -114,7 +116,7 @@ Declare `storage.persist` separately (SDK 3 only). `persist.get(slot)`,
 Only 16 uint32 slots per digest; 24 records total. The store is a single
 bounded, canonical registry binary value under the current user's Smart
 Shelf key. The versioned compare-and-set refuses concurrent changes;
-nonblocking per-user mutex acquisition and corrupt records fail closed.
+nonblocking per-user mutex acquisition and corrupt records fail closed. Absent records use the store clock as their CAS token; revoke and prune advance it even when no row exists, preventing stale absent-draft resurrection. Clock exhaustion refuses mutations; unrelated store updates may conservatively invalidate absent drafts.
 Values are not encrypted and are not for passwords or secrets.
 No arbitrary registry keys, paths, native handles or access from Lua.
 Changes remain staged until the complete plan passes owner admission.
@@ -143,7 +145,17 @@ The settings broker creates a real V2 embedded tab with the reviewed action
 title and Run button; the status broker creates a real clickable native item.
 Caps: six tabs and two items per package. Both are retired with the catalog
 or panel, and no settings callback is released before native removal.
-Arbitrary script-defined settings trees remain unsupported.
+Arbitrary script-defined settings trees remain unsupported. The following staged updates operate only on the same digest's existing or newly staged resource:
+
+| Method | Argument |
+| --- | --- |
+| commands.visible | 0/1; requires Commands V2 |
+| panel.value / settings.value | uint32 displayed in a fixed native text row |
+| settings.status | 0 none, 1 working, 2 saved, 3 warning, 4 error |
+| statusbar.value | uint32 displayed as Shelf: N |
+| statusbar.visible | 0/1 |
+
+These calls never pass a native ID or arbitrary string; close discards pending updates. Hidden command/status callbacks are not admitted. UI updates are terminal effects, not rollbackable transactions.
 Close, catalog reload, disable, revoke and unload retire callbacks first and
 then unregister/close. Failed native removal retains the resource slot and
 owner, rather than risking callback use-after-free. Native call failures or
@@ -232,7 +244,7 @@ digest-bound and provisional until successful worker exit and terminal admission
 | vfs.open / vfs.handle / vfs.close | none / none / own handle | Register, retrieve, retire a native read-only metadata mount |
 | vfs.refresh / vfs.navigate | own handle | Invalidate own root / open own root in a new tab |
 
-VFS exposes a root with one read-only directory named `value-N` and one `value.txt` containing the decimal scalar plus newline. Listing, stat and single-file extraction are real native operations. The host supplies the extraction destination; Lua cannot supply a destination path. Windows accepts only a new ordinary fixed-drive file with verified non-reparse ancestors, refuses overwrite and attempts handle-based cleanup on failure. `extract_items` and `modify` are not advertised. This is not a general writable VFS.
+VFS exposes a root with one read-only directory named `value-N` and one `value.txt` containing the decimal scalar plus newline. Listing, stat and single-file extraction are real native operations. The host supplies the extraction destination; Lua cannot supply a destination path. Windows accepts only a new ordinary fixed-drive file with verified non-reparse ancestors, refuses overwrite and attempts handle-based cleanup on failure. `extract_items` accepts either or both distinct root siblings in an existing host-owned destination directory, creates only new entries, rejects unknown/duplicate/traversal paths and reports failure. On file failure it attempts handle-based removal of the newly created empty directory; host retains responsibility for temporary-output cleanup if removal fails. `modify` is not advertised: it requires a separate writable transactional mount and undo contract.
 Registering does not automatically navigate. Configuration is immutable for
 a registration; close and register a new handle in a later invocation to change it.
 

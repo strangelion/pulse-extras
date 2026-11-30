@@ -22,13 +22,21 @@ int main(void) {
     CHECK(shelf_runtime_store(1,a,1,&v,&present,values));
     CHECK(!shelf_runtime_store(1,a,1,&v,&present,values)); /* stale CAS */
     CHECK(shelf_runtime_store(0,a,1,&v,&present,values)&&v!=0&&present==(1u<<15)&&values[15]==UINT32_MAX);
-    CHECK(shelf_runtime_store(0,b,1,&v,&present,values)&&v==0&&present==0&&values[15]==0);
+    CHECK(shelf_runtime_store(0,b,1,&v,&present,values)&&v!=0&&present==0&&values[15]==0);
     present=1;values[0]=8;CHECK(shelf_runtime_store(1,b,1,&v,&present,values));
     CHECK(shelf_runtime_store(3,b,1,NULL,NULL,NULL));
-    CHECK(shelf_runtime_store(0,a,1,&v,&present,values)&&v==0&&present==0);
+    CHECK(shelf_runtime_store(0,a,1,&v,&present,values)&&v!=0&&present==0);
     CHECK(shelf_runtime_store(0,b,1,&v,&present,values)&&v!=0&&present==1&&values[0]==8);
     CHECK(shelf_runtime_store(2,b,1,NULL,NULL,NULL));
-    CHECK(shelf_runtime_store(0,b,1,&v,&present,values)&&v==0&&present==0);
+    CHECK(shelf_runtime_store(0,b,1,&v,&present,values)&&v!=0&&present==0);
+    uint64_t absent=v;
+    CHECK(shelf_runtime_store(2,b,1,NULL,NULL,NULL));
+    CHECK(!shelf_runtime_store(1,b,1,&absent,&present,values));
+    CHECK(shelf_runtime_store(0,b,1,&v,&present,values));
+    absent=v;present=1;values[0]=8;
+    CHECK(shelf_runtime_store(1,b,1,&v,&present,values));
+    CHECK(shelf_runtime_store(2,b,1,NULL,NULL,NULL));
+    CHECK(!shelf_runtime_store(1,b,1,&absent,&present,values));
     const unsigned char corrupt[]={1,2,3};
     CHECK(RegSetValueExW(key,STORE_VALUE,0,REG_BINARY,corrupt,sizeof(corrupt))==ERROR_SUCCESS);
     CHECK(!shelf_runtime_store(0,b,1,&v,&present,values));

@@ -10,6 +10,7 @@
 #include <string.h>
 int shelf_runtime_vfs_materialize(const unsigned char *,size_t,const unsigned char *,size_t,uint32_t (*)(void *),void *);
 int shelf_runtime_vfs_materialize_diagnostic(const unsigned char *,size_t,const unsigned char *,size_t,uint32_t (*)(void *),void *,const char **);
+int shelf_runtime_vfs_extract_items(const unsigned char *,size_t,uint32_t,uint32_t,uint32_t (*)(void *),void *);
 static uint32_t cancelled(void *p){return *(uint32_t *)p;}
 int main(void) {
     WCHAR dir[MAX_PATH],file[MAX_PATH];unsigned char utf8[4*MAX_PATH],data[16];
@@ -32,7 +33,27 @@ int main(void) {
     if(result)goto done;
     if(!DeleteFileW(file)){result=8;goto done;}
     stop=1;
-    if(shelf_runtime_vfs_materialize(utf8,(size_t)len-1,payload,3,cancelled,&stop)||GetFileAttributesW(file)!=INVALID_FILE_ATTRIBUTES)result=9;
+    if(shelf_runtime_vfs_materialize(utf8,(size_t)len-1,payload,3,cancelled,&stop)||GetFileAttributesW(file)!=INVALID_FILE_ATTRIBUTES){result=9;goto done;}
+    if(!CreateDirectoryW(file,NULL)){result=10;goto done;}
+    stop=0;
+    if(!shelf_runtime_vfs_extract_items(utf8,(size_t)len-1,42,3,cancelled,&stop))result=11;
+    WCHAR child[MAX_PATH],leaf[MAX_PATH];
+    int child_len=swprintf(child,MAX_PATH,L"%ls\\value-42",file);
+    int leaf_len=swprintf(leaf,MAX_PATH,L"%ls\\value.txt",file);
+    if(child_len<=0||child_len>=MAX_PATH||leaf_len<=0||leaf_len>=MAX_PATH){result=12;goto done;}
+    if(!result) {
+        DWORD attr=GetFileAttributesW(child);
+        if(attr==INVALID_FILE_ATTRIBUTES||!(attr&FILE_ATTRIBUTE_DIRECTORY))result=13;
+        h=CreateFileW(leaf,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+        got=0;
+        if(h==INVALID_HANDLE_VALUE)result=14;
+        else {if(!ReadFile(h,data,sizeof(data),&got,NULL)||got!=3||memcmp(data,payload,3))result=15;CloseHandle(h);}
+        if(shelf_runtime_vfs_extract_items(utf8,(size_t)len-1,42,3,cancelled,&stop))result=16;
+        if(shelf_runtime_vfs_extract_items(utf8,(size_t)len-1,99,3,cancelled,&stop))result=17;
+        WCHAR rollback[MAX_PATH];int rollback_len=swprintf(rollback,MAX_PATH,L"%ls\\value-99",file);
+        if(rollback_len<=0||rollback_len>=MAX_PATH||GetFileAttributesW(rollback)!=INVALID_FILE_ATTRIBUTES)result=18;
+    }
+    (void)DeleteFileW(leaf);(void)RemoveDirectoryW(child);(void)RemoveDirectoryW(file);
 done:
     (void)DeleteFileW(file);
     if(result)fprintf(stderr,"VFS fixture failed: case=%d\n",result);

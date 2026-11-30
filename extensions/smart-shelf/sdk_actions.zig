@@ -171,6 +171,54 @@ pub fn visualSummary(host: host_mod.Host) host_mod.Error![3]u32 {
     return .{ appearance.window_effect, appearance.accent_argb, appearance.flags };
 }
 
+// A locale exposes only its bounded primary language code, not arbitrary
+// strings or user identifiers. Pack up to three lowercase ASCII bytes LE.
+fn languageCode(tag: *const [32]u8) ?u32 {
+    const end = std.mem.indexOfScalar(u8, tag, 0) orelse return null;
+    if (end == 0) return 0;
+    const primary = tag[0..(std.mem.indexOfScalar(u8, tag[0..end], '-') orelse end)];
+    if (primary.len < 2 or primary.len > 3) return null;
+    var code: u32 = 0;
+    for (primary, 0..) |ch, pos| {
+        if (!std.ascii.isAlphabetic(ch)) return null;
+        code |= @as(u32, std.ascii.toLower(ch)) << @as(u5, @intCast(pos * 8));
+    }
+    return code;
+}
+
+pub fn localeSummary(host: host_mod.Host) host_mod.Error![3]u32 {
+    const table = try host.sdk(.workbench_v3);
+    const query = table.query_locale orelse return error.Unavailable;
+    var locale = std.mem.zeroes(raw.PulseHostLocale);
+    locale.size = @sizeOf(raw.PulseHostLocale);
+    try host_mod.mapStatus(query(table.context, &locale));
+    if (locale.size < @sizeOf(raw.PulseHostLocale)) return error.Abi;
+    const language = languageCode(&locale.language_tag) orelse return error.State;
+    const preference: u32 = if (locale.flags & @as(u32, @intCast(raw.PULSE_LOCALE_FOLLOW_SYSTEM)) != 0) 0 else languageCode(&locale.preference_tag) orelse return error.State;
+    return .{ locale.flags, language, preference };
+}
+
+const DiagnosticSummary = struct {
+    values: ?[3]u32 = null,
+
+    fn capture(user: ?*anyopaque, info: [*c]const raw.PulseDiagnosticInfo) callconv(.c) void {
+        const self: *DiagnosticSummary = @ptrCast(@alignCast(user orelse return));
+        self.values = null;
+        if (info == null or info[0].size < @sizeOf(raw.PulseDiagnosticInfo)) return;
+        // Only the current plugin's error status and sequence. No messages,
+        // subjects, paths, interface names or global diagnostics.
+        self.values = .{ @bitCast(info[0].status), @truncate(info[0].sequence), @truncate(info[0].sequence >> 32) };
+    }
+};
+
+pub fn diagnosticSummary(host: host_mod.Host) host_mod.Error![3]u32 {
+    const table = try host.sdk(.diagnostics_v1);
+    const get = table.get_last_error orelse return error.Unavailable;
+    var summary: DiagnosticSummary = .{};
+    try host_mod.mapStatus(get(table.context, &DiagnosticSummary.capture, &summary));
+    return summary.values orelse error.State;
+}
+
 pub fn contextAvailable(host: host_mod.Host, selection: bool) bool {
     const table = host.sdk(.context_v1) catch return false;
     return if (selection) table.get_selection != null else table.get != null;
@@ -259,4 +307,23 @@ test "borrowed context path is copied, loading and multiple selection rejected" 
     selection.entry_count = 2;
     Path.selection(&path, &selection);
     try std.testing.expectEqual(@as(usize, 0), path.len);
+}
+
+test "locale and diagnostics are bounded scalar summaries" {
+    var tag: [32]u8 = @splat(0);
+    @memcpy(tag[0..5], "ZH-CN");
+    try std.testing.expectEqual(@as(?u32, 0x687a), languageCode(&tag));
+    @memset(&tag, 'a');
+    try std.testing.expect(languageCode(&tag) == null);
+    var diagnostic: DiagnosticSummary = .{};
+    var info = std.mem.zeroes(raw.PulseDiagnosticInfo);
+    info.size = @sizeOf(raw.PulseDiagnosticInfo);
+    info.status = abi.error_state;
+    info.sequence = 0x0000000200000003;
+    info.message = abi.view("must not be copied");
+    DiagnosticSummary.capture(&diagnostic, &info);
+    try std.testing.expectEqual(@as([3]u32, .{ @bitCast(abi.error_state), 3, 2 }), diagnostic.values.?);
+    info.size = 0;
+    DiagnosticSummary.capture(&diagnostic, &info);
+    try std.testing.expect(diagnostic.values == null);
 }

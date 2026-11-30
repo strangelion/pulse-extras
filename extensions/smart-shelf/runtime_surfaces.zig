@@ -62,6 +62,8 @@ const Entry = struct {
     native_panel: ?ui.Panel = null,
     settings_table: ?raw.PulseSettingsPagesV2 = null,
     settings_page: u64 = 0,
+    settings_model: ?ui.TableV1 = null,
+    visible: bool = true,
     status_table: ?raw.PulseStatusBarV1 = null,
     status_item: u64 = 0,
     unresolved: bool = false,
@@ -121,6 +123,12 @@ pub const Draft = struct {
     refresh_badge: bool = false,
     refresh_vfs: bool = false,
     navigate_vfs: bool = false,
+    command_visible: ?bool = null,
+    panel_value: ?u32 = null,
+    settings_value: ?u32 = null,
+    settings_status: ?u32 = null,
+    status_value: ?u32 = null,
+    status_visible: ?bool = null,
 
     fn value(self: *const Draft, kind: Kind) u32 {
         return switch (kind) {
@@ -139,7 +147,14 @@ pub const Draft = struct {
         };
     }
     fn extra(self: *const Draft, kind: Kind) bool {
-        return self.refresh(kind) or (kind == .vfs and self.navigate_vfs);
+        return self.refresh(kind) or switch (kind) {
+            .vfs => self.navigate_vfs,
+            .command => self.command_visible != null,
+            .panel => self.panel_value != null,
+            .settings => self.settings_value != null or self.settings_status != null,
+            .status => self.status_value != null or self.status_visible != null,
+            else => false,
+        };
     }
 };
 pub const Outcome = enum { unchanged, committed, partial, failed };
@@ -188,6 +203,33 @@ pub const Bank = struct {
         const method = request.method[dot + 1 ..];
         const desired = draft.desired.slot(kind);
         const original = draft.original.get(kind);
+        // Every update targets this digest's own desired resource, never a
+        // native ID or arbitrary handle supplied by the worker.
+        if ((kind == .command or kind == .status) and std.mem.eql(u8, method, "visible")) {
+            if (desired.* == 0) return null;
+            const visible = request.arg orelse return null;
+            if (visible > 1) return null;
+            if (kind == .command) draft.command_visible = visible == 1 else draft.status_visible = visible == 1;
+            return .{ 1, 0, 0 };
+        }
+        if ((kind == .panel or kind == .settings or kind == .status) and std.mem.eql(u8, method, "value")) {
+            if (desired.* == 0) return null;
+            const scalar = request.arg orelse return null;
+            switch (kind) {
+                .panel => draft.panel_value = scalar,
+                .settings => draft.settings_value = scalar,
+                .status => draft.status_value = scalar,
+                else => unreachable,
+            }
+            return .{ 1, 0, 0 };
+        }
+        if (kind == .settings and std.mem.eql(u8, method, "status")) {
+            if (desired.* == 0) return null;
+            const status = request.arg orelse return null;
+            if (status > 4) return null;
+            draft.settings_status = status;
+            return .{ 1, 0, 0 };
+        }
         // Worker snapshots are immutable for each registration. Configure
         // only a new resource; an existing handle cannot be repurposed.
         if ((kind == .column or kind == .badge) and std.mem.eql(u8, method, "limit")) {
@@ -239,6 +281,16 @@ pub const Bank = struct {
             if (desired.* == 0 or request.arg != desired.*) return null;
             desired.* = 0;
             switch (kind) {
+                .command => draft.command_visible = null,
+                .panel => draft.panel_value = null,
+                .settings => {
+                    draft.settings_value = null;
+                    draft.settings_status = null;
+                },
+                .status => {
+                    draft.status_value = null;
+                    draft.status_visible = null;
+                },
                 .column => draft.refresh_column = false,
                 .badge => draft.refresh_badge = false,
                 .vfs => {
@@ -373,7 +425,7 @@ pub const Bank = struct {
     pub fn commandDigest(self: *const Bank, id: u64) ?Digest {
         if (id == 0) return null;
         for (&self.entries) |*e| {
-            if (e.state == .live and e.native_command == id) return e.digest;
+            if (e.state == .live and e.visible and e.native_command == id) return e.digest;
         }
         return null;
     }
@@ -394,7 +446,7 @@ pub const Bank = struct {
     pub fn statusDigest(self: *const Bank, id: u64) ?Digest {
         if (id == 0) return null;
         for (&self.entries) |*e| {
-            if (e.state == .live and e.status_item == id) return e.digest;
+            if (e.state == .live and e.visible and e.status_item == id) return e.digest;
         }
         return null;
     }
@@ -424,13 +476,101 @@ pub const Bank = struct {
         return e.state == .live and self.generation == draft.generation;
     }
 
+    // Fixed, reviewed UI tree. Only the scalar changes; no script-provided
+    // control IDs, callbacks, links, markup, paths or arbitrary layout.
+    fn updateScalarPanel(panel: *ui.Panel, title: []const u8, value: u32) bool {
+        var label: [48]u8 = undefined;
+        const line = std.fmt.bufPrint(&label, "Value / 数值: {d}", .{value}) catch return false;
+        var children = [_]ui.Node{ ui.text(title), ui.button("Run action / 运行此动作", run_command), ui.text(line) };
+        children[0].id = abi.view("shelf.lua.title");
+        children[1].id = abi.view("shelf.lua.button");
+        children[2].id = abi.view("shelf.lua.value");
+        var root = ui.node(ui.NodeKind.stack);
+        root.id = abi.view("shelf.lua.root");
+        ui.withChildren(&root, &children);
+        var tree = std.mem.zeroes(ui.Tree);
+        tree.size = @sizeOf(ui.Tree);
+        tree.root = &root;
+        tree.commands = &panel_commands;
+        tree.command_count = panel_commands.len;
+        panel.update(&tree) catch return false;
+        return true;
+    }
+
+    fn surfaceExtra(self: *Bank, e: *Entry, draft: *const Draft, kind: Kind, host: host_mod.Host, title: []const u8, user: *anyopaque, status_cb: raw.PulseStatusItemClickFn) bool {
+        if (e.state != .live or self.generation != draft.generation) return false;
+        if (workerKind(kind) != null) return self.workerExtra(e, draft, kind);
+        switch (kind) {
+            .command => if (draft.command_visible) |visible| {
+                const t = host.sdk(.commands_v2) catch return false;
+                if (e.state != .live or self.generation != draft.generation) return false;
+                const set = t.set_command_flags orelse return false;
+                if (set(t.context, e.native_command, if (visible) 0 else @intCast(raw.PULSE_COMMAND_HIDDEN)) != abi.ok) return false;
+                if (e.state != .live or self.generation != draft.generation) return false;
+                e.visible = visible;
+            },
+            .panel => if (draft.panel_value) |value| {
+                // Copy table/ID before reentrant host update.
+                var panel = e.native_panel orelse return false;
+                if (!updateScalarPanel(&panel, title, value)) return false;
+            },
+            .settings => {
+                if (draft.settings_value) |value| {
+                    var panel: ui.Panel = .{ .table = e.settings_model orelse return false, .id = e.settings_page };
+                    if (!updateScalarPanel(&panel, title, value)) return false;
+                }
+                if (e.state != .live or self.generation != draft.generation) return false;
+                if (draft.settings_status) |status| {
+                    const t = e.settings_table orelse return false;
+                    const set = t.set_status orelse return false;
+                    const label = switch (status) {
+                        0 => "",
+                        1 => "Working",
+                        2 => "Saved",
+                        3 => "Warning",
+                        4 => "Error",
+                        else => return false,
+                    };
+                    if (set(t.context, e.settings_page, status, abi.view(label)) != abi.ok) return false;
+                }
+            },
+            .status => {
+                const t = e.status_table orelse return false;
+                if (draft.status_value) |value| {
+                    const update = t.update_item orelse return false;
+                    var id_buf: [64]u8 = undefined;
+                    const id = std.fmt.bufPrint(&id_buf, "strangelion.smart-shelf.lua.{d}", .{e.handle}) catch return false;
+                    var text_buf: [32]u8 = undefined;
+                    const label = std.fmt.bufPrint(&text_buf, "Shelf: {d}", .{value}) catch return false;
+                    var desc = std.mem.zeroes(raw.PulseStatusItemDesc);
+                    desc.size = @sizeOf(raw.PulseStatusItemDesc);
+                    desc.id = abi.view(id);
+                    desc.text = abi.view(label);
+                    desc.tooltip = abi.view(title);
+                    desc.on_click = status_cb;
+                    desc.user = user;
+                    if (update(t.context, e.status_item, &desc) != abi.ok) return false;
+                }
+                if (e.state != .live or self.generation != draft.generation) return false;
+                if (draft.status_visible) |visible| {
+                    const set = t.set_visible orelse return false;
+                    if (set(t.context, e.status_item, @intFromBool(visible)) != abi.ok) return false;
+                    if (e.state != .live or self.generation != draft.generation) return false;
+                    e.visible = visible;
+                }
+            },
+            else => {},
+        }
+        return e.state == .live and self.generation == draft.generation;
+    }
+
     fn applyOne(self: *Bank, draft: *const Draft, kind: Kind, before: u32, after: u32, host: host_mod.Host, table: ?commands.Table, title: []const u8, user: *anyopaque, command_cb: commands.InvokeFn, panel_cb: ui.ClickFn, status_cb: raw.PulseStatusItemClickFn, provider_gate: data_provider.Gate) bool {
         if (before == after) {
             if (before == 0 or (kind != .provider and !draft.extra(kind))) return true;
             for (&self.entries) |*e| {
                 if (e.state != .live or e.kind != kind or !same(e.digest, draft.digest) or e.handle != before) continue;
                 if (kind == .provider) return e.provider.update(draft.values);
-                return self.workerExtra(e, draft, kind);
+                return self.surfaceExtra(e, draft, kind, host, title, user, status_cb);
             }
             return false;
         }
@@ -583,6 +723,7 @@ pub const Bank = struct {
                         _ = closeEntry(e);
                         return false;
                     };
+                    e.settings_model = model;
                     // Settings IDs are retired by settings.remove, not ui.close.
                 }
             } else {
@@ -614,10 +755,7 @@ pub const Bank = struct {
             return false;
         }
         e.state = .live;
-        if (workerKind(kind) != null) {
-            e.worker.activate();
-            return self.workerExtra(e, draft, kind);
-        }
+        if (workerKind(kind) != null) e.worker.activate();
         if (kind == .provider) {
             e.provider.active = true;
             if (!e.provider.refresh()) {
@@ -625,6 +763,7 @@ pub const Bank = struct {
                 return false;
             }
         }
+        if (draft.extra(kind)) return self.surfaceExtra(e, draft, kind, host, title, user, status_cb);
         return true;
     }
 
@@ -716,4 +855,27 @@ test "worker provider configuration, handles and staged refresh are digest scope
     try std.testing.expect(!b.navigate_vfs);
     try std.testing.expect(bank.retire(null));
     try std.testing.expect(!bank.canCommit(&a, 1));
+}
+
+test "native UI updates are staged, digest scoped and discarded on close" {
+    var bank: Bank = .{};
+    var a = bank.begin(@splat(1), 7, plan.ui_panel | plan.ui_settings | plan.commands_register | plan.ui_statusbar).?;
+    try std.testing.expect(bank.call(&a, 7, .{ .seq = 1, .method = "panel.value", .arg = 0 }) == null);
+    const h = bank.call(&a, 7, .{ .seq = 2, .method = "panel.open" }).?[0];
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&a, 7, .{ .seq = 3, .method = "panel.value", .arg = 4294967295 }).?[0]);
+    try std.testing.expect(a.extra(.panel));
+    _ = bank.call(&a, 7, .{ .seq = 4, .method = "settings.open" }).?;
+    try std.testing.expect(bank.call(&a, 7, .{ .seq = 5, .method = "settings.status", .arg = 5 }) == null);
+    _ = bank.call(&a, 7, .{ .seq = 6, .method = "settings.status", .arg = 3 }).?;
+    _ = bank.call(&a, 7, .{ .seq = 7, .method = "commands.register" }).?;
+    try std.testing.expect(bank.call(&a, 7, .{ .seq = 8, .method = "commands.visible", .arg = 2 }) == null);
+    _ = bank.call(&a, 7, .{ .seq = 9, .method = "commands.visible", .arg = 0 }).?;
+    _ = bank.call(&a, 7, .{ .seq = 10, .method = "statusbar.register" }).?;
+    _ = bank.call(&a, 7, .{ .seq = 11, .method = "statusbar.value", .arg = 0 }).?;
+    var b = bank.begin(@splat(2), 7, plan.ui_panel).?;
+    try std.testing.expect(bank.call(&b, 7, .{ .seq = 1, .method = "panel.value", .arg = 42 }) == null);
+    _ = bank.call(&a, 7, .{ .seq = 12, .method = "panel.close", .arg = h }).?;
+    try std.testing.expect(!a.extra(.panel));
+    try std.testing.expect(bank.retire(null));
+    try std.testing.expect(!bank.canCommit(&a, 7));
 }

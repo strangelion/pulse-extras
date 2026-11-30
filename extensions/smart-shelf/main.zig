@@ -1238,6 +1238,8 @@ pub const Instance = struct {
         if (std.mem.eql(u8, method, "tray.summary")) return sdk_actions.traySummary(self.host, self.runtime_revision) catch null;
         if (std.mem.eql(u8, method, "workbench.appearance")) return sdk_actions.appearanceSummary(self.host) catch null;
         if (std.mem.eql(u8, method, "workbench.visual")) return sdk_actions.visualSummary(self.host) catch null;
+        if (std.mem.eql(u8, method, "workbench.locale")) return sdk_actions.localeSummary(self.host) catch null;
+        if (std.mem.eql(u8, method, "diagnostics.last")) return sdk_actions.diagnosticSummary(self.host) catch null;
         const prefix = "sdk.probe.";
         if (!std.mem.startsWith(u8, method, prefix)) return null;
         const probe = self.host.probeSdkByTag(method[prefix.len..]) orelse return null;
@@ -1278,10 +1280,16 @@ pub const Instance = struct {
     }
 
     fn finishRuntime(self: *Instance, state: async_host.TaskState, apply: bool) void {
+        // Terminal task released: erase worker-only snapshots before any
+        // host callback, and guard the entire preflight/commit against reentry.
+        self.runtime_work.file.clear();
+        self.runtime_work.network.clear();
+        self.runtime_work.peer_client = .{};
+        const previous_committing = self.runtime_committing;
+        self.runtime_committing = true;
         defer {
-            self.runtime_work.file.clear();
-            self.runtime_work.network.clear();
-            self.runtime_work.peer_client = .{};
+            self.runtime_committing = previous_committing;
+            if (!previous_committing and self.active and !self.destroyed) self.refreshPanel();
         }
         const pending_peer = self.runtime_peer_draft;
         self.runtime_peer_draft = null;
@@ -1295,7 +1303,6 @@ pub const Instance = struct {
         if (!apply or state == .cancelled or self.runtime_work.cancelled.load(.acquire)) {
             self.setStatus("Lua 已取消，没有提交动作");
             self.island.signal(4);
-            self.refreshPanel();
             return;
         }
         if (state != .completed) {
@@ -1309,23 +1316,19 @@ pub const Instance = struct {
                 else => "Lua 运行失败，没有提交动作",
             });
             self.island.signal(3);
-            self.refreshPanel();
             return;
         }
         const p = runtime_plan.Plan.decode(self.runtime_work.output[0..self.runtime_work.output_len], self.runtime_work.mask) catch {
             self.setStatus("Lua 计划不合法，没有提交动作");
-            self.refreshPanel();
             return;
         };
         if (!self.runtimeCurrent()) {
             self.setStatus("选择、动作定义或授权已改变，丢弃 Lua 结果");
-            self.refreshPanel();
             return;
         }
         for (p.steps[0..p.len]) |step| {
             if (!self.runtimeStepAvailable(step)) {
                 self.setStatus("Lua 计划包含当前不可用动作，未执行");
-                self.refreshPanel();
                 return;
             }
         }
@@ -1334,35 +1337,30 @@ pub const Instance = struct {
         // A later host-effect failure is explicitly partial, never rolled back.
         if (!self.runtimeCurrent() or self.runtime_work.cancelled.load(.acquire)) {
             self.setStatus("动作上下文已改变，未提交 Lua 结果");
-            self.refreshPanel();
             return;
         }
         var session_committed = false;
         if (pending_peer) |*draft| {
             if (!self.runtime_peer_bank.canCommit(draft, self.owner_epoch)) {
                 self.setStatus("插件通信授权已失效，未提交 Lua 结果");
-                self.refreshPanel();
                 return;
             }
         }
         if (pending_surface) |*draft| {
             if (!self.runtime_surfaces_bank.canCommit(draft, self.owner_epoch)) {
                 self.setStatus("动作界面资源已失效，未提交 Lua 结果");
-                self.refreshPanel();
                 return;
             }
         }
         if (pending_session) |*draft| {
             if (!self.runtime_bank.canCommit(draft, self.owner_epoch)) {
                 self.setStatus("动作会话已失效，未提交 Lua 结果");
-                self.refreshPanel();
                 return;
             }
         }
         if (pending_store) |snapshot| {
             if (!self.runtime_store_ready or !runtime_persist.save(self.runtime_work.definition_digest, snapshot)) {
                 self.setStatus("持久存储提交失败或版本冲突，未执行宿主动作");
-                self.refreshPanel();
                 return;
             }
             session_committed = snapshot.dirty;
@@ -1370,7 +1368,6 @@ pub const Instance = struct {
         if (pending_session) |*draft| {
             if (!self.runtime_bank.commit(draft, self.owner_epoch)) {
                 self.setStatus("动作会话已失效，未提交 Lua 结果");
-                self.refreshPanel();
                 return;
             }
             session_committed = true;
@@ -1378,12 +1375,10 @@ pub const Instance = struct {
         if (pending_peer) |*draft| {
             if (!self.runtime_peer_bank.commit(draft, self.owner_epoch)) {
                 self.setStatus(if (session_committed) "Lua 部分提交；通信监听提交失败" else "通信监听提交失败，未执行宿主动作");
-                self.refreshPanel();
                 return;
             }
             if (draft.original != draft.desired or draft.consumed != 0) session_committed = true;
         }
-        self.runtime_committing = true;
         if (pending_surface) |*draft| {
             var title: [64]u8 = undefined;
             var title_len: usize = 0;
@@ -1397,10 +1392,8 @@ pub const Instance = struct {
             }
             const outcome = if (title_len == 0) runtime_surfaces.Outcome.failed else self.runtime_surfaces_bank.commit(draft, self.owner_epoch, self.host, self.commands_table, title[0..title_len], self, &onRuntimeCommand, &onRuntimePanel, &onRuntimeStatus, &runtimeSurfaceGate, &runtimeProviderGate);
             if (outcome == .failed or outcome == .partial or !runtimeSurfaceGate(self)) {
-                self.runtime_committing = false;
                 if (!self.active or self.destroyed or self.panel == null) return;
                 self.setStatus(if (session_committed or outcome == .partial) "Lua 资源部分提交，剩余宿主动作已停止" else "Lua 界面资源提交失败，剩余动作未执行");
-                self.refreshPanel();
                 return;
             }
             if (outcome == .committed) session_committed = true;
@@ -1423,7 +1416,6 @@ pub const Instance = struct {
             if (result == .submitted) submitted = true;
             executed += 1;
         }
-        self.runtime_committing = false;
         if (!self.active or self.destroyed or self.panel == null) return;
         if (executed != p.len) {
             self.setStatus(if (executed == 0 and !session_committed) "Lua 动作未执行：上下文变化或调用失败" else "Lua 计划部分执行；剩余动作已停止，不回滚已完成操作");
@@ -1435,7 +1427,6 @@ pub const Instance = struct {
             self.setStatus(if (p.len == 0 and session_committed) "Lua 会话已提交" else if (p.len == 0) "Lua 已完成，没有请求动作" else "Lua 计划已完成");
             self.island.signal(2);
         }
-        self.refreshPanel();
     }
 
     fn invokeHostAction(self: *Instance, operation: catalog_mod.Operation, argument: catalog_mod.Argument) catalog_mod.Result {
