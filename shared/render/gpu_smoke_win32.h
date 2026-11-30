@@ -16,37 +16,13 @@ typedef struct {
     int32_t vk_instance_result,vk_enumerate_result,vk_device_result;
     uint32_t vk_instance_attempted,vk_enumerate_attempted,vk_device_attempted;
     uint32_t vk_instance,vk_physical,vk_graphics_queue,vk_device,vk_queue;
+    uint32_t dcomp_hwnd,dcomp_update,dcomp_resize,dcomp_reattach;
+    uint32_t vk_external_memory_win32,vk_external_semaphore_win32;
 } PulseGpuSmoke;
 typedef HRESULT (WINAPI *PulseD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *PulseCompCreate)(IDXGIDevice *,REFIID,void **);
-/* IDCompositionDevice's C declaration in some MinGW headers omits the
- * inherited IUnknown slots. Describe only the documented COM ABI prefix
- * used by this fixture, with explicit base slots and no C++ dependency. */
-typedef struct PulseCompSurface PulseCompSurface;
-typedef struct {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(PulseCompSurface *,REFIID,void **);
-    ULONG (STDMETHODCALLTYPE *AddRef)(PulseCompSurface *);
-    ULONG (STDMETHODCALLTYPE *Release)(PulseCompSurface *);
-    HRESULT (STDMETHODCALLTYPE *BeginDraw)(PulseCompSurface *,const RECT *,REFIID,void **,POINT *);
-    HRESULT (STDMETHODCALLTYPE *EndDraw)(PulseCompSurface *);
-} PulseCompSurfaceVtbl;
-struct PulseCompSurface {const PulseCompSurfaceVtbl *lpVtbl;};
-_Static_assert(offsetof(PulseCompSurfaceVtbl,BeginDraw)==3*sizeof(void *),"DComp surface ABI");
-typedef struct PulseCompDevice PulseCompDevice;
-typedef struct {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(PulseCompDevice *,REFIID,void **);
-    ULONG (STDMETHODCALLTYPE *AddRef)(PulseCompDevice *);
-    ULONG (STDMETHODCALLTYPE *Release)(PulseCompDevice *);
-    HRESULT (STDMETHODCALLTYPE *Commit)(PulseCompDevice *);
-    HRESULT (STDMETHODCALLTYPE *WaitForCommitCompletion)(PulseCompDevice *);
-    HRESULT (STDMETHODCALLTYPE *GetFrameStatistics)(PulseCompDevice *,void *);
-    HRESULT (STDMETHODCALLTYPE *CreateTargetForHwnd)(PulseCompDevice *,HWND,BOOL,void **);
-    HRESULT (STDMETHODCALLTYPE *CreateVisual)(PulseCompDevice *,void **);
-    HRESULT (STDMETHODCALLTYPE *CreateSurface)(PulseCompDevice *,UINT,UINT,DXGI_FORMAT,DXGI_ALPHA_MODE,PulseCompSurface **);
-} PulseCompDeviceVtbl;
-struct PulseCompDevice {const PulseCompDeviceVtbl *lpVtbl;};
-_Static_assert(offsetof(PulseCompDeviceVtbl,CreateSurface)==8*sizeof(void *),"DirectComposition ABI prefix");
+#include "../shelf/composition_win32.h"
 static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
     static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
@@ -59,6 +35,7 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
     IDXGIDevice *dxgi=NULL;PulseCompDevice *comp=NULL;PulseCompSurface *surface=NULL;
     IDXGISurface *dx_surface=NULL;ID3D11Texture2D *comp_texture=NULL;
     ID2D1RenderTarget *gpu_target=NULL;PulseD2D vector={0};
+    HWND fixture=NULL;PulseCompPresenter presenter={0};
     PulseD3DCreate create=(PulseD3DCreate)(void *)GetProcAddress(d3d,"D3D11CreateDevice");
     if(!create)goto done;
     HRESULT hr=create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,NULL,0,
@@ -143,7 +120,27 @@ static inline void pulse_dx_smoke(PulseGpuSmoke *out) {
             if(out->dcomp_draw&&SUCCEEDED(comp->lpVtbl->Commit(comp)))out->dcomp_commit=1;
         }
     }
+    if(out->dcomp_commit&&out->d2d_gpu_texture){
+        fixture=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,
+            L"STATIC",L"Pulse composition fixture",WS_POPUP,0,0,4,4,NULL,NULL,NULL,NULL);
+        if(fixture&&pulse_comp_attach(&presenter,comp,fixture)&&
+           pulse_comp_present(&presenter,device,ctx,texture,4,4)){
+            out->dcomp_hwnd=1;
+            PulseCompSurface *original=presenter.surface;
+            if(pulse_comp_present(&presenter,device,ctx,texture,4,4)&&presenter.surface==original&&
+               !pulse_comp_present(&presenter,device,ctx,texture,5,4)&&!presenter.failed)
+                out->dcomp_update=1;
+            if(SetWindowPos(fixture,NULL,0,0,2,3,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)&&
+               pulse_comp_present(&presenter,device,ctx,texture,2,3)&&presenter.width==2&&presenter.height==3)
+                out->dcomp_resize=1;
+            pulse_comp_detach(&presenter);
+            if(pulse_comp_attach(&presenter,comp,fixture)&&
+               pulse_comp_present(&presenter,device,ctx,texture,2,3))out->dcomp_reattach=1;
+        }
+    }
 done:
+    pulse_comp_detach(&presenter);
+    if(fixture)DestroyWindow(fixture);
     if(gpu_target)ID2D1RenderTarget_Release(gpu_target);
     if(dx_surface)dx_surface->lpVtbl->Release(dx_surface);
     pulse_d2d_dispose(&vector);
@@ -179,6 +176,8 @@ typedef struct {
     uint32_t extensions;const char *const *extension_names;
 } PulseVkInstanceInfo;
 typedef struct {uint32_t flags,count,timestamp_bits,width,height,depth;} PulseVkFamily;
+typedef struct {char name[256];uint32_t spec_version;} PulseVkExtension;
+_Static_assert(sizeof(PulseVkExtension)==260,"Vulkan extension ABI");
 typedef struct {
     uint32_t type;const void *next;uint32_t flags,family,count;const float *priorities;
 } PulseVkQueueInfo;
@@ -193,6 +192,7 @@ typedef int32_t (WINAPI *PulseVkCreateInstance)(const PulseVkInstanceInfo *,cons
 typedef void (WINAPI *PulseVkDestroyInstance)(PulseVkInstance,const void *);
 typedef int32_t (WINAPI *PulseVkEnumerate)(PulseVkInstance,uint32_t *,PulseVkPhysical *);
 typedef void (WINAPI *PulseVkFamilies)(PulseVkPhysical,uint32_t *,PulseVkFamily *);
+typedef int32_t (WINAPI *PulseVkExtensions)(PulseVkPhysical,const char *,uint32_t *,PulseVkExtension *);
 typedef int32_t (WINAPI *PulseVkCreateDevice)(PulseVkPhysical,const PulseVkDeviceInfo *,const void *,PulseVkDevice *);
 typedef void (WINAPI *PulseVkDestroyDevice)(PulseVkDevice,const void *);
 typedef void (WINAPI *PulseVkGetQueue)(PulseVkDevice,uint32_t,uint32_t,PulseVkQueue *);
@@ -217,6 +217,7 @@ static inline void pulse_vk_smoke(PulseGpuSmoke *out) {
     out->vk_instance=1;
     PulseVkEnumerate enumerate=(PulseVkEnumerate)get(instance,"vkEnumeratePhysicalDevices");
     PulseVkFamilies family_query=(PulseVkFamilies)get(instance,"vkGetPhysicalDeviceQueueFamilyProperties");
+    PulseVkExtensions extensions=(PulseVkExtensions)get(instance,"vkEnumerateDeviceExtensionProperties");
     PulseVkCreateDevice create_device=(PulseVkCreateDevice)get(instance,"vkCreateDevice");
     PulseVkDestroyDevice destroy_device=(PulseVkDestroyDevice)(void *)GetProcAddress(lib,"vkDestroyDevice");
     PulseVkGetDeviceProc device_proc=(PulseVkGetDeviceProc)get(instance,"vkGetDeviceProcAddr");
@@ -249,6 +250,21 @@ static inline void pulse_vk_smoke(PulseGpuSmoke *out) {
             PulseVkQueue queue=NULL;
             if(get_queue)get_queue(device,j,0,&queue);
             out->vk_queue=queue!=NULL;
+            if(queue&&extensions){
+                uint32_t ne=0;
+                if(extensions(physical[i],NULL,&ne,NULL)==0&&ne&&ne<=4096){
+                    PulseVkExtension *list=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,(SIZE_T)ne*sizeof(*list));
+                    if(list){
+                        if(extensions(physical[i],NULL,&ne,list)==0){
+                            for(uint32_t k=0;k<ne;k++){
+                                if(lstrcmpA(list[k].name,"VK_KHR_external_memory_win32")==0)out->vk_external_memory_win32=1;
+                                if(lstrcmpA(list[k].name,"VK_KHR_external_semaphore_win32")==0)out->vk_external_semaphore_win32=1;
+                            }
+                        }
+                        HeapFree(GetProcessHeap(),0,list);
+                    }
+                }
+            }
             destroy_device(device,NULL);
             if(out->vk_queue)break;
         }

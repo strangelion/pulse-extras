@@ -46,11 +46,21 @@ int main(void) {
     printf("GPU smoke: d3d_hw=%u warp=%u texture_clear=%u dcomp_surface=%u vk_instance=%u physical=%u graphics=%u device=%u queue=%u; interop not tested\n",
         gpu.d3d_hardware,gpu.d3d_warp,gpu.d3d_texture,gpu.dcomp_surface,
         gpu.vk_instance,gpu.vk_physical,gpu.vk_graphics_queue,gpu.vk_device,gpu.vk_queue);
-    printf("GPU composition: d2d_texture=%u dcomp_draw=%u dcomp_commit=%u; no live HWND attachment\n",
+    printf("GPU composition: d2d_texture=%u dcomp_draw=%u dcomp_commit=%u\n",
         gpu.d2d_gpu_texture,gpu.dcomp_draw,gpu.dcomp_commit);
     printf("Vulkan results: instance=%u/%d enumerate=%u/%d device=%u/%d (attempted/result)\n",
         gpu.vk_instance_attempted,gpu.vk_instance_result,gpu.vk_enumerate_attempted,gpu.vk_enumerate_result,
         gpu.vk_device_attempted,gpu.vk_device_result);
+    printf("DComp HWND fixture: attach=%u update=%u resize=%u reattach=%u (hidden window)\n",
+        gpu.dcomp_hwnd,gpu.dcomp_update,gpu.dcomp_resize,gpu.dcomp_reattach);
+    printf("Vulkan device extensions: external_memory_win32=%u external_semaphore_win32=%u (advertised, not enabled)\n",
+        gpu.vk_external_memory_win32,gpu.vk_external_semaphore_win32);
+    CHECK(!gpu.dcomp_hwnd||gpu.dcomp_commit);
+    CHECK(!gpu.dcomp_update||gpu.dcomp_hwnd);
+    CHECK(!gpu.dcomp_resize||gpu.dcomp_hwnd);
+    CHECK(!gpu.dcomp_reattach||gpu.dcomp_hwnd);
+    CHECK(!gpu.vk_external_memory_win32||gpu.vk_queue);
+    CHECK(!gpu.vk_external_semaphore_win32||gpu.vk_queue);
     CHECK(!gpu.d2d_gpu_texture||gpu.d3d_texture);
     CHECK(!gpu.dcomp_draw||gpu.dcomp_surface);
     CHECK(!gpu.dcomp_commit||gpu.dcomp_draw);

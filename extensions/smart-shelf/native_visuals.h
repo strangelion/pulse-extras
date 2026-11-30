@@ -264,6 +264,12 @@ static inline float shelf_edge_left(int width,int height,float radius,float y) {
 }
 static inline void shelf_apply_mask_stride(uint32_t *pixels,int width,int height,int stride,float radius) {
     for(int y=0;y<height;y++){
+        uint32_t *row=pixels+(size_t)y*(size_t)stride;
+        /* Entire scanline is opaque outside the rounded corners. */
+        if((float)y>=radius&&(float)(y+1)<=(float)height-radius){
+            for(int x=0;x<width;x++)row[x]|=0xff000000u;
+            continue;
+        }
         float edge[4],small=(float)width,large=0;
         for(int j=0;j<4;j++){
             edge[j]=shelf_edge_left(width,height,radius,(float)y+((float)j+.5f)*.25f);
@@ -271,7 +277,6 @@ static inline void shelf_apply_mask_stride(uint32_t *pixels,int width,int height
             if(edge[j]>large)large=edge[j];
         }
         int first=(int)floorf(small),last=(int)ceilf(large);
-        uint32_t *row=pixels+(size_t)y*(size_t)stride;
         /* Most pixels lie in the fully opaque interior. Avoid per-pixel
          * coverage work and branch decisions there. */
         int half=width/2+width%2;
@@ -302,9 +307,13 @@ static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE 
     b->cache->alpha_valid=0;
     ShelfBitmap *out=&b->cache->alpha;
     HDC dc=out->dc;
-    SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
-    if(!StretchBlt(dc,0,0,b->width,b->height,b->dc,0,0,b->width*b->scale,b->height*b->scale,SRCCOPY))return 0;
-    GdiFlush();
+    if(b->scale==1){
+        if(!BitBlt(dc,0,0,b->width,b->height,b->dc,0,0,SRCCOPY))return 0;
+    }else{
+        SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
+        if(!StretchBlt(dc,0,0,b->width,b->height,b->dc,0,0,b->width*b->scale,b->height*b->scale,SRCCOPY))return 0;
+    }
+    if(!GdiFlush())return 0;
     float radius=fminf((float)roundness*.5f,(float)(b->height<b->width?b->height:b->width)*.5f);
     shelf_apply_mask_stride(out->pixels,b->width,b->height,out->width,radius);
     SIZE size={b->width,b->height};POINT origin={0,0};

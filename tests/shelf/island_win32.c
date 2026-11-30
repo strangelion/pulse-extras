@@ -162,6 +162,10 @@ int main(void) {
                         0x00ffffffu,0x00ffffffu,0xdeadbeefu,0xdeadbeefu};
     shelf_apply_mask_stride(padded,2,2,4,1.0f);
     CHECK(padded[2]==0xdeadbeefu&&padded[3]==0xdeadbeefu&&padded[6]==0xdeadbeefu&&padded[7]==0xdeadbeefu);
+    uint32_t solid[4*8];
+    for(unsigned i=0;i<4*8;i++)solid[i]=0x00abcdefu;
+    shelf_apply_mask_stride(solid,4,8,4,2.0f);
+    for(unsigned y=2;y<6;y++)for(unsigned x=0;x<4;x++)CHECK(solid[y*4+x]==0xffabcdefu);
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
     for(int i=0;i<24;i++) {
         Island s={0};s.count=4;s.selected=1;s.drop=reject;s.drop_ready=1;s.visual=(ShelfVisual){.motion=1,.opacity=255,.icons=1,.hotkey_key=VK_SPACE,.hotkey_mods=3,.effect=1};
