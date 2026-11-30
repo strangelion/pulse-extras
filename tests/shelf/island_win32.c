@@ -46,6 +46,7 @@ int main(void) {
     shelf_apply_mask(&tiny,1,1,.5f);
     CHECK((tiny>>24)>0&&(tiny>>24)<255);
     CHECK(((tiny>>16)&255u)==(tiny>>24));
+    CHECK(shelf_reveal_offset(0,5)==5&&shelf_reveal_offset(1,5)==0);
     ShelfTrack track={0};
     shelf_retarget(&track,1.0f,100,210,1);
     CHECK(track.active&&track.current==0.0f);

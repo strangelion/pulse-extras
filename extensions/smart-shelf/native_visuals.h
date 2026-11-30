@@ -100,6 +100,13 @@ static inline BYTE shelf_alpha(ShelfVisual v,float opacity) {
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)) return 255;
     return (BYTE)((float)limit*shelf_unit(opacity));
 }
+static inline float shelf_opacity_progress(ShelfVisual v,uint32_t alpha) {
+    BYTE full=shelf_alpha(v,1.0f);
+    return full?shelf_unit((float)alpha/(float)full):0.0f;
+}
+static inline float shelf_reveal_offset(float p,float distance) {
+    return (1.0f-shelf_smooth(p))*distance;
+}
 static inline COLORREF shelf_accent(ShelfVisual v) {
     return v.theme==1?RGB(132,113,210):v.theme==2?RGB(51,166,137):RGB(92,140,186);
 }

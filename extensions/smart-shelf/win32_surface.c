@@ -159,6 +159,9 @@ static void paint(Surface *s,HWND w) {
     for(int i=0;i<CENTER;i++) if(valid_slot(f,i)) {
         float r=i<N?((f->center_radius*q)+(f->split_radius*q))*0.5f:((f->split_radius*q)+(f->outer_radius*q))*0.5f;
         float chord=r*sinf(f->slots[i].sweep_deg*0.00872664626f);
+        /* Only decorative labels move; the hit and accessibility geometry stays fixed. */
+        if(!high&&s->visual.effect&&!s->closing)
+            r-=shelf_reveal_offset(shelf_opacity_progress(s->visual,s->layer_alpha),(float)(shelf_dpi_scale(w,i<N?3:5)*q));
         int hw=(int)fminf((float)(shelf_dpi_scale(w,54)*q),chord*0.85f);
         int hh=(shelf_dpi_scale(w,11)*q);
         if(hw<4) hw=4;
@@ -267,10 +270,11 @@ static void animate(Surface *s,HWND w) {
     if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active&&!s->auto_state.armed) KillTimer(w,WHEEL_TIMER);
 }
 static void dismiss(Surface *s,HWND w) {
+    if(s->closing)return;
     s->closing=1;s->pressed=-1;s->callback=NULL;s->auto_state.armed=0;
     shelf_access_close(&s->access);
     if(GetCapture()==w) ReleaseCapture();
-    shelf_snap(&s->exit_track,1.0f);
+    shelf_snap(&s->exit_track,shelf_opacity_progress(s->visual,s->layer_alpha));
     shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
     if(!s->exit_track.active||!SetTimer(w,WHEEL_TIMER,16,NULL)) {DestroyWindow(w);return;}
     animate(s,w);
@@ -363,7 +367,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(!w) return 0;
     s->window=w; s->hover=-1; s->pressed=-1;s->closing=0;
     s->auto_state=(ShelfConfirm){.candidate=-1};
-    s->layer_mode=0;s->layer_alpha=shelf_alpha(s->visual,1.0f);
+    s->layer_mode=0;s->layer_alpha=shelf_alpha(s->visual,shelf_visual_motion(s->visual)?64.0f/255.0f:1.0f);
     shelf_snap(&s->hover_track,1.0f);
     for(int j=0;j<=CENTER;j++) {s->hover_from[j]=0;s->hover_weights[j]=0;}
     HRGN region=CreateEllipticRgn(0,0,s->frame.width+1,s->frame.height+1);
@@ -385,7 +389,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
         }
     }
     if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&SetTimer(w,WHEEL_TIMER,16,NULL))animate(s,w);
-    else s->auto_state.armed=0;
+    else {s->auto_state.armed=0;s->layer_alpha=shelf_alpha(s->visual,1.0f);InvalidateRect(w,NULL,FALSE);}
     if(s->window==w)UpdateWindow(w);
     return s->window!=NULL;
 }
