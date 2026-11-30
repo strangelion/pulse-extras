@@ -1,7 +1,10 @@
 /* Optional same-host native peer pipe. No service starts on activation;
  * a digest-authorized Lua plan must explicitly register a listener. All
  * server operations are nonblocking owner-timer polls, no background thread. */
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
+#undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>

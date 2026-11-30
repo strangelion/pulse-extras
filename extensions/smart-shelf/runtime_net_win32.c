@@ -1,7 +1,10 @@
 /* Consent-bound HTTPS read-only egress: one fixed GET to / of the exact
  * approved hostname. No redirects, credentials, cookies, proxy or caller data.
  * Host worker only; never called on the owner UI thread or by isolated Lua. */
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
+#undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winhttp.h>

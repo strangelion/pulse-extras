@@ -65,7 +65,7 @@ const ContextSummary = struct {
         const self: *ContextSummary = @ptrCast(@alignCast(user orelse return));
         self.values = null;
         if (snapshot == null or snapshot[0].size < @sizeOf(raw.PulseContextSnapshot) or snapshot[0].selection_count > 1000000) return;
-        self.values = .{ @intCast(snapshot[0].selection_count), @intFromBool(snapshot[0].loading != 0), @intFromBool((abi.slice(snapshot[0].directory) orelse "").len != 0) };
+        self.values = .{ @intCast(snapshot[0].selection_count), @intFromBool(snapshot[0].loading != 0), @intFromBool((abi.slice(snapshot[0].directory) orelse @as([]const u8, "")).len != 0) };
     }
 };
 

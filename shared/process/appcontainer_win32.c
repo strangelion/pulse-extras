@@ -1,7 +1,10 @@
 /* Shared bounded AppContainer process launcher. Windows 8+; no fallback.
  * Input is a read-only inherited file handle; only stdin and output handles
  * are inherited. No script text or user paths on the command line. */
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
+#undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include "appcontainer_win32.h"
 #include "job_win32.h"

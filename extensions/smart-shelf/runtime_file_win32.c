@@ -1,6 +1,9 @@
 /* Read a single, explicitly picker-granted ordinary local file. The isolated
  * Lua process receives only bounded scalar values from the copied snapshot. */
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
+#undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>

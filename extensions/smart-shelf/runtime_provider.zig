@@ -144,7 +144,7 @@ pub const Provider = struct {
         if (!self.authorized() or req == null or req[0].size < @sizeOf(raw.PulseUiDataRequest) or req[0].provider != self.id or req[0].panel != self.panel or req[0].request == 0) return;
         if (!std.mem.eql(u8, abi.slice(req[0].node) orelse return, node_id)) return;
         self.request_id = req[0].request;
-        if ((abi.slice(req[0].cursor) orelse "").len == 0 and self.publish(req[0].request, req[0].page_size)) return;
+        if ((abi.slice(req[0].cursor) orelse @as([]const u8, "")).len == 0 and self.publish(req[0].request, req[0].page_size)) return;
         // Explicit terminal error for unsupported paging or rejected snapshot.
         const t = self.table orelse return;
         var page = std.mem.zeroes(raw.PulseUiDataPage);
