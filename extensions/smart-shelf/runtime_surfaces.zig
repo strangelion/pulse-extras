@@ -11,6 +11,7 @@ const rpc = @import("runtime_rpc.zig");
 const data_provider = @import("runtime_provider.zig");
 const worker_providers = @import("runtime_worker_providers.zig");
 const Digest = [32]u8;
+const layout_model = @import("runtime_layout.zig");
 const Kind = enum { command, panel, settings, status, provider, preview, column, badge, vfs };
 fn capability(kind: Kind) u32 {
     return switch (kind) {
@@ -64,6 +65,8 @@ const Entry = struct {
     settings_page: u64 = 0,
     settings_model: ?ui.TableV1 = null,
     visible: bool = true,
+    layout: layout_model.Layout = .{},
+    scalar: ?u32 = null,
     status_table: ?raw.PulseStatusBarV1 = null,
     status_item: u64 = 0,
     unresolved: bool = false,
@@ -119,6 +122,7 @@ pub const Draft = struct {
     column_limit: u32 = worker_providers.default_limit,
     badge_limit: u32 = worker_providers.default_limit,
     vfs_value: u32 = 0,
+    vfs_writable: bool = false,
     refresh_column: bool = false,
     refresh_badge: bool = false,
     refresh_vfs: bool = false,
@@ -129,6 +133,10 @@ pub const Draft = struct {
     settings_status: ?u32 = null,
     status_value: ?u32 = null,
     status_visible: ?bool = null,
+    panel_layout: layout_model.Layout = .{},
+    settings_layout: layout_model.Layout = .{},
+    panel_layout_dirty: bool = false,
+    settings_layout_dirty: bool = false,
 
     fn value(self: *const Draft, kind: Kind) u32 {
         return switch (kind) {
@@ -150,8 +158,8 @@ pub const Draft = struct {
         return self.refresh(kind) or switch (kind) {
             .vfs => self.navigate_vfs,
             .command => self.command_visible != null,
-            .panel => self.panel_value != null,
-            .settings => self.settings_value != null or self.settings_status != null,
+            .panel => self.panel_value != null or self.panel_layout_dirty,
+            .settings => self.settings_value != null or self.settings_status != null or self.settings_layout_dirty,
             .status => self.status_value != null or self.status_visible != null,
             else => false,
         };
@@ -188,10 +196,15 @@ pub const Bank = struct {
         var pair: Handles = .{};
         for (std.enums.values(Kind)) |kind| pair.slot(kind).* = self.current(digest, kind);
         var values: data_provider.Values = .{};
+        var panel_layout: layout_model.Layout = .{};
+        var settings_layout: layout_model.Layout = .{};
         for (&self.entries) |*e| {
-            if (e.state == .live and e.kind == .provider and same(e.digest, digest)) values = e.provider.values;
+            if (e.state != .live or !same(e.digest, digest)) continue;
+            if (e.kind == .provider) values = e.provider.values;
+            if (e.kind == .panel) panel_layout = e.layout;
+            if (e.kind == .settings) settings_layout = e.layout;
         }
-        return .{ .digest = digest, .epoch = epoch, .generation = self.generation, .mask = mask, .original = pair, .desired = pair, .values = values };
+        return .{ .digest = digest, .epoch = epoch, .generation = self.generation, .mask = mask, .original = pair, .desired = pair, .values = values, .panel_layout = panel_layout, .settings_layout = settings_layout };
     }
 
     pub fn call(self: *Bank, draft: *Draft, epoch: u64, request: rpc.Request) ?[3]u32 {
@@ -203,6 +216,13 @@ pub const Bank = struct {
         const method = request.method[dot + 1 ..];
         const desired = draft.desired.slot(kind);
         const original = draft.original.get(kind);
+        if ((kind == .panel or kind == .settings) and (std.mem.eql(u8, method, "layout") or std.mem.startsWith(u8, method, "cell."))) {
+            if (desired.* == 0) return null;
+            const layout = if (kind == .panel) &draft.panel_layout else &draft.settings_layout;
+            if (!layout.call(method, request.arg orelse return null)) return null;
+            if (kind == .panel) draft.panel_layout_dirty = true else draft.settings_layout_dirty = true;
+            return .{ 1, 0, 0 };
+        }
         // Every update targets this digest's own desired resource, never a
         // native ID or arbitrary handle supplied by the worker.
         if ((kind == .command or kind == .status) and std.mem.eql(u8, method, "visible")) {
@@ -236,6 +256,13 @@ pub const Bank = struct {
             if (original != 0 or desired.* != 0) return null;
             const limit = request.arg orelse return null;
             if (kind == .column) draft.column_limit = limit else draft.badge_limit = limit;
+            return .{ 1, 0, 0 };
+        }
+        if (kind == .vfs and std.mem.eql(u8, method, "writable")) {
+            if (draft.mask & plan.vfs_write == 0 or original != 0 or desired.* != 0) return null;
+            const value = request.arg orelse return null;
+            if (value > 1) return null;
+            draft.vfs_writable = value == 1;
             return .{ 1, 0, 0 };
         }
         if (kind == .vfs and std.mem.eql(u8, method, "value")) {
@@ -282,10 +309,14 @@ pub const Bank = struct {
             desired.* = 0;
             switch (kind) {
                 .command => draft.command_visible = null,
-                .panel => draft.panel_value = null,
+                .panel => {
+                    draft.panel_value = null;
+                    draft.panel_layout_dirty = false;
+                },
                 .settings => {
                     draft.settings_value = null;
                     draft.settings_status = null;
+                    draft.settings_layout_dirty = false;
                 },
                 .status => {
                     draft.status_value = null;
@@ -478,22 +509,10 @@ pub const Bank = struct {
 
     // Fixed, reviewed UI tree. Only the scalar changes; no script-provided
     // control IDs, callbacks, links, markup, paths or arbitrary layout.
-    fn updateScalarPanel(panel: *ui.Panel, title: []const u8, value: u32) bool {
-        var label: [48]u8 = undefined;
-        const line = std.fmt.bufPrint(&label, "Value / 数值: {d}", .{value}) catch return false;
-        var children = [_]ui.Node{ ui.text(title), ui.button("Run action / 运行此动作", run_command), ui.text(line) };
-        children[0].id = abi.view("shelf.lua.title");
-        children[1].id = abi.view("shelf.lua.button");
-        children[2].id = abi.view("shelf.lua.value");
-        var root = ui.node(ui.NodeKind.stack);
-        root.id = abi.view("shelf.lua.root");
-        ui.withChildren(&root, &children);
-        var tree = std.mem.zeroes(ui.Tree);
-        tree.size = @sizeOf(ui.Tree);
-        tree.root = &root;
-        tree.commands = &panel_commands;
-        tree.command_count = panel_commands.len;
-        panel.update(&tree) catch return false;
+    fn updateScalarPanel(panel: *ui.Panel, title: []const u8, value: ?u32, layout: layout_model.Layout) bool {
+        var frame: layout_model.Frame = undefined;
+        frame.build(title, run_command, value, layout);
+        panel.update(&frame.tree) catch return false;
         return true;
     }
 
@@ -509,15 +528,22 @@ pub const Bank = struct {
                 if (e.state != .live or self.generation != draft.generation) return false;
                 e.visible = visible;
             },
-            .panel => if (draft.panel_value) |value| {
-                // Copy table/ID before reentrant host update.
+            .panel => if (draft.panel_value != null or draft.panel_layout_dirty) {
                 var panel = e.native_panel orelse return false;
-                if (!updateScalarPanel(&panel, title, value)) return false;
+                const scalar = if (draft.panel_value != null) draft.panel_value else e.scalar;
+                if (!updateScalarPanel(&panel, title, scalar, draft.panel_layout)) return false;
+                if (e.state != .live or self.generation != draft.generation) return false;
+                e.layout = draft.panel_layout;
+                e.scalar = scalar;
             },
             .settings => {
-                if (draft.settings_value) |value| {
+                if (draft.settings_value != null or draft.settings_layout_dirty) {
                     var panel: ui.Panel = .{ .table = e.settings_model orelse return false, .id = e.settings_page };
-                    if (!updateScalarPanel(&panel, title, value)) return false;
+                    const scalar = if (draft.settings_value != null) draft.settings_value else e.scalar;
+                    if (!updateScalarPanel(&panel, title, scalar, draft.settings_layout)) return false;
+                    if (e.state != .live or self.generation != draft.generation) return false;
+                    e.layout = draft.settings_layout;
+                    e.scalar = scalar;
                 }
                 if (e.state != .live or self.generation != draft.generation) return false;
                 if (draft.settings_status) |status| {
@@ -582,7 +608,7 @@ pub const Bank = struct {
         }
         const e = self.allocate(kind, draft.digest, after) orelse return false;
         if (workerKind(kind)) |native_kind| {
-            if (!e.worker.register(host, native_kind, after, title, draft.value(kind))) {
+            if (!e.worker.register(host, native_kind, after, title, draft.value(kind), kind == .vfs and draft.vfs_writable)) {
                 e.state = .retired;
                 _ = closeEntry(e);
                 return false;
@@ -755,7 +781,12 @@ pub const Bank = struct {
             return false;
         }
         e.state = .live;
-        if (workerKind(kind) != null) e.worker.activate();
+        if (workerKind(kind) != null) {
+            if (!e.worker.activate()) {
+                _ = closeEntry(e);
+                return false;
+            }
+        }
         if (kind == .provider) {
             e.provider.active = true;
             if (!e.provider.refresh()) {
@@ -878,4 +909,16 @@ test "native UI updates are staged, digest scoped and discarded on close" {
     try std.testing.expect(!a.extra(.panel));
     try std.testing.expect(bank.retire(null));
     try std.testing.expect(!bank.canCommit(&a, 7));
+}
+
+test "writable VFS must be separately granted and configured before registration" {
+    var bank: Bank = .{};
+    var a = bank.begin(@splat(1), 7, plan.vfs_mount).?;
+    try std.testing.expect(bank.call(&a, 7, .{ .seq = 1, .method = "vfs.writable", .arg = 1 }) == null);
+    var b = bank.begin(@splat(2), 7, plan.vfs_mount | plan.vfs_write).?;
+    try std.testing.expect(bank.call(&b, 7, .{ .seq = 1, .method = "vfs.writable", .arg = 2 }) == null);
+    _ = bank.call(&b, 7, .{ .seq = 2, .method = "vfs.writable", .arg = 1 }).?;
+    _ = bank.call(&b, 7, .{ .seq = 3, .method = "vfs.open" }).?;
+    try std.testing.expect(b.vfs_writable);
+    try std.testing.expect(bank.call(&b, 7, .{ .seq = 4, .method = "vfs.writable", .arg = 0 }) == null);
 }

@@ -8,11 +8,39 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "../../extensions/smart-shelf/runtime_vfs_state.h"
+uint64_t shelf_vfs_writable_reserve(uint32_t);
+int shelf_vfs_writable_activate(uint64_t);
+void shelf_vfs_writable_drop(uint64_t);
+int shelf_vfs_writable_load(uint64_t,ShelfVfsState *);
+int shelf_vfs_writable_commit(uint64_t,uint64_t,const ShelfVfsFile *,int);
+int shelf_vfs_read_scalar(const unsigned char *,size_t,uint32_t *);
 int shelf_runtime_vfs_materialize(const unsigned char *,size_t,const unsigned char *,size_t,uint32_t (*)(void *),void *);
 int shelf_runtime_vfs_materialize_diagnostic(const unsigned char *,size_t,const unsigned char *,size_t,uint32_t (*)(void *),void *,const char **);
 int shelf_runtime_vfs_extract_items(const unsigned char *,size_t,uint32_t,uint32_t,uint32_t (*)(void *),void *);
 static uint32_t cancelled(void *p){return *(uint32_t *)p;}
+static int registry_fixture(void) {
+    uint64_t id[4]={0},replacement=0;ShelfVfsState state;int ok=0;
+    for(size_t i=0;i<4;i++){id[i]=shelf_vfs_writable_reserve((uint32_t)i);if(!id[i])goto done;}
+    if(shelf_vfs_writable_reserve(0)||shelf_vfs_writable_load(id[0],&state))goto done;
+    if(!shelf_vfs_writable_activate(id[0])||!shelf_vfs_writable_load(id[0],&state)||state.current.value!=0)goto done;
+    ShelfVfsFile next=state.current;next.value=42;
+    if(!shelf_vfs_writable_commit(id[0],state.revision,&next,0)||shelf_vfs_writable_commit(id[0],state.revision,&next,0))goto done;
+    if(!shelf_vfs_writable_load(id[0],&state)||state.current.value!=42||!state.has_undo)goto done;
+    if(!shelf_vfs_writable_commit(id[0],state.revision,&state.undo,1))goto done;
+    shelf_vfs_writable_drop(id[0]);
+    replacement=shelf_vfs_writable_reserve(99);
+    if(!replacement||replacement<=id[0]||!shelf_vfs_writable_activate(replacement))goto done;
+    if(shelf_vfs_writable_load(id[0],&state)||shelf_vfs_writable_commit(id[0],1,&next,0))goto done;
+    if(!shelf_vfs_writable_load(replacement,&state)||state.current.value!=99)goto done;
+    ok=1;
+done:
+    for(size_t i=0;i<4;i++)shelf_vfs_writable_drop(id[i]);
+    shelf_vfs_writable_drop(replacement);
+    return ok;
+}
 int main(void) {
+    if(!registry_fixture()){fputs("writable VFS registry fixture failed\n",stderr);return 19;}
     WCHAR dir[MAX_PATH],file[MAX_PATH];unsigned char utf8[4*MAX_PATH],data[16];
     DWORD n=GetTempPathW(MAX_PATH,dir);
     if(!n||n>=MAX_PATH||!GetTempFileNameW(dir,L"svf",0,file))return 1;
@@ -24,6 +52,8 @@ int main(void) {
     if(!shelf_runtime_vfs_materialize_diagnostic(utf8,(size_t)len-1,payload,3,cancelled,&stop,&stage)){
         fprintf(stderr,"VFS materialize failed: stage=%s win32=%lu\n",stage,(unsigned long)GetLastError());result=4;goto done;
     }
+    uint32_t scalar=0;
+    if(!shelf_vfs_read_scalar(utf8,(size_t)len-1,&scalar)||scalar!=42){result=20;goto done;}
     if(shelf_runtime_vfs_materialize(utf8,(size_t)len-1,other,3,cancelled,&stop)){result=5;goto done;}
     HANDLE h=CreateFileW(file,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
     if(h==INVALID_HANDLE_VALUE){result=6;goto done;}

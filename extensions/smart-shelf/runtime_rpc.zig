@@ -129,3 +129,28 @@ test "RPC scalar arguments are canonical uint32 and cannot smuggle additional fi
         try std.testing.expect(Request.parse(line) == null);
     }
 }
+
+test "RPC parser and mailbox repeated malformed input and reset" {
+    var box: Mailbox = .{};
+    var reply: Reply = undefined;
+    var seed: u32 = 0x6a09e667;
+    for (0..4096) |_| {
+        seed = seed *% 1664525 +% 1013904223;
+        var bytes: [128]u8 = @splat(0);
+        const len: usize = @intCast(seed % @as(u32, bytes.len));
+        for (bytes[0..len]) |*byte| {
+            seed = seed *% 1664525 +% 1013904223;
+            byte.* = @truncate(seed >> 24);
+        }
+        // Every malformed input has a forbidden NUL prefix.
+        bytes[0] = 0;
+        try std.testing.expect(Request.parse(bytes[0..len]) == null);
+        try std.testing.expectEqual(@as(c_int, -1), box.poll(bytes[0..len], &reply));
+        const valid = "PULSE-RPC/1 1 tray.count\n";
+        try std.testing.expectEqual(@as(c_int, 0), box.poll(valid, &reply));
+        box.respond(box.take().?, .{ seed, 0, 0 });
+        try std.testing.expectEqual(@as(c_int, 1), box.poll(valid, &reply));
+        try std.testing.expectEqual(seed, reply[2]);
+        box.reset();
+    }
+}

@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 
 ALLOWED = frozenset(("copy.path", "copy.name", "select.next", "refresh.none", "reveal.path", "search.name"))
-SDK3_CAPABILITIES = frozenset(("storage.session", "events.tray", "storage.persist", "commands.register", "ui.panel", "ui.settings", "ui.statusbar", "ui.data", "file.read", "preview.register", "columns.register", "badges.register", "vfs.mount"))
+SDK3_CAPABILITIES = frozenset(("storage.session", "events.tray", "storage.persist", "commands.register", "ui.panel", "ui.settings", "ui.statusbar", "ui.data", "file.read", "preview.register", "columns.register", "badges.register", "vfs.mount", "vfs.write"))
 MAX_RECORD = 4096
 
 
@@ -43,6 +43,7 @@ def assemble(source: bytes, action_id: str, revision: int, title: str,
     listeners = [item for item in items if sdk == 3 and re.fullmatch(r"peer\.listen\.[a-z][a-z0-9_]{0,31}", item)]
     peers = [item for item in items if sdk == 3 and re.fullmatch(r"peer\.connect\.[a-z][a-z0-9_]{0,31}", item)]
     if (len(items) != len(set(items)) or len(network) > 1 or len(listeners) > 1 or len(peers) > 1
+            or ("vfs.write" in items and "vfs.mount" not in items)
             or not set(items) <= admitted | set(network) | set(listeners) | set(peers)):
         raise ValueError("invalid or duplicate permission")
     if not re.fullmatch(r"[0-9a-f]{64}", worker_sha256):

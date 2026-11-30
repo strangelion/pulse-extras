@@ -20,7 +20,7 @@ class RuntimeAuthorTests(unittest.TestCase):
 
     def test_network_and_file_permissions(self):
         args = (b"return sdk.plan()", "user.net", 1, "Network", "Demo", "Tray", "none")
-        for permission in ("ui.data", "file.read", "network.https.example.com", "peer.listen.shelf", "peer.connect.share", "preview.register", "columns.register", "badges.register", "vfs.mount"):
+        for permission in ("ui.data", "file.read", "network.https.example.com", "peer.listen.shelf", "peer.connect.share", "preview.register", "columns.register", "badges.register", "vfs.mount", "vfs.mount,vfs.write"):
             with self.assertRaises(ValueError):
                 assemble(*args, permission, "a" * 64, sdk=2)
             self.assertIn(permission.encode(), assemble(*args, permission, "a" * 64, sdk=3))

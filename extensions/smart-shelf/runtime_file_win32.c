@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "runtime_file_policy.h"
+#include "runtime_vfs_state.h"
 #define BAD_ATTR (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|0x00040000u|0x00400000u)
 static int verify_path(HANDLE h,const WCHAR *expected) {
     WCHAR resolved[512];
@@ -204,4 +205,51 @@ done:
     }
     while(count)CloseHandle(parents[--count]);
     return ok;
+}
+
+/* A DLL-scoped, bounded registry with never-reused mount IDs. Worker
+ * callbacks copy state under the lock; no native or host call runs locked.
+ * Revocation immediately removes the key, including in-flight CAS writes. */
+typedef struct {uint64_t id;int active;ShelfVfsState state;} ShelfWritableMount;
+static SRWLOCK writable_lock=SRWLOCK_INIT;
+static ShelfWritableMount writable_mounts[4];
+static uint64_t writable_next;
+static ShelfWritableMount *writable_find(uint64_t id) {
+    if(id)for(size_t i=0;i<4;i++)if(writable_mounts[i].id==id)return &writable_mounts[i];
+    return NULL;
+}
+uint64_t shelf_vfs_writable_reserve(uint32_t value) {
+    uint64_t id=0;AcquireSRWLockExclusive(&writable_lock);
+    if(writable_next!=UINT64_MAX)for(size_t i=0;i<4;i++)if(!writable_mounts[i].id){
+        ShelfWritableMount *m=&writable_mounts[i];id=++writable_next;m->id=id;m->active=0;
+        shelf_vfs_init(&m->state,value);break;
+    }
+    ReleaseSRWLockExclusive(&writable_lock);return id;
+}
+int shelf_vfs_writable_activate(uint64_t id) {
+    AcquireSRWLockExclusive(&writable_lock);ShelfWritableMount *m=writable_find(id);
+    if(m)m->active=1;int ok=m!=NULL;ReleaseSRWLockExclusive(&writable_lock);return ok;
+}
+void shelf_vfs_writable_drop(uint64_t id) {
+    AcquireSRWLockExclusive(&writable_lock);ShelfWritableMount *m=writable_find(id);
+    if(m)SecureZeroMemory(m,sizeof(*m));ReleaseSRWLockExclusive(&writable_lock);
+}
+int shelf_vfs_writable_load(uint64_t id,ShelfVfsState *out) {
+    if(!out)return 0;
+    AcquireSRWLockShared(&writable_lock);ShelfWritableMount *m=writable_find(id);
+    int ok=m&&m->active;if(ok)*out=m->state;else memset(out,0,sizeof(*out));
+    ReleaseSRWLockShared(&writable_lock);return ok;
+}
+int shelf_vfs_writable_commit(uint64_t id,uint64_t expected,const ShelfVfsFile *next,int restore) {
+    AcquireSRWLockExclusive(&writable_lock);ShelfWritableMount *m=writable_find(id);
+    int ok=m&&m->active&&shelf_vfs_commit(&m->state,expected,next,restore);
+    ReleaseSRWLockExclusive(&writable_lock);return ok;
+}
+int shelf_vfs_read_scalar(const unsigned char *path,size_t len,uint32_t *out) {
+    if(!path||!out)return 0;
+    if(len>4&&memcmp(path,"\\\\?\\",4)==0){path+=4;len-=4;}
+    unsigned char *buf=HeapAlloc(GetProcessHeap(),0,SHELF_FILE_MAX);
+    if(!buf)return 0;
+    size_t got=0;int ok=shelf_runtime_file_read(path,len,buf,SHELF_FILE_MAX,&got)&&shelf_vfs_scalar(buf,got,out);
+    SecureZeroMemory(buf,SHELF_FILE_MAX);HeapFree(GetProcessHeap(),0,buf);return ok;
 }

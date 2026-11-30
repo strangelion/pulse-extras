@@ -244,7 +244,7 @@ digest-bound and provisional until successful worker exit and terminal admission
 | vfs.open / vfs.handle / vfs.close | none / none / own handle | Register, retrieve, retire a native read-only metadata mount |
 | vfs.refresh / vfs.navigate | own handle | Invalidate own root / open own root in a new tab |
 
-VFS exposes a root with one read-only directory named `value-N` and one `value.txt` containing the decimal scalar plus newline. Listing, stat and single-file extraction are real native operations. The host supplies the extraction destination; Lua cannot supply a destination path. Windows accepts only a new ordinary fixed-drive file with verified non-reparse ancestors, refuses overwrite and attempts handle-based cleanup on failure. `extract_items` accepts either or both distinct root siblings in an existing host-owned destination directory, creates only new entries, rejects unknown/duplicate/traversal paths and reports failure. On file failure it attempts handle-based removal of the newly created empty directory; host retains responsibility for temporary-output cleanup if removal fails. `modify` is not advertised: it requires a separate writable transactional mount and undo contract.
+VFS exposes a root with one read-only directory named `value-N` and one `value.txt` containing the decimal scalar plus newline. Listing, stat and single-file extraction are real native operations. The host supplies the extraction destination; Lua cannot supply a destination path. Windows accepts only a new ordinary fixed-drive file with verified non-reparse ancestors, refuses overwrite and attempts handle-based cleanup on failure. `extract_items` accepts either or both distinct root siblings in an existing host-owned destination directory, creates only new entries, rejects unknown/duplicate/traversal paths and reports failure. On file failure it attempts handle-based removal of the newly created empty directory; host retains responsibility for temporary-output cleanup if removal fails. Default read-only mounts still never advertise modify. A separately approved writable mount is described below.
 Registering does not automatically navigate. Configuration is immutable for
 a registration; close and register a new handle in a later invocation to change it.
 
@@ -275,6 +275,39 @@ local handle = assert(sdk.call("vfs.open"))
 assert(sdk.call("vfs.navigate", handle))
 return sdk.plan()
 ```
+
+## Writable scalar mount and bounded declarative layouts
+
+A definition must declare both `vfs.mount,vfs.write`. Before `vfs.open`,
+call `sdk.call("vfs.writable", 1)`; default is read-only. The writable mount
+initially exposes one virtual `value.txt` file. PUT imports a host-selected
+ordinary local text file containing one canonical uint32 (optional LF/CRLF);
+DELETE and RENAME affect only this virtual file; RESTORE undoes the last
+successful transaction once. Names are restricted to `value.txt` or
+`value-<lowercase letters/digits/underscore>.txt` (max 31 bytes). At most
+four changes per transaction and one file per mount. Concurrent transactions
+use a revision CAS; cancellation, invalid changes, stale version and retired
+mount refuse the entire state change. The four-entry DLL registry uses
+nonreused identifiers, a short lock, and copies state before filesystem or
+host work. No owner userdata is dereferenced by VFS worker callbacks.
+Contents are volatile; no direct write to imported sources or arbitrary
+host paths. Export uses the existing CREATE_NEW no-overwrite broker.
+
+Panel/settings layouts may be configured after their own open:
+`panel.layout` / `settings.layout` (0 stack, 1 two-column grid),
+`panel.cell.0` through `panel.cell.3` and corresponding settings methods.
+Each uint32 packs type in the high two bits and data in low 30 bits:
+0 removes cell; 1 text; 2 badge; 3 progress (0–100 only).
+Stable native IDs, four cells max, fixed reviewed title and Run button,
+no script-supplied callbacks or URLs. This is a bounded declarative subset,
+not arbitrary native UI markup. Updates are staged and committed only after
+terminal admission.
+
+Example: `assert(sdk.call("panel.open")); assert(sdk.call("panel.layout",1));
+assert(sdk.call("panel.cell.0",0x40000000+42));
+assert(sdk.call("panel.cell.1",0xc0000000+75)); return sdk.plan()`.
+See generated SDK-METHOD-REFERENCE.md for every pinned method's explicit
+coverage classification. Unmapped methods are denied, not silently routed.
 
 ## Remaining S3 work — not implemented by interface probes
 

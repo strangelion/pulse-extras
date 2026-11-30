@@ -11,6 +11,7 @@ const raw = @import("pulse_raw");
 const abi = @import("pulse_abi");
 const host_mod = @import("pulse_host");
 const ui = @import("pulse_ui_model");
+const writable = @import("runtime_vfs_writable.zig");
 
 pub const Kind = enum { preview, column, badge, vfs };
 pub const default_limit: u32 = 1024 * 1024;
@@ -28,8 +29,9 @@ pub const Native = struct {
     unresolved: bool = false,
     active: std.atomic.Value(bool) = .init(false),
     value: u32 = 0,
+    writable_id: u64 = 0,
 
-    pub fn register(self: *Native, host: host_mod.Host, kind: Kind, logical: u32, title: []const u8, value: u32) bool {
+    pub fn register(self: *Native, host: host_mod.Host, kind: Kind, logical: u32, title: []const u8, value: u32, write_enabled: bool) bool {
         if (self.id != 0 or self.unresolved or logical == 0) return false;
         self.value = value;
         var name_buf: [64]u8 = undefined;
@@ -78,7 +80,11 @@ pub const Native = struct {
                 const t = host.sdk(.vfs_v1) catch return false;
                 const create = t.register_mount orelse return false;
                 if (t.unregister_mount == null or t.invalidate_path == null or t.open_path == null) return false;
-                const name = std.fmt.bufPrint(&name_buf, "shelf-{d}-{d}", .{ logical, value }) catch return false;
+                if (write_enabled) {
+                    self.writable_id = writable.reserve(value);
+                    if (self.writable_id == 0) return false;
+                }
+                const name = if (write_enabled) std.fmt.bufPrint(&name_buf, "shelf-write-{d}", .{self.writable_id}) catch return false else std.fmt.bufPrint(&name_buf, "shelf-{d}-{d}", .{ logical, value }) catch return false;
                 self.table = .{ .vfs = t };
                 var desc = std.mem.zeroes(raw.PulseVfsMountDesc);
                 desc.size = @sizeOf(raw.PulseVfsMountDesc);
@@ -89,8 +95,16 @@ pub const Native = struct {
                 desc.stat = &stat;
                 desc.extract_file = &extractFile;
                 desc.extract_items = &extractItems;
-                // No modify capability, no pointer to an Instance or
-                // slot. A retired callback can only read its own mount ID.
+                if (write_enabled) {
+                    desc.capabilities = @intCast(raw.PULSE_VFS_CAP_LIST_DIR | raw.PULSE_VFS_CAP_STAT | raw.PULSE_VFS_CAP_EXTRACT_FILE | raw.PULSE_VFS_CAP_EXTRACT_ITEMS | raw.PULSE_VFS_CAP_MODIFY);
+                    desc.list_dir = &writable.listDir;
+                    desc.stat = &writable.stat;
+                    desc.extract_file = &writable.extractFile;
+                    desc.extract_items = &writable.extractItems;
+                    desc.modify = &writable.modify;
+                }
+                // No Instance pointer; writable callbacks resolve a nonreused
+                // DLL-scoped registry key, revoked before native unregister.
                 break :blk create(t.context, &desc, &id);
             },
         };
@@ -103,12 +117,19 @@ pub const Native = struct {
         return true;
     }
 
-    pub fn activate(self: *Native) void {
-        if (self.id != 0 and !self.unresolved) self.active.store(true, .release);
+    pub fn activate(self: *Native) bool {
+        if (self.id == 0 or self.unresolved) return false;
+        if (self.writable_id != 0 and !writable.activate(self.writable_id)) return false;
+        self.active.store(true, .release);
+        return true;
     }
 
     pub fn pause(self: *Native) void {
         self.active.store(false, .release);
+        if (self.writable_id != 0) {
+            writable.drop(self.writable_id);
+            self.writable_id = 0;
+        }
     }
 
     pub fn retire(self: *Native) bool {
@@ -378,7 +399,7 @@ test "preview callback never publishes after cancellation or retirement; busy re
     table.context = &fixture;
     table.unregister_provider = &Fixture.remove;
     var provider: Native = .{ .table = .{ .preview = table }, .id = 9 };
-    provider.activate();
+    try std.testing.expect(provider.activate());
     var req = std.mem.zeroes(raw.PulsePreviewRequest);
     req.size = @sizeOf(raw.PulsePreviewRequest);
     req.context = &fixture;
@@ -401,7 +422,7 @@ test "preview callback never publishes after cancellation or retirement; busy re
 test "column and badge use only bounded host metadata" {
     var fixture: Fixture = .{};
     var provider: Native = .{ .id = 9, .value = 10 };
-    provider.activate();
+    try std.testing.expect(provider.activate());
     var item = std.mem.zeroes(raw.PulseColumnItem);
     item.size = @sizeOf(raw.PulseColumnItem);
     item.size_bytes = 42;
