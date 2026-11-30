@@ -12,11 +12,20 @@
 #define PULSE_BATCH_MAX_REFS 262144u
 #define PULSE_BATCH_TILE_LIMIT 256u
 #define PULSE_BATCH_MAX_TILES 16384u
+/* UV fields describe atlas region for SPRITE/MASK, local endpoints
+ * (x0,y0,x1,y1) for SEGMENT, and the bottom color in u for GRADIENT.
+ * radius is corner radius, or half stroke width for SEGMENT.
+ * aux is the inward stroke width for OUTLINE. */
+typedef enum {
+    PULSE_BATCH_SOLID=0,PULSE_BATCH_SPRITE=1,PULSE_BATCH_MASK=2,
+    PULSE_BATCH_ELLIPSE=3,PULSE_BATCH_OUTLINE=4,
+    PULSE_BATCH_SEGMENT=5,PULSE_BATCH_GRADIENT=6
+} PulseBatchKind;
 typedef struct {
     int32_t x,y,w,h;
     int32_t clip_left,clip_top,clip_right,clip_bottom;
     uint32_t u,v,uw,vh;
-    uint32_t color,radius,kind,reserved;
+    uint32_t color,radius,kind,aux;
 } PulseBatchItem;
 _Static_assert(sizeof(PulseBatchItem)==64,"batch item ABI");
 typedef struct {uint32_t w,h,aw,ah,count,tiles_x,tiles_y,clear;} PulseBatchConfig;
@@ -26,6 +35,11 @@ typedef struct {uint32_t x,y,w,h;} PulseBatchRegion;
 /* Simple bounded row allocator; reset/rebuild explicitly. A one-pixel
  * guard separates allocations; shader also clamps filtering to region. */
 int pulse_batch_atlas_alloc(PulseBatchAtlas *a,uint32_t w,uint32_t h,PulseBatchRegion *out);
+/* Copy caller-rasterized grayscale coverage (glyphs or vector paths) to
+ * a region as premultiplied white. No shaping, font IO or path parsing.
+ * Strides/capacities are explicit. Caller must synchronize atlas writes. */
+int pulse_batch_atlas_mask(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
+    PulseBatchRegion region,const uint8_t *mask,size_t bytes,uint32_t stride);
 /* words: tiles+1 prefix offsets followed by ordered item indices.
  * scratch: tiles uint32_t counters, caller-provided, no allocations.
  * Returns used word count, 0 on invalid or over-budget scene. */

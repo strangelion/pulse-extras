@@ -113,3 +113,5 @@ Require full bidirectional D3D11/Vulkan lens fixture on a physical compatible de
 - Other consumers: migrate as a single integration milestone, profile memory/latency and stress under real workloads; no claim of universal frontend renderer yet.
 
 Common 2D batch: require verified ordered premultiplied compositing, clipped atlas sprites, rounded edge and empty clear; reject overflow without GPU submission. Linux fixture exercises 100 visible synthetic sprites in one dispatch, not 100 independently managed desktop pets. Physical profiling, text/path support and actual integration remain within the two existing milestones.
+
+Batch primitives and presenter: verify grayscale mask upload with padded stride and invalid bounds, antialiased geometry, clip/tint/gradient, hidden DComp commit on compatible hardware, then actual visible window and fallback in application integration. Caller retains ownership of arbitrary text shaping/path generation. No extra stage beyond current two milestones.

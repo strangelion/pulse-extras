@@ -74,6 +74,30 @@ static void batch_fixture(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     CHECK(pixels[2*103+6]==0xff80007fu);
     CHECK(pixels[9*103+9]==0&&pixels[101*103+101]==0xffffffffu);
     CHECK((pixels[100*103+100]>>24)>0&&(pixels[100*103+100]>>24)<255);
+    /* Coverage masks can originate from shaped glyphs or rasterized
+       paths. Use nontrivial stride and verify no neighboring atlas bleed. */
+    uint8_t mask[6]={0,128,99,255,64,99};
+    PulseBatchRegion glyph={5,0,2,2};
+    CHECK(!pulse_batch_atlas_mask(tex,256,16,16,glyph,mask,4,3));
+    CHECK(pulse_batch_atlas_mask(tex,256,16,16,glyph,mask,sizeof(mask),3));
+    CHECK(tex[5]==0&&tex[6]==0x80808080u&&tex[21]==0xffffffffu&&tex[22]==0x40404040u&&tex[7]==0xff00ff00u);
+    c.count=5;
+    p[0]=(PulseBatchItem){.x=0,.y=0,.w=2,.h=2,.clip_right=103,.clip_bottom=103,
+        .u=5,.uw=2,.vh=2,.color=0xffff0000u,.kind=PULSE_BATCH_MASK};
+    p[1]=(PulseBatchItem){.x=10,.y=0,.w=11,.h=11,.clip_right=103,.clip_bottom=103,.color=0xffffffffu,.kind=PULSE_BATCH_ELLIPSE};
+    p[2]=(PulseBatchItem){.x=30,.y=0,.w=11,.h=11,.clip_right=103,.clip_bottom=103,.color=0xff00ff00u,.radius=3,.kind=PULSE_BATCH_OUTLINE,.aux=2};
+    p[3]=(PulseBatchItem){.x=50,.y=0,.w=11,.h=11,.clip_right=103,.clip_bottom=103,
+        .u=2,.v=2,.uw=8,.vh=8,.color=0xff0000ffu,.radius=1,.kind=PULSE_BATCH_SEGMENT};
+    p[4]=(PulseBatchItem){.x=70,.y=0,.w=10,.h=10,.clip_right=103,.clip_bottom=103,
+        .u=0xff0000ffu,.color=0xffff0000u,.kind=PULSE_BATCH_GRADIENT};
+    words=pulse_batch_build(c,p,bins.mapped,4096,scratch,169);CHECK(words>170);
+    OK(pulse_vk_batch_submit(&b,c,words,atlas.buffer,16u*16u*4u,items.buffer,4096u*sizeof(*p),bins.buffer,4096u*4u,out.buffer,103u*103u*4u));
+    OK(vkWaitForFences(device,1,&b.fence,VK_TRUE,5000000000ull));OK(pulse_vk_compute_poll(&b));
+    CHECK(pixels[0]==0&&pixels[1]==0x80800000u&&pixels[103]==0xffff0000u&&pixels[104]==0x40400000u);
+    CHECK(pixels[5*103+15]==0xffffffffu&&pixels[10]==0);
+    CHECK(pixels[35]==0xff00ff00u&&pixels[5*103+35]==0);
+    CHECK(pixels[5*103+55]==0xff0000ffu&&pixels[50]==0);
+    CHECK(((pixels[70]>>16)&255u)>220u&&(pixels[9*103+70]&255u)>220u);
     c.count=257;
     for(unsigned i=0;i<c.count;i++)p[i]=p[0];
     CHECK(!pulse_batch_build(c,p,bins.mapped,4096,scratch,169));
@@ -84,7 +108,7 @@ static void batch_fixture(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     CHECK(pixels[0]==0x80201008u&&pixels[103u*103u-1]==0x80201008u);
     OK(pulse_vk_compute_destroy(&b));
     free_buffer(device,out);free_buffer(device,bins);free_buffer(device,items);free_buffer(device,atlas);
-    puts("Vulkan batch2d: 100 atlas sprites, ordered blending, clipping, rounded edge, empty clear and tile budget verified");
+    puts("Vulkan batch2d: 100 atlas sprites, ordered blending, clipping, rounded edge, masks, ellipse, outline, segment, gradient, empty clear and tile budget verified");
 }
 int main(int argc,char **argv){
     CHECK(argc==3);

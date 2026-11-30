@@ -39,17 +39,31 @@ void main(){
             if(any(lessThan(local,vec2(0)))||any(greaterThanEqual(local,extent)))continue;
             float r=min(float(item.style.y),min(extent.x,extent.y)*.5);
             float coverage=1;
-            if(r>0){
+            uint kind=item.style.z;
+            if(kind==3){
+                vec2 half_size=extent*.5, q=(local-half_size)/half_size;
+                float k=length(q);
+                float sd=(k-1)*min(half_size.x,half_size.y);
+                coverage=clamp(.5-sd,0,1);
+            }else if(kind==5){
+                vec2 a=vec2(item.uv.xy),v=vec2(item.uv.zw)-a;
+                float t=clamp(dot(local-a,v)/max(dot(v,v),.0001),0,1);
+                coverage=clamp(.5+float(item.style.y)-length(local-a-v*t),0,1);
+            }else if(r>0||kind==4){
                 vec2 q=abs(local-extent*.5)-(extent*.5-r);
                 float sd=length(max(q,vec2(0)))+min(max(q.x,q.y),0)-r;
                 coverage=clamp(.5-sd,0,1);
+                if(kind==4)coverage=max(0,coverage-clamp(.5-sd-float(item.style.w),0,1));
             }
             vec4 source=premul(item.style.x);
-            if(item.style.z==1&&all(greaterThan(item.uv.zw,uvec2(0)))&&
-               all(lessThanEqual(item.uv.zw,c.size.zw))&&all(lessThanEqual(item.uv.xy,c.size.zw-item.uv.zw))){
+            if(kind==1||kind==2){
+                if(!all(greaterThan(item.uv.zw,uvec2(0)))||
+                   !all(lessThanEqual(item.uv.zw,c.size.zw))||!all(lessThanEqual(item.uv.xy,c.size.zw-item.uv.zw)))continue;
                 vec4 sample_color=sample_atlas(local/extent,item.uv);
-                source*=sample_color;
-            }
+                source*=kind==2?vec4(sample_color.a):sample_color;
+            }else if(kind==6){
+                source=mix(source,premul(item.uv.x),clamp(local.y/extent.y,0,1));
+            }else if(kind>6)continue;
             source*=coverage;
             color=source+color*(1-source.a);
         }

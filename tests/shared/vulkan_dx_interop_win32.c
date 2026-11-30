@@ -2,7 +2,7 @@
  * code maps a D3D staging texture. Missing ICD/LUID/extensions is a
  * documented skip; failure after matching capabilities is a hard error. */
 #include "../../shared/render/vulkan/interop_win32.h"
-#include "../../shared/render/vulkan/session_win32.h"
+#include "../../shared/render/vulkan/present_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
@@ -92,6 +92,8 @@ int main(int argc,char **argv){
         ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
     }
     puts("PASS: same-LUID BGRA8 external memory, Vulkan buffer-to-image copy, keyed mutex 0->1->0, two D3D readbacks");
+    /* Exercise actual HWND presenter on compatible hardware. The
+       original group owns a separate instance; use its queue below. */
     read->lpVtbl->Release(read);OK(pulse_vk_dx_destroy(&b));
     UnmapMemory(device,mem);DestroyBuffer(device,source,NULL);FreeMemory(device,mem,NULL);
     DestroyDevice(device,NULL);
@@ -147,6 +149,48 @@ int main(int argc,char **argv){
     while((r=pulse_vk_session_close(&session))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
     OK(r);CHECK(!group.clients&&!group.reserved);
     read->lpVtbl->Release(read);ramp_texture->lpVtbl->Release(ramp_texture);result_texture->lpVtbl->Release(result_texture);
+    HMODULE dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(dcomp){
+        typedef HRESULT (WINAPI *CompCreate)(IDXGIDevice *,REFIID,void **);
+        CompCreate make=(CompCreate)(void *)GetProcAddress(dcomp,"DCompositionCreateDevice");
+        static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
+        static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
+        IDXGIDevice *dxgi=NULL;PulseCompDevice *comp=NULL;
+        if(make&&SUCCEEDED(d3d->lpVtbl->QueryInterface(d3d,&dxgi_iid,(void **)&dxgi))&&
+            SUCCEEDED(make(dxgi,&comp_iid,(void **)&comp))){
+            HWND window=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOOLWINDOW,L"STATIC",L"Vulkan fixture",
+                WS_POPUP,0,0,64,64,NULL,NULL,NULL,NULL);
+            CHECK(window);
+            PulseVkPresent presenter={0};OK(pulse_vk_present_open(&presenter,&group,comp,window,64,64));
+            VkBuffer frame;VkDeviceMemory fm;void *data=NULL;
+            OK(group.CreateBuffer(group.device,&bi,NULL,&frame));
+            group.GetBufferMemoryRequirements(group.device,frame,&req);
+            type=UINT32_MAX;
+            for(uint32_t i=0;i<group.memory.memoryTypeCount;i++)
+                if((req.memoryTypeBits&(1u<<i))&&(group.memory.memoryTypes[i].propertyFlags&
+                   (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))==
+                   (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)){type=i;break;}
+            CHECK(type!=UINT32_MAX&&req.size<=16u*1024u*1024u);
+            mi.allocationSize=req.size;mi.memoryTypeIndex=type;
+            OK(group.AllocateMemory(group.device,&mi,NULL,&fm));OK(group.BindBufferMemory(group.device,frame,fm,0));
+            PFN_vkMapMemory map_frame=(PFN_vkMapMemory)group.get(group.device,"vkMapMemory");
+            PFN_vkUnmapMemory unmap_frame=(PFN_vkUnmapMemory)group.get(group.device,"vkUnmapMemory");
+            CHECK(map_frame&&unmap_frame);OK(map_frame(group.device,fm,0,bi.size,0,&data));
+            for(unsigned i=0;i<64u*64u;i++)((uint32_t *)data)[i]=0xff4477aau;
+            unmap_frame(group.device,fm);
+            OK(pulse_vk_present_submit(&presenter,frame,bi.size));
+            CHECK(pulse_vk_present_submit(&presenter,frame,bi.size)==VK_NOT_READY);
+            start=GetTickCount64();
+            while((r=pulse_vk_present_poll(&presenter))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+            OK(r);CHECK(presenter.frames==1&&presenter.presenter.rooted);
+            OK(pulse_vk_present_close(&presenter));CHECK(!group.clients&&!group.reserved);
+            group.DestroyBuffer(group.device,frame,NULL);group.FreeMemory(group.device,fm,NULL);
+            DestroyWindow(window);comp->lpVtbl->Release(comp);
+            puts("PASS: Vulkan buffer -> DComp HWND committed (hidden fixture)");
+        }else puts("SKIP: DirectComposition unavailable");
+        if(dxgi)dxgi->lpVtbl->Release(dxgi);
+        FreeLibrary(dcomp);
+    }else puts("SKIP: DirectComposition DLL unavailable");
     OK(pulse_vk_session_device_close(&group));
     puts("PASS: public Vulkan session; two frames, shared device budget, pending-close drain and verified distortion");
 

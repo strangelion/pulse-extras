@@ -13,16 +13,30 @@ int pulse_batch_atlas_alloc(PulseBatchAtlas *a,uint32_t w,uint32_t h,PulseBatchR
     b.x+=w+1;if(h+1>b.row)b.row=h+1;
     *a=b;return 1;
 }
+int pulse_batch_atlas_mask(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
+    PulseBatchRegion r,const uint8_t *mask,size_t bytes,uint32_t stride){
+    if(!atlas||!mask||!dimensions(aw,ah)||pixels<(size_t)aw*ah||
+       !r.w||!r.h||r.w>aw||r.h>ah||r.x>aw-r.w||r.y>ah-r.h||
+       stride<r.w||stride>65536u||(uint64_t)(r.h-1u)*stride+r.w>bytes)return 0;
+    for(uint32_t y=0;y<r.h;y++)for(uint32_t x=0;x<r.w;x++){
+        uint32_t v=mask[(size_t)y*stride+x];
+        atlas[(size_t)(r.y+y)*aw+r.x+x]=v*0x01010101u;
+    }
+    return 1;
+}
 static int config_valid(PulseBatchConfig c){
     return dimensions(c.w,c.h)&&dimensions(c.aw,c.ah)&&c.count<=PULSE_BATCH_MAX_ITEMS&&
         c.tiles_x==(c.w+7u)/8u&&c.tiles_y==(c.h+7u)/8u&&c.tiles_x*c.tiles_y<=PULSE_BATCH_MAX_TILES;
 }
 typedef struct {uint32_t x0,y0,x1,y1;} Tiles;
 static int item_tiles(PulseBatchConfig c,const PulseBatchItem *p,Tiles *t){
-    if(p->kind>1||p->reserved||p->x<-32768||p->x>32768||p->y<-32768||p->y>32768||
+    if(p->kind>PULSE_BATCH_GRADIENT||(p->kind!=PULSE_BATCH_OUTLINE&&p->aux)||p->x<-32768||p->x>32768||p->y<-32768||p->y>32768||
        p->w<=0||p->w>2048||p->h<=0||p->h>2048||p->radius>1024||
        p->clip_left>p->clip_right||p->clip_top>p->clip_bottom)return 0;
-    if(p->kind==1&&(!p->uw||!p->vh||p->uw>c.aw||p->vh>c.ah||p->u>c.aw-p->uw||p->v>c.ah-p->vh))return 0;
+    if((p->kind==PULSE_BATCH_SPRITE||p->kind==PULSE_BATCH_MASK)&&(!p->uw||!p->vh||p->uw>c.aw||p->vh>c.ah||p->u>c.aw-p->uw||p->v>c.ah-p->vh))return 0;
+    if(p->kind==PULSE_BATCH_OUTLINE&&(!p->aux||p->aux>1024))return 0;
+    if(p->kind==PULSE_BATCH_SEGMENT&&(!p->radius||p->u>(uint32_t)p->w||p->uw>(uint32_t)p->w||
+        p->v>(uint32_t)p->h||p->vh>(uint32_t)p->h))return 0;
     int32_t l=p->x>p->clip_left?p->x:p->clip_left,top=p->y>p->clip_top?p->y:p->clip_top;
     int32_t r=p->x+p->w<p->clip_right?p->x+p->w:p->clip_right,b=p->y+p->h<p->clip_bottom?p->y+p->h:p->clip_bottom;
     if(l<0)l=0;
