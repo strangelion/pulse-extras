@@ -7,6 +7,7 @@
 #include "d2d_win32.h"
 #include "policy.h"
 #include "liquid_win32.h"
+#include "timing_win32.h"
 typedef HRESULT (WINAPI *ShelfD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *ShelfCompCreate)(IDXGIDevice *,REFIID,void **);
@@ -131,10 +132,16 @@ typedef struct {
     UINT width,height,scale,mip_supported,reserved;
     uint64_t texture_allocations,texture_reuses,surface_allocations,presentations;
     uint32_t private_texture,quality_seen,interval_ms;
-    PulseFrameBudget budget;
+    PulseFrameBudget budget,gpu_budget;
+    PulseGpuTiming timing;
+    uint32_t timing_epoch;
+    uint64_t last_frame_ms;
+    uint32_t timing_cold;
 } ShelfGpu;
 static inline void shelf_gpu_release(ShelfGpu *g) {
     int failed=g->presenter.failed||g->vector.failed;
+    if(g->timing.active)pulse_gpu_timing_finish(&g->timing,g->context,0);
+    pulse_gpu_timing_dispose(&g->timing);
     pulse_comp_detach(&g->presenter);
     pulse_liquid_dispose(&g->liquid);
     pulse_d2d_dispose(&g->vector);
@@ -181,8 +188,17 @@ static inline ShelfGpu *shelf_gpu_create(HWND w){return pulse_gpu_create(w,NULL)
 static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height,uint32_t quality) {
     if(!g->pool||g->pool->thread!=GetCurrentThreadId()||g->pool->active||g->presenter.failed||w<=0||h<=0||
        FAILED(g->device->lpVtbl->GetDeviceRemovedReason(g->device)))return 0;
-    if(g->quality_seen!=quality+1u){g->quality_seen=quality+1u;pulse_render_budget_reset(&g->budget);}
-    UINT q=pulse_render_budget_samples(g->budget,pulse_render_gpu_samples((uint32_t)w,(uint32_t)h,quality,g->mip_supported));
+    uint64_t now=GetTickCount64(),gpu_us=0;
+    if(g->quality_seen!=quality+1u||(g->last_frame_ms&&now-g->last_frame_ms>2000u)){
+        g->quality_seen=quality+1u;
+        ++g->timing_epoch;
+        pulse_render_budget_reset(&g->budget);pulse_render_budget_reset(&g->gpu_budget);
+    }
+    g->last_frame_ms=now;
+    if(pulse_gpu_timing_poll(&g->timing,g->context,g->timing_epoch,now,&gpu_us))
+        pulse_render_budget_note(&g->gpu_budget,gpu_us,g->interval_ms?g->interval_ms:16u);
+    UINT q=pulse_render_budget_samples(g->gpu_budget,pulse_render_budget_samples(g->budget,
+        pulse_render_gpu_samples((uint32_t)w,(uint32_t)h,quality,g->mip_supported)));
     if(!q)return 0;
     pulse_gpu_idle_trim(g->pool,GetTickCount64());
     PulseRenderCapacity capacity={0};uint32_t bytes=0;
@@ -203,7 +219,9 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
         if(!pulse_gpu_idle_evict_oldest(g->pool))return 0;
     g->pool->used=g->pool->used-g->reserved+bytes;g->reserved=bytes;
     UINT cw=capacity.width,ch=capacity.height;
+    g->timing_cold=0;
     if(!g->texture||g->width!=cw||g->height!=ch||g->scale!=q){
+        g->timing_cold=1;
         pulse_liquid_bitmap_release(&g->liquid);
         pulse_d2d_release_target(&g->vector);
         if(g->mip_view){g->mip_view->lpVtbl->Release(g->mip_view);g->mip_view=NULL;}
@@ -234,6 +252,7 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
         }
         g->width=cw;g->height=ch;g->scale=q;
     }
+    (void)pulse_gpu_timing_start(&g->timing,g->device,g->context,g->timing_epoch);
     if(pulse_liquid_enabled(g->presenter.window))
         (void)pulse_liquid_prepare(&g->liquid,g->presenter.window,g->device,g->context,w,h,roundness,quality);
     else if(g->liquid.dup||g->liquid.input)pulse_liquid_capture_release(&g->liquid);
@@ -257,6 +276,7 @@ static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
     if(!pulse_comp_present_mip(&g->presenter,g->device,g->context,source,cw,ch,mip))return 0;
     pulse_render_inc(&g->presentations);
     if(replaced)pulse_render_inc(&g->surface_allocations);
+    pulse_gpu_timing_finish(&g->timing,g->context,!g->timing_cold&&!replaced);
     g->pool->active=NULL;
     return 1;
 }

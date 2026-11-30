@@ -105,6 +105,13 @@ static inline uint32_t pulse_render_gpu_backing(uint32_t w,uint32_t h,uint32_t q
 static inline int pulse_render_pool_fits(uint32_t used,uint32_t old,uint32_t next,uint32_t limit) {
     return next&&old<=used&&(uint64_t)used-old+next<=limit;
 }
+/* Timestamp intervals exclude display scanout and DWM composition. */
+static inline uint64_t pulse_render_timestamp_us(uint64_t start,uint64_t end,uint64_t frequency,int disjoint){
+    if(disjoint||!frequency||end<=start)return 0;
+    double us=(double)(end-start)*1000000.0/(double)frequency;
+    if(us<1.0)return 1;
+    return us>1000000.0?1000000u:(uint64_t)us;
+}
 /* CPU submission time is a pressure proxy, not GPU completion or vsync.
  * A user quality setting is a ceiling. Sustained overload reduces it;
  * sustained headroom restores it. Ignore cold allocations in callers. */
@@ -158,6 +165,65 @@ static inline PulsePalette pulse_render_palette(uint32_t palette,uint32_t inheri
         {0x3d2b1b,0xe8ae58,0xfff4df},{0xf2eee6,0x416eaa,0x252a32}};
     if(!palette)palette=inherited==1?3:inherited==2?4:0;
     return colors[palette<=7?palette:0];
+}
+/* Continuous material parameters shared by all backends. No pixels or
+ * capture consent are retained here. Re-target from the sampled state. */
+typedef struct {
+    uint32_t base,accent,ink;
+    float top,bottom,edge,highlight,opacity,glow;
+} PulseMaterialVisual;
+typedef struct {
+    PulseMaterialVisual from,to;
+    uint64_t start;
+    uint32_t duration,initialized;
+} PulseMaterialTransition;
+static inline PulseMaterialVisual pulse_render_material(uint32_t palette,uint32_t inherited,uint32_t style){
+    PulsePalette p=pulse_render_palette(palette,inherited);
+    if(style==PULSE_MATERIAL_SYSTEM_ACRYLIC)style=PULSE_MATERIAL_ACRYLIC;
+    if(style==PULSE_MATERIAL_SYSTEM_GLASS||style==PULSE_MATERIAL_LIQUID)style=PULSE_MATERIAL_GLASS;
+    PulseMaterialVisual v={p.base,p.accent,p.ink,0,0,0,0,1,style!=PULSE_MATERIAL_MINIMAL?1.0f:0.0f};
+    if(style>=PULSE_MATERIAL_GRADIENT&&style<=PULSE_MATERIAL_ACRYLIC){
+        v.top=style==PULSE_MATERIAL_GLASS?.32f:style==PULSE_MATERIAL_ACRYLIC?.15f:.10f;
+        v.bottom=style==PULSE_MATERIAL_GLASS?.28f:.16f;
+    }
+    if(style>=PULSE_MATERIAL_OUTLINE&&style<=PULSE_MATERIAL_ACRYLIC)v.edge=style==PULSE_MATERIAL_OUTLINE?.82f:.52f;
+    if(style==PULSE_MATERIAL_GLASS){v.highlight=1;v.opacity=218.0f/255.0f;}
+    if(style==PULSE_MATERIAL_ACRYLIC)v.opacity=235.0f/255.0f;
+    return v;
+}
+static inline uint32_t pulse_render_rgb_mix(uint32_t a,uint32_t b,float p){
+    if(p<=0)return a;if(p>=1)return b;
+    uint32_t rgb=0;
+    for(unsigned i=0;i<24;i+=8){
+        float x=(float)((a>>i)&255u),y=(float)((b>>i)&255u);
+        rgb|=(uint32_t)(x+(y-x)*p+.5f)<<i;
+    }
+    return rgb;
+}
+static inline uint32_t pulse_render_rgb_luma(uint32_t c){
+    return (299u*((c>>16)&255u)+587u*((c>>8)&255u)+114u*(c&255u))/1000u;
+}
+static inline PulseMaterialVisual pulse_render_material_sample(const PulseMaterialTransition *t,uint64_t now){
+    float p=pulse_render_transition(now,t->start,t->duration);
+    if(p<=0)return t->from;if(p>=1)return t->to;
+    PulseMaterialVisual a=t->from,b=t->to;
+    PulseMaterialVisual v={pulse_render_rgb_mix(a.base,b.base,p),pulse_render_rgb_mix(a.accent,b.accent,p),
+        pulse_render_rgb_mix(a.ink,b.ink,p),a.top+(b.top-a.top)*p,a.bottom+(b.bottom-a.bottom)*p,
+        a.edge+(b.edge-a.edge)*p,a.highlight+(b.highlight-a.highlight)*p,a.opacity+(b.opacity-a.opacity)*p,a.glow+(b.glow-a.glow)*p};
+    /* Avoid interpolating light and dark text into an unreadable gray. */
+    if((pulse_render_rgb_luma(a.ink)>128)!=(pulse_render_rgb_luma(b.ink)>128))
+        v.ink=pulse_render_rgb_luma(v.base)>140?0x202126:0xf5f5f5;
+    return v;
+}
+static inline int pulse_render_material_active(const PulseMaterialTransition *t,uint64_t now){
+    return t->initialized&&t->duration&&pulse_render_transition(now,t->start,t->duration)<1.0f;
+}
+static inline void pulse_render_material_retarget(PulseMaterialTransition *t,PulseMaterialVisual v,uint64_t now,uint32_t ms){
+    if(!t->initialized||!ms){*t=(PulseMaterialTransition){v,v,now,0,1};return;}
+    PulseMaterialVisual b=t->to;
+    if(b.base==v.base&&b.accent==v.accent&&b.ink==v.ink&&b.top==v.top&&b.bottom==v.bottom&&
+       b.edge==v.edge&&b.highlight==v.highlight&&b.opacity==v.opacity&&b.glow==v.glow)return;
+    t->from=pulse_render_material_sample(t,now);t->to=v;t->start=now;t->duration=ms;
 }
 static inline uint32_t pulse_render_travel(uint32_t available,uint32_t fraction) {
     if(fraction>1000)fraction=1000;

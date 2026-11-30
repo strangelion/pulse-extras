@@ -23,7 +23,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_render_scope_current_consumers(self):
         for path in ("shared/render/policy.h", "shared/render/probe_win32.h",
-                     "shared/render/motion.h", "shared/render/surface_win32.h",
+                     "shared/render/motion.h", "shared/render/surface_win32.h", "shared/render/timing_win32.h",
                      "shared/render/d2d_win32.h", "shared/render/gpu_smoke_win32.h",
                      "shared/render/window_win32.h", "shared/render/backdrop_win32.h", "shared/render/liquid_win32.h", "shared/render/gpu_win32.h", "shared/render/composition_win32.h",
                      "tests/shared/render_policy_test.c"):

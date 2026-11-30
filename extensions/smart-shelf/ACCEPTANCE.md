@@ -95,3 +95,5 @@ Shared surface/motion migration: native ABI and paint semantics must remain unch
 Shared device: validate two HWNDs using one D3D11 device and context, independent targets, nested paint deferred, pool budget downgrade, first renderer recovery while second continues, final release and physical GPU resource profiling. No cross-thread/cross-DLL sharing or Companion migration claimed.
 
 Idle source texture cache: verify exact-size cross-window identity, clearing, private/failed exclusion, budget eviction and last owner release. Adaptive sample ceiling: deterministic portable pressure/hysteresis tests; physical GPU timing and refresh pacing remain pending. No captured desktop textures enter the pool.
+
+Verify nonblocking timestamp query retirement, unsupported/disjoint fallback, separate CPU/GPU pressure ceilings, and actual GPU timing on hardware. Material transition portable tests cover interrupted retarget, repeated target and reduced motion. Visible light/dark, fast reversal, system-backdrop changes and capture revocation require real host testing; no stale captured texture crossfade.

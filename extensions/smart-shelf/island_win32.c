@@ -37,6 +37,7 @@ typedef struct {
     uint32_t moving,region_diameter,resizing,backdrop_requested,liquid_allowed;
     POINT move_start;
     HWND gpu_peer;
+    PulseMaterialTransition material;
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -247,12 +248,12 @@ static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,Pulse
     rc.right*=q;rc.bottom*=q;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
-    PulsePalette palette=pulse_render_palette(s->visual.island_palette,s->visual.theme);
-    COLORREF accent=pulse_window_rgb(palette.accent),background=pulse_window_rgb(palette.base);
+    uint64_t now=GetTickCount64();
+    PulseMaterialVisual material=s->material.initialized?pulse_render_material_sample(&s->material,now):
+        pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style);
+    int transitioning=pulse_render_material_active(&s->material,now);
+    COLORREF accent=pulse_window_rgb(material.accent),background=pulse_window_rgb(material.base);
     int backdrop=d&&pulse_backdrop_active(w);
-    uint32_t style=s->visual.island_style;
-    if(style==PULSE_MATERIAL_SYSTEM_ACRYLIC)style=PULSE_MATERIAL_ACRYLIC;
-    if(style==PULSE_MATERIAL_SYSTEM_GLASS||style==PULSE_MATERIAL_LIQUID)style=PULSE_MATERIAL_GLASS;
     if(!high){
         float glow=.12f*shelf_unit(s->hover_track.current)+.24f*shelf_unit(s->drop_track.current)+.10f*shelf_unit(s->wheel_track.current);
         background=shelf_blend(background,accent,glow);
@@ -261,16 +262,16 @@ static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,Pulse
     if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.56f);
     else if(d)pulse_d2d_clear(d,base);
     else island_fill(dc,rc,base);
-    if(!high&&style>=PULSE_MATERIAL_GRADIENT){
-        COLORREF top=shelf_blend(background,RGB(255,255,255),style==PULSE_MATERIAL_GLASS?.32f:style==PULSE_MATERIAL_ACRYLIC?.15f:.10f);
-        COLORREF bottom=shelf_blend(background,accent,style==PULSE_MATERIAL_GLASS?.28f:.16f);
-        if(backdrop){(void)pulse_d2d_gradient_alpha(d,rc,top,bottom,.19f);}
-        else if(!d||!pulse_d2d_gradient(d,rc,top,bottom)){
+    if(!high&&(material.top>0||material.bottom>0)){
+        COLORREF top=shelf_blend(background,RGB(255,255,255),material.top);
+        COLORREF bottom=shelf_blend(background,accent,material.bottom);
+        if(transitioning||!d||!pulse_d2d_gradient_alpha(d,rc,top,bottom,backdrop?.19f:1.0f)){
             /* Bounded native fallback; no desktop capture, no CPU blur. */
             for(int n=0;n<24;n++){
                 RECT band={0,rc.bottom*n/24,rc.right,rc.bottom*(n+1)/24};
                 COLORREF c=shelf_blend(top,bottom,(float)n/23.0f);
-                if(d)pulse_d2d_fill(d,band,c);else island_fill(dc,band,c);
+                if(backdrop)pulse_d2d_fill_alpha(d,band,c,.19f);
+                else if(d)pulse_d2d_fill(d,band,c);else island_fill(dc,band,c);
             }
         }
     }
@@ -281,21 +282,22 @@ static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,Pulse
         if(mix>0&&pulse_liquid_draw(liquid,d,rc.right/q,rc.bottom/q,q,mix))
             pulse_d2d_fill_alpha(d,rc,base,.22f*mix);
     }
-    if(!high&&style>=PULSE_MATERIAL_OUTLINE){
+    if(!high&&material.edge>0){
         int inset=scaled(w,2)*q;
         RECT edge={inset,inset,rc.right-inset,rc.bottom-inset};
         int radius=diameter(s,w,rc.right/q,rc.bottom/q)*q;
-        island_round(d,dc,edge,radius,shelf_blend(background,accent,style==PULSE_MATERIAL_OUTLINE?.82f:.52f),q);
-        if(style==PULSE_MATERIAL_GLASS){
+        island_round(d,dc,edge,radius,shelf_blend(background,accent,material.edge),q);
+        if(material.highlight>0){
             RECT highlight={scaled(w,12)*q,scaled(w,3)*q,rc.right-scaled(w,12)*q,scaled(w,5)*q};
-            if(d)pulse_d2d_fill(d,highlight,shelf_blend(accent,RGB(255,255,255),.65f));
-            else island_fill(dc,highlight,shelf_blend(accent,RGB(255,255,255),.65f));
+            COLORREF shine=shelf_blend(accent,RGB(255,255,255),.65f);
+            if(d)pulse_d2d_fill_alpha(d,highlight,shine,material.highlight);
+            else island_fill(dc,highlight,shelf_blend(background,shine,material.highlight));
         }
     }
     WCHAR text[128];
     const WCHAR *status=s->recording?L"Press Ctrl/Alt + key":s->task_active?L"Working":s->drag_active?L"Drop files":s->feedback==2?L"Done":s->feedback==3?L"Failed":s->feedback==4?L"Cancelled":s->feedback==5?L"Submitted":L"Smart Shelf";
     RECT top=rc;top.bottom=(vertical(s,w,42)*q);
-    COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):pulse_window_rgb(palette.ink);
+    COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):pulse_window_rgb(material.ink);
     int text_clip=0;
     COLORREF current_ink=ink;
     if(!high&&s->count_track.active){
@@ -313,8 +315,8 @@ static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,Pulse
     swprintf(text,128,L"%ls  |  %u items",status,s->shown_count);
     island_text(d,dc,text,top,current_ink);
     if(text_clip){if(d)pulse_d2d_pop_clip(d);else RestoreDC(dc,text_clip);}
-    if(!high&&style!=PULSE_MATERIAL_MINIMAL&&s->visual.effect&&(s->expansion.active||s->hover_track.current>0.0f||s->drop_track.current>0.0f||s->wheel_track.current>0.0f)) {
-        COLORREF glow=shelf_blend(background,accent,.20f+.35f*shelf_unit(s->hover_track.current)+.45f*shelf_unit(s->drop_track.current)+.35f*shelf_unit(s->wheel_track.current)+.25f*shelf_spring_glow(s->expansion.current));
+    if(!high&&material.glow>0&&s->visual.effect&&(s->expansion.active||s->hover_track.current>0.0f||s->drop_track.current>0.0f||s->wheel_track.current>0.0f)) {
+        COLORREF glow=shelf_blend(background,accent,material.glow*(.20f+.35f*shelf_unit(s->hover_track.current)+.45f*shelf_unit(s->drop_track.current)+.35f*shelf_unit(s->wheel_track.current)+.25f*shelf_spring_glow(s->expansion.current)));
         int inset=scaled(w,3)*q,roundness=scaled(w,24)*q;
         RECT box={inset,inset,rc.right-inset,rc.bottom-inset};
         island_round(d,dc,box,roundness,glow,scaled(w,2)*q);
@@ -400,6 +402,7 @@ static void paint(Island *s,HWND w) {
 static void animate(Island *s,HWND w) {
     uint64_t now=GetTickCount64();
     if(!shelf_visual_motion(s->visual)) {
+        pulse_render_material_retarget(&s->material,pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style),now,0);
         shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
         shelf_snap(&s->opacity,s->closing?0.0f:1.0f);
         shelf_snap(&s->hover_track,s->hovered?1.0f:0.0f);
@@ -425,15 +428,14 @@ static void animate(Island *s,HWND w) {
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
     if(!high&&!GetSystemMetrics(SM_REMOTESESSION)&&!pulse_backdrop_active(w)&&!pulse_liquid_enabled(w)){
-        uint32_t style=s->visual.island_style;
-        uint32_t cap=style==PULSE_MATERIAL_GLASS||style==PULSE_MATERIAL_SYSTEM_GLASS||style==PULSE_MATERIAL_LIQUID?218:style==PULSE_MATERIAL_ACRYLIC||style==PULSE_MATERIAL_SYSTEM_ACRYLIC?235:255;
-        s->layer_alpha=s->layer_alpha*cap/255u;
+        PulseMaterialVisual m=pulse_render_material_sample(&s->material,now);
+        s->layer_alpha=(uint32_t)((float)s->layer_alpha*m.opacity+.5f);
     }
     InvalidateRect(w,NULL,FALSE);
-    if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active&&!s->hover_track.active&&!s->drop_track.active&&!s->count_track.active&&!s->wheel_track.active) shelf_stop_animation_timer(w,island_timer);
+    if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active&&!s->hover_track.active&&!s->drop_track.active&&!s->count_track.active&&!s->wheel_track.active&&!pulse_render_material_active(&s->material,now)) shelf_stop_animation_timer(w,island_timer);
 }
 static void schedule(Island *s,HWND w) {
-    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||s->hover_track.active||s->drop_track.active||s->count_track.active||s->wheel_track.active||(s->task_active&&shelf_visual_motion(s->visual)))&&!shelf_start_animation_timer(w,island_timer)) {
+    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||s->hover_track.active||s->drop_track.active||s->count_track.active||s->wheel_track.active||pulse_render_material_active(&s->material,GetTickCount64())||(s->task_active&&shelf_visual_motion(s->visual)))&&!shelf_start_animation_timer(w,island_timer)) {
         shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
         shelf_snap(&s->opacity,s->closing?0.0f:1.0f);
         shelf_snap(&s->feedback_track,0.0f);
@@ -442,6 +444,7 @@ static void schedule(Island *s,HWND w) {
         shelf_snap(&s->drop_track,s->drag_active?1.0f:0.0f);
         shelf_snap(&s->count_track,1.0f);
         shelf_snap(&s->wheel_track,0.0f);
+        pulse_render_material_retarget(&s->material,pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style),GetTickCount64(),0);
     }
     animate(s,w);
 }
@@ -652,6 +655,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             }
             return 0;
         case WM_DPICHANGED:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:
+            {ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)c->gpu->interval_ms=0;}
             if(pulse_liquid_enabled(w)){ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);if(pulse_liquid_admitted(w))SetTimer(w,liquid_timer,s->visual.render_quality==1?66:33,NULL);}
             if(!s->resizing&&!s->moving){shelf_stop_animation_timer(w,island_timer);schedule(s,w);}return 0;
         case WM_SETFOCUS:InvalidateRect(w,NULL,FALSE);break;
@@ -755,6 +759,7 @@ int shelf_island_open(Island *s) {
     if(!w)w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|shelf_render_window_style(),L"STATIC",L"Smart Shelf Island",
         WS_POPUP,0,0,220,42,NULL,NULL,NULL,NULL);
     if(!w) return 0;
+    pulse_render_material_retarget(&s->material,pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style),GetTickCount64(),0);
     s->window=w;s->expanded=0;s->feedback=0;s->drag_active=0;s->focus_part=0;s->closing=0;s->recording=0;
     s->layer_mode=0;s->layer_alpha=0;s->moving=0;s->region_diameter=0;s->resizing=0;
     s->hovered=0;s->shown_count=s->count;s->shown_selected=s->selected;s->previous_count=s->count;s->previous_selected=s->selected;
@@ -777,6 +782,8 @@ int shelf_island_open(Island *s) {
 }
 void shelf_island_update(Island *s) {
     if(s->window&&!s->closing) {
+        pulse_render_material_retarget(&s->material,pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style),
+            GetTickCount64(),shelf_visual_motion(s->visual)?shelf_duration(s->visual,220):0);
         if(s->visual.island_style!=PULSE_MATERIAL_LIQUID)s->liquid_allowed=0;
         uint32_t requested=(uint32_t)wants_backdrop(s);
         if(requested!=2&&pulse_liquid_enabled(s->window))revoke_liquid(s->window);

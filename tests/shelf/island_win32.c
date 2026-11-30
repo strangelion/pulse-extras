@@ -29,6 +29,7 @@ typedef struct {
     uint32_t moving,region_diameter,resizing,backdrop_requested,liquid_allowed;
     POINT move_start;
     HWND gpu_peer;
+    PulseMaterialTransition material;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -256,6 +257,8 @@ int main(void) {
         CHECK(gpu->scale==1||(gpu->mips&&gpu->mip_view));
         CHECK(gpu->presenter.width==gpu->width/gpu->scale&&gpu->presenter.height==gpu->height/gpu->scale);
         printf("GPU quality scale=%u mip_supported=%u logical_bytes=%u\n",gpu->scale,gpu->mip_supported,shelf_gpu_logical_bytes(gpu));
+        CHECK(!gpu->timing.active);
+        printf("GPU timing: samples=%llu discarded=%llu last_us=%llu disabled=%u (nonblocking)\n",(unsigned long long)gpu->timing.samples,(unsigned long long)gpu->timing.discarded,(unsigned long long)gpu->timing.last_us,gpu->timing.disabled);
         /* A second HWND uses exactly the same D3D device/context but a
          * distinct composition target and surface; close order is arbitrary. */
         HWND peer=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"GPU peer",WS_POPUP,0,0,64,64,NULL,NULL,NULL,NULL);
