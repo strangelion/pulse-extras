@@ -236,7 +236,10 @@ static void paint(Island *s,HWND w) {
     const WCHAR *status=s->recording?L"Press Ctrl/Alt + key":s->task_active?L"Working":s->drag_active?L"Drop files":s->feedback==2?L"Done":s->feedback==3?L"Failed":s->feedback==4?L"Cancelled":s->feedback==5?L"Submitted":L"Smart Shelf";
     RECT top=rc;top.bottom=(scaled(w,42)*q);
     COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):RGB(240,244,250);
-    if(!high&&s->count_track.active){
+    int text_clip=0;
+    if(!high&&s->count_track.active)text_clip=SaveDC(dc);
+    if(text_clip){
+        IntersectClipRect(dc,top.left,top.top,top.right,top.bottom);
         float p=shelf_smooth(s->count_track.current);
         RECT previous=top;previous.top-=(int)((scaled(w,8)*q)*p);previous.bottom=previous.top+top.bottom;
         swprintf(text,128,L"%ls  |  %u items",status,s->previous_count);
@@ -247,6 +250,7 @@ static void paint(Island *s,HWND w) {
     }
     swprintf(text,128,L"%ls  |  %u items",status,s->shown_count);
     DrawTextW(dc,text,-1,&top,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    if(text_clip)RestoreDC(dc,text_clip);
     SetTextColor(dc,ink);
     if(!high&&s->visual.effect&&(s->expansion.active||s->hover_track.current>0.0f||s->drop_track.current>0.0f||s->wheel_track.current>0.0f)) {
         HPEN glow=CreatePen(PS_SOLID,(scaled(w,2)*q),shelf_blend(background,accent,.20f+.35f*shelf_unit(s->hover_track.current)+.45f*shelf_unit(s->drop_track.current)+.35f*shelf_unit(s->wheel_track.current)+.25f*shelf_spring_glow(s->expansion.current)));

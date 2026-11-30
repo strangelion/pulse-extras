@@ -40,6 +40,12 @@ int main(void) {
     shelf_apply_mask(mask,16,16,8.0f);
     CHECK(mask[0]==0&&mask[8*16+8]==0xffabcdefu);
     CHECK((mask[1*16+3]>>24)>0&&(mask[1*16+3]>>24)<255);
+    /* The center must not be premultiplied twice or marked fully opaque
+     * merely because a narrow mask has odd dimensions. */
+    uint32_t tiny=0x00ffffffu;
+    shelf_apply_mask(&tiny,1,1,.5f);
+    CHECK((tiny>>24)>0&&(tiny>>24)<255);
+    CHECK(((tiny>>16)&255u)==(tiny>>24));
     ShelfTrack track={0};
     shelf_retarget(&track,1.0f,100,210,1);
     CHECK(track.active&&track.current==0.0f);

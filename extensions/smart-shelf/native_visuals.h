@@ -155,10 +155,14 @@ static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float 
         uint32_t *row=pixels+(size_t)y*(size_t)width;
         /* Most pixels lie in the fully opaque interior. Avoid per-pixel
          * coverage work and branch decisions there. */
-        int left=last<0?0:last>width/2?width/2:last;
+        int half=width/2+width%2;
+        int left=last<0?0:last>half?half:last;
         int right=width-left;
         for(int x=left;x<right;x++)row[x]|=0xff000000u;
-        for(int n=0;n<2*left;n++){
+        /* Odd-width narrow masks may have a partially covered center.
+         * Visit it once, including the 1 px case. */
+        int edge_pixels=left+(right<left?right:left);
+        for(int n=0;n<edge_pixels;n++){
             int x=n<left?n:width-1-(n-left);
             int d=x<width-1-x?x:width-1-x;
             if(d<first){row[x]=0;continue;}
