@@ -46,9 +46,5 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         }),
     });
     vcs_panel_dll.root_module.addImport("vcs_native_source", native_source);
-    if (target.result.os.tag == .windows) {
-        vcs_panel_dll.root_module.addCSourceFile(.{ .file = b.path("extensions/smart-shelf/runtime_peer_win32.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-        vcs_panel_dll.root_module.link_libc = true;
-    }
     b.installArtifact(vcs_panel_dll);
 }
