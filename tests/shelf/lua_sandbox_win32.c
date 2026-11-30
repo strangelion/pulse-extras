@@ -80,7 +80,7 @@ int main(int argc,char **argv) {
     rpc.calls=0;
     result=run_rpc(worker,worker_hash,bundle_input,sizeof(bundle_input)-1,output,sizeof(output),&n,10000,NULL,rpc_reply,&rpc);
     CHECK(result==PULSE_SANDBOX_OK&&n==sizeof(expected)-1&&!memcmp(output,expected,n)&&rpc.calls==0);
-    const unsigned char session_input[]="PULSE-SHELF-RUNTIME/1\n192\n1\n2\nreturn sdk.plan()";
+    const unsigned char session_input[]="PULSE-SHELF-RUNTIME/1\n3932352\n1\n2\nreturn sdk.plan()";
     const char empty_plan[]="PULSE-SHELF-RUNTIME-RESULT/1\n";
     result=run_rpc(worker,worker_hash,session_input,sizeof(session_input)-1,output,sizeof(output),&n,10000,NULL,rpc_reply,&rpc);
     CHECK(result==PULSE_SANDBOX_OK&&n==sizeof(empty_plan)-1&&!memcmp(output,empty_plan,n)&&rpc.calls==0);

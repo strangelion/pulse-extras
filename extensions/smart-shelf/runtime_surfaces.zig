@@ -9,8 +9,9 @@ const ui = @import("pulse_ui_model");
 const plan = @import("runtime_plan.zig");
 const rpc = @import("runtime_rpc.zig");
 const data_provider = @import("runtime_provider.zig");
+const worker_providers = @import("runtime_worker_providers.zig");
 const Digest = [32]u8;
-const Kind = enum { command, panel, settings, status, provider };
+const Kind = enum { command, panel, settings, status, provider, preview, column, badge, vfs };
 fn capability(kind: Kind) u32 {
     return switch (kind) {
         .command => plan.commands_register,
@@ -18,6 +19,10 @@ fn capability(kind: Kind) u32 {
         .settings => plan.ui_settings,
         .status => plan.ui_statusbar,
         .provider => plan.ui_data,
+        .preview => plan.preview_register,
+        .column => plan.columns_register,
+        .badge => plan.badges_register,
+        .vfs => plan.vfs_mount,
     };
 }
 fn quota(kind: Kind) usize {
@@ -27,6 +32,23 @@ fn quota(kind: Kind) usize {
         .settings => 6,
         .status => 2,
         .provider => 4,
+        .preview => 1,
+        .column, .badge, .vfs => 4,
+    };
+}
+fn workerKind(kind: Kind) ?worker_providers.Kind {
+    return switch (kind) {
+        .preview => .preview,
+        .column => .column,
+        .badge => .badge,
+        .vfs => .vfs,
+        else => null,
+    };
+}
+fn registration(kind: Kind) bool {
+    return switch (kind) {
+        .command, .status, .preview, .column, .badge => true,
+        else => false,
     };
 }
 const State = enum { free, creating, creating_retired, live, closing, retired };
@@ -44,6 +66,7 @@ const Entry = struct {
     status_item: u64 = 0,
     unresolved: bool = false,
     provider: data_provider.Provider = .{},
+    worker: worker_providers.Native = .{},
 };
 const Handles = struct {
     command: u32 = 0,
@@ -51,6 +74,10 @@ const Handles = struct {
     settings: u32 = 0,
     status: u32 = 0,
     provider: u32 = 0,
+    preview: u32 = 0,
+    column: u32 = 0,
+    badge: u32 = 0,
+    vfs: u32 = 0,
 
     fn slot(self: *Handles, kind: Kind) *u32 {
         return switch (kind) {
@@ -59,6 +86,10 @@ const Handles = struct {
             .settings => &self.settings,
             .status => &self.status,
             .provider => &self.provider,
+            .preview => &self.preview,
+            .column => &self.column,
+            .badge => &self.badge,
+            .vfs => &self.vfs,
         };
     }
     fn get(self: Handles, kind: Kind) u32 {
@@ -68,6 +99,10 @@ const Handles = struct {
             .settings => self.settings,
             .status => self.status,
             .provider => self.provider,
+            .preview => self.preview,
+            .column => self.column,
+            .badge => self.badge,
+            .vfs => self.vfs,
         };
     }
 };
@@ -79,14 +114,41 @@ pub const Draft = struct {
     original: Handles,
     desired: Handles,
     values: data_provider.Values = .{},
+    column_limit: u32 = worker_providers.default_limit,
+    badge_limit: u32 = worker_providers.default_limit,
+    vfs_value: u32 = 0,
+    refresh_column: bool = false,
+    refresh_badge: bool = false,
+    refresh_vfs: bool = false,
+    navigate_vfs: bool = false,
+
+    fn value(self: *const Draft, kind: Kind) u32 {
+        return switch (kind) {
+            .column => self.column_limit,
+            .badge => self.badge_limit,
+            .vfs => self.vfs_value,
+            else => 0,
+        };
+    }
+    fn refresh(self: *const Draft, kind: Kind) bool {
+        return switch (kind) {
+            .column => self.refresh_column,
+            .badge => self.refresh_badge,
+            .vfs => self.refresh_vfs,
+            else => false,
+        };
+    }
+    fn extra(self: *const Draft, kind: Kind) bool {
+        return self.refresh(kind) or (kind == .vfs and self.navigate_vfs);
+    }
 };
 pub const Outcome = enum { unchanged, committed, partial, failed };
 pub const run_command = "shelf.lua.run";
 const panel_commands = [_]abi.StringView{abi.view(run_command)};
 
 pub const Bank = struct {
-    // 24 commands, eight panels, six settings tabs, two status items.
-    // Failed retirement occupies a slot.
+    // All native resource families share a hard total of 44 slots, in
+    // addition to their individual SDK quotas. Failed retirement occupies one.
     entries: [44]Entry = @splat(.{}),
     generation: u64 = 0,
     next_handle: u32 = 0,
@@ -121,11 +183,39 @@ pub const Bank = struct {
         if (!self.valid(draft, epoch)) return null;
         const dot = std.mem.indexOfScalar(u8, request.method, '.') orelse return null;
         const prefix = request.method[0..dot];
-        const kind: Kind = if (std.mem.eql(u8, prefix, "commands")) .command else if (std.mem.eql(u8, prefix, "panel")) .panel else if (std.mem.eql(u8, prefix, "settings")) .settings else if (std.mem.eql(u8, prefix, "statusbar")) .status else if (std.mem.eql(u8, prefix, "provider")) .provider else return null;
+        const kind: Kind = if (std.mem.eql(u8, prefix, "commands")) .command else if (std.mem.eql(u8, prefix, "panel")) .panel else if (std.mem.eql(u8, prefix, "settings")) .settings else if (std.mem.eql(u8, prefix, "statusbar")) .status else if (std.mem.eql(u8, prefix, "provider")) .provider else if (std.mem.eql(u8, prefix, "preview")) .preview else if (std.mem.eql(u8, prefix, "column")) .column else if (std.mem.eql(u8, prefix, "badge")) .badge else if (std.mem.eql(u8, prefix, "vfs")) .vfs else return null;
         if (draft.mask & capability(kind) == 0) return null;
         const method = request.method[dot + 1 ..];
         const desired = draft.desired.slot(kind);
         const original = draft.original.get(kind);
+        // Worker snapshots are immutable for each registration. Configure
+        // only a new resource; an existing handle cannot be repurposed.
+        if ((kind == .column or kind == .badge) and std.mem.eql(u8, method, "limit")) {
+            if (original != 0 or desired.* != 0) return null;
+            const limit = request.arg orelse return null;
+            if (kind == .column) draft.column_limit = limit else draft.badge_limit = limit;
+            return .{ 1, 0, 0 };
+        }
+        if (kind == .vfs and std.mem.eql(u8, method, "value")) {
+            if (original != 0 or desired.* != 0) return null;
+            draft.vfs_value = request.arg orelse return null;
+            return .{ 1, 0, 0 };
+        }
+        if ((kind == .column or kind == .badge or kind == .vfs) and std.mem.eql(u8, method, "refresh")) {
+            if (desired.* == 0 or request.arg != desired.*) return null;
+            switch (kind) {
+                .column => draft.refresh_column = true,
+                .badge => draft.refresh_badge = true,
+                .vfs => draft.refresh_vfs = true,
+                else => unreachable,
+            }
+            return .{ 1, 0, 0 };
+        }
+        if (kind == .vfs and std.mem.eql(u8, method, "navigate")) {
+            if (desired.* == 0 or request.arg != desired.*) return null;
+            draft.navigate_vfs = true;
+            return .{ 1, 0, 0 };
+        }
         if (kind == .provider and (std.mem.startsWith(u8, method, "set.") or std.mem.eql(u8, method, "get") or std.mem.eql(u8, method, "clear"))) {
             if (desired.* == 0) return null;
             return draft.values.call(request);
@@ -134,7 +224,7 @@ pub const Bank = struct {
             if (request.arg != null) return null;
             return .{ desired.*, 0, 0 };
         }
-        if (std.mem.eql(u8, method, if (kind == .command or kind == .status) "register" else "open")) {
+        if (std.mem.eql(u8, method, if (registration(kind)) "register" else "open")) {
             if (request.arg != null) return null;
             if (desired.* == 0) {
                 // One transition per resource per invocation. Don't replace a
@@ -145,9 +235,18 @@ pub const Bank = struct {
             }
             return .{ desired.*, 0, 0 };
         }
-        if (std.mem.eql(u8, method, if (kind == .command or kind == .status) "unregister" else "close")) {
+        if (std.mem.eql(u8, method, if (registration(kind)) "unregister" else "close")) {
             if (desired.* == 0 or request.arg != desired.*) return null;
             desired.* = 0;
+            switch (kind) {
+                .column => draft.refresh_column = false,
+                .badge => draft.refresh_badge = false,
+                .vfs => {
+                    draft.refresh_vfs = false;
+                    draft.navigate_vfs = false;
+                },
+                else => {},
+            }
             return .{ 1, 0, 0 };
         }
         return null;
@@ -171,6 +270,10 @@ pub const Bank = struct {
         }
         if (e.state == .closing or e.unresolved) return false;
         e.state = .closing;
+        if (!e.worker.retire()) {
+            e.state = .retired;
+            return false;
+        }
         if (!e.provider.retire()) {
             e.state = .retired;
             return false;
@@ -241,6 +344,7 @@ pub const Bank = struct {
             if (digest != null and !same(e.digest, digest.?)) continue;
             if (e.state == .live) e.state = .retired;
             e.provider.active = false;
+            e.worker.pause();
             if (e.state == .creating) e.state = .creating_retired;
         }
         for (&self.entries) |*e| {
@@ -249,6 +353,14 @@ pub const Bank = struct {
             }
         }
         return ok;
+    }
+
+    // Retry only retired worker providers on an existing owner tick or
+    // reactivation. Never keep an idle timer running just for a failed removal.
+    pub fn retryRetiredWorkers(self: *Bank) void {
+        for (&self.entries) |*e| {
+            if (e.state == .retired and workerKind(e.kind) != null and !e.worker.unresolved) _ = closeEntry(e);
+        }
     }
 
     pub fn retained(self: *const Bank) bool {
@@ -304,11 +416,21 @@ pub const Bank = struct {
         return e;
     }
 
+    fn workerExtra(self: *Bank, e: *Entry, draft: *const Draft, kind: Kind) bool {
+        if (e.state != .live or self.generation != draft.generation) return false;
+        if (draft.refresh(kind) and !e.worker.refresh()) return false;
+        if (e.state != .live or self.generation != draft.generation) return false;
+        if (kind == .vfs and draft.navigate_vfs and !e.worker.navigate()) return false;
+        return e.state == .live and self.generation == draft.generation;
+    }
+
     fn applyOne(self: *Bank, draft: *const Draft, kind: Kind, before: u32, after: u32, host: host_mod.Host, table: ?commands.Table, title: []const u8, user: *anyopaque, command_cb: commands.InvokeFn, panel_cb: ui.ClickFn, status_cb: raw.PulseStatusItemClickFn, provider_gate: data_provider.Gate) bool {
         if (before == after) {
-            if (kind != .provider or before == 0) return true;
+            if (before == 0 or (kind != .provider and !draft.extra(kind))) return true;
             for (&self.entries) |*e| {
-                if (e.state == .live and e.kind == .provider and same(e.digest, draft.digest) and e.handle == before) return e.provider.update(draft.values);
+                if (e.state != .live or e.kind != kind or !same(e.digest, draft.digest) or e.handle != before) continue;
+                if (kind == .provider) return e.provider.update(draft.values);
+                return self.workerExtra(e, draft, kind);
             }
             return false;
         }
@@ -319,7 +441,13 @@ pub const Bank = struct {
             return false;
         }
         const e = self.allocate(kind, draft.digest, after) orelse return false;
-        if (kind == .command) {
+        if (workerKind(kind)) |native_kind| {
+            if (!e.worker.register(host, native_kind, after, title, draft.value(kind))) {
+                e.state = .retired;
+                _ = closeEntry(e);
+                return false;
+            }
+        } else if (kind == .command) {
             const t = table orelse {
                 e.* = .{};
                 return false;
@@ -486,6 +614,10 @@ pub const Bank = struct {
             return false;
         }
         e.state = .live;
+        if (workerKind(kind) != null) {
+            e.worker.activate();
+            return self.workerExtra(e, draft, kind);
+        }
         if (kind == .provider) {
             e.provider.active = true;
             if (!e.provider.refresh()) {
@@ -502,9 +634,12 @@ pub const Bank = struct {
         for (std.enums.values(Kind)) |kind| {
             const before = draft.original.get(kind);
             const after = draft.desired.get(kind);
-            if (before == after and (kind != .provider or before == 0)) continue;
+            if (before == after and (before == 0 or (kind != .provider and !draft.extra(kind)))) continue;
             if (!gate(user) or !self.valid(draft, epoch) or !self.applyOne(draft, kind, before, after, host, table, title, user, command_cb, panel_cb, status_cb, provider_gate)) {
-                return if (changed) .partial else .failed;
+                // Native registration/navigation can have succeeded before
+                // an invalidation or reentrancy check fails. Never claim a
+                // clean rollback for a visible resource or submitted effect.
+                return if (changed or self.current(draft.digest, kind) != before or draft.extra(kind)) .partial else .failed;
             }
             changed = true;
             if (!gate(user)) {
@@ -557,6 +692,28 @@ test "provider handle and values are staged under their own grant" {
     var b = bank.begin(@splat(2), 1, plan.ui_data).?;
     try std.testing.expect(bank.call(&b, 1, .{ .seq = 1, .method = "provider.close", .arg = h }) == null);
     try std.testing.expectEqual(@as(u32, 0), bank.call(&b, 1, .{ .seq = 2, .method = "provider.handle" }).?[0]);
+    try std.testing.expect(bank.retire(null));
+    try std.testing.expect(!bank.canCommit(&a, 1));
+}
+
+test "worker provider configuration, handles and staged refresh are digest scoped" {
+    var bank: Bank = .{};
+    var a = bank.begin(@splat(1), 1, plan.columns_register | plan.vfs_mount).?;
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&a, 1, .{ .seq = 1, .method = "column.limit", .arg = 42 }).?[0]);
+    const h = bank.call(&a, 1, .{ .seq = 2, .method = "column.register" }).?[0];
+    try std.testing.expect(bank.call(&a, 1, .{ .seq = 3, .method = "column.limit", .arg = 2 }) == null);
+    try std.testing.expect(bank.call(&a, 1, .{ .seq = 4, .method = "badge.register" }) == null);
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&a, 1, .{ .seq = 5, .method = "column.refresh", .arg = h }).?[0]);
+    try std.testing.expectEqual(@as(u32, 42), a.column_limit);
+    try std.testing.expect(a.refresh_column);
+    var b = bank.begin(@splat(2), 1, plan.columns_register | plan.vfs_mount).?;
+    try std.testing.expect(bank.call(&b, 1, .{ .seq = 1, .method = "column.refresh", .arg = h }) == null);
+    const v = bank.call(&b, 1, .{ .seq = 2, .method = "vfs.open" }).?[0];
+    try std.testing.expect(bank.call(&b, 1, .{ .seq = 3, .method = "vfs.navigate", .arg = h }) == null);
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&b, 1, .{ .seq = 4, .method = "vfs.navigate", .arg = v }).?[0]);
+    try std.testing.expect(b.navigate_vfs);
+    try std.testing.expectEqual(@as(u32, 1), bank.call(&b, 1, .{ .seq = 5, .method = "vfs.close", .arg = v }).?[0]);
+    try std.testing.expect(!b.navigate_vfs);
     try std.testing.expect(bank.retire(null));
     try std.testing.expect(!bank.canCommit(&a, 1));
 }

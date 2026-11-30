@@ -118,7 +118,7 @@ static int number_line(const unsigned char *src,size_t n,size_t *pos,unsigned *o
     unsigned value=0,digits=0;
     while(*pos<n&&src[*pos]!='\n') {
         unsigned char ch=src[(*pos)++];
-        if(ch<'0'||ch>'9'||++digits>6)return 0;
+        if(ch<'0'||ch>'9'||++digits>7)return 0;
         value=value*10u+(unsigned)(ch-'0');
     }
     if(!digits||*pos>=n)return 0;
@@ -130,7 +130,7 @@ static int runtime_header(const unsigned char *src,size_t n,size_t *offset,Budge
     if(n<=pos||memcmp(src,magic,pos))return 0;
     /* Only the RPC runtime can carry additional capability bits;
      * they are not added to steps[] or accepted as final plan operations. */
-    unsigned mask_limit=b->reply?262144u:(1u<<STEP_COUNT);
+    unsigned mask_limit=b->reply?4194304u:(1u<<STEP_COUNT);
     if(!number_line(src,n,&pos,&b->mask)||!number_line(src,n,&pos,&b->selected)||
        !number_line(src,n,&pos,&b->tray)||!b->mask||b->mask>=mask_limit||
        b->selected>b->tray||b->tray>256u||pos>=n||n-pos>4096u||memchr(src+pos,0,n-pos))return 0;

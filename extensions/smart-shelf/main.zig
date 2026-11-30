@@ -825,6 +825,13 @@ pub const Instance = struct {
         self.runtime_committing = previous;
     }
 
+    fn retryRuntimeWorkerProviders(self: *Instance) void {
+        if (self.destroyed or self.fileBusy()) return;
+        self.runtime_committing = true;
+        self.runtime_surfaces_bank.retryRetiredWorkers();
+        self.runtime_committing = false;
+    }
+
     fn invokeRuntimeSurface(self: *Instance, digest: catalog_mod.Digest) void {
         if (!self.active or self.destroyed or self.panel == null or !self.catalog.ready or self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(digest)) return;
         for (self.catalog.entries[0..self.catalog.count]) |*entry| {
@@ -1208,7 +1215,7 @@ pub const Instance = struct {
             if (self.runtime_work.mask & runtime_plan.file_read == 0) return null;
             return self.runtime_work.file.call(request);
         }
-        if (std.mem.startsWith(u8, method, "commands.") or std.mem.startsWith(u8, method, "panel.") or std.mem.startsWith(u8, method, "settings.") or std.mem.startsWith(u8, method, "statusbar.") or std.mem.startsWith(u8, method, "provider.")) {
+        if (std.mem.startsWith(u8, method, "commands.") or std.mem.startsWith(u8, method, "panel.") or std.mem.startsWith(u8, method, "settings.") or std.mem.startsWith(u8, method, "statusbar.") or std.mem.startsWith(u8, method, "provider.") or std.mem.startsWith(u8, method, "preview.") or std.mem.startsWith(u8, method, "column.") or std.mem.startsWith(u8, method, "badge.") or std.mem.startsWith(u8, method, "vfs.")) {
             const draft = if (self.runtime_surface_draft) |*d| d else return null;
             return self.runtime_surfaces_bank.call(draft, self.owner_epoch, request);
         }
@@ -2071,6 +2078,8 @@ fn onOwnerTick(user: *anyopaque) void {
     self.serviceRuntimeRpc();
     if (self.destroyed or !self.active) return;
     self.finishProfileFile();
+    self.retryRuntimeWorkerProviders();
+    if (self.destroyed or !self.active) return;
     if (self.panel != null and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
     if (!self.scheduler.needsTimer() and !self.fileBusy() and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
@@ -2337,6 +2346,8 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     if (self.destroyed) return abi.error_state;
     if (self.active) return abi.ok;
     self.finishProfileFile();
+    self.retryRuntimeWorkerProviders();
+    if (self.destroyed) return abi.error_state;
     if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     // 1. Register explicit open command (default OFF: never auto-open panel here).

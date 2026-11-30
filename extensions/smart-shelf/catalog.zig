@@ -53,7 +53,7 @@ pub const Entry = struct {
     lua_source_offset: usize = 0,
     lua_worker: Digest = @splat(0),
     lua_worker_text: [65]u8 = @splat(0),
-    lua_allowed: [448]u8 = @splat(0),
+    lua_allowed: [576]u8 = @splat(0),
 
     pub fn luaSource(self: *const Entry) []const u8 {
         return self.raw[self.lua_source_offset..self.raw_len];

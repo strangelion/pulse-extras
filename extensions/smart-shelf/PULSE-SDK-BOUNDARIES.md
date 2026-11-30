@@ -82,3 +82,5 @@ The current declaration broker allows only copy path/name, selection advance, re
 S3 runtime exposure is a separate explicit plan contract (`RUNTIME-SDK.md`), not a generic ABI adapter. Only the listed six tray-oriented steps are admitted. All other native interface methods remain subject to separate lifecycle and permission review.
 
 SDK 3 read-only RPC probes every pinned table by exact enum tag and returns only version/pointer counts. Individual host method execution still requires dedicated adapters. See RUNTIME-SDK-3.md for implemented metadata queries and outstanding coverage.
+
+SDK 3 additionally has dedicated native broker adapters for commands, panels, settings/statusbar, UI data, Preview V1 metadata preview, Columns V1 size-threshold columns/badges, and VFS V1 read-only scalar mount/list/stat/invalidate/navigation. Each is separately digest-authorized; unsupported VFS materialization/modification, arbitrary UI trees and callback script execution remain denied. The method inventory above is not a claim that every method is callable by Lua. See RUNTIME-SDK-3.md for exact admitted RPC names and lifecycle rules.

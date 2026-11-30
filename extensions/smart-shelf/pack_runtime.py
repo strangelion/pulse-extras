@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 
 ALLOWED = frozenset(("copy.path", "copy.name", "select.next", "refresh.none", "reveal.path", "search.name"))
-SDK3_CAPABILITIES = frozenset(("storage.session", "events.tray", "storage.persist", "commands.register", "ui.panel", "ui.settings", "ui.statusbar", "ui.data", "file.read"))
+SDK3_CAPABILITIES = frozenset(("storage.session", "events.tray", "storage.persist", "commands.register", "ui.panel", "ui.settings", "ui.statusbar", "ui.data", "file.read", "preview.register", "columns.register", "badges.register", "vfs.mount"))
 MAX_RECORD = 4096
 
 

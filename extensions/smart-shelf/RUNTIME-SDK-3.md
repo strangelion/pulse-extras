@@ -162,8 +162,7 @@ The provider survives worker exit; it never launches Lua implicitly. Four such
 providers per package, eight scalar rows each; no raw callbacks/pointers, paths,
 unbounded data or paging. Revocation/disable/close/rescan retire the provider,
 unbind and unregister before freeing its panel. A failed unregister retains
-userdata and refuses future callbacks. Other provider families (preview/columns/
-VFS) still require individual native adapters.
+userdata and refuses future callbacks. Preview, column/badge and read-only VFS worker providers have separate adapters below.
 
 ## Read-only picker grant (source, pending Windows/Zig tests)
 
@@ -217,6 +216,59 @@ enabled, and separate-process hosts are unsupported. Same-process native code
 is trusted; other local processes may cause denial of service but are refused
 before negotiation. Close/revoke/disable/rescan/unload close pipes and queues.
 
+## Native preview, column/badge and read-only VFS worker providers
+
+SDK 3 declares `preview.register`, `columns.register`, `badges.register` and/or
+`vfs.mount` independently. All requests use `sdk.call`; handles are logical,
+digest-bound and provisional until successful worker exit and terminal admission.
+
+| Method | Argument | Behavior |
+| --- | --- | --- |
+| preview.register / preview.handle / preview.unregister | none / none / own handle | Metadata-only UI model for .shelf-action files; no file contents, thumbnail or script callback |
+| column.limit / badge.limit | uint32 bytes | Set threshold for a new registration before register; default 1 MiB |
+| column.register / badge.register | none | Native Details column showing file bytes / threshold or warning badge for files above threshold |
+| column.handle / badge.handle | none | Own handle or zero |
+| column.refresh / badge.refresh | own handle | Invalidate this provider's cache; no other column or badge |
+| column.unregister / badge.unregister | own handle | Retire and unregister |
+| vfs.value | uint32 | Set immutable scalar for a new mount before open |
+| vfs.open / vfs.handle / vfs.close | none / none / own handle | Register, retrieve, retire a native read-only metadata mount |
+| vfs.refresh / vfs.navigate | own handle | Invalidate own root / open own root in a new tab |
+
+VFS exposes a root with one read-only directory named `value-N`; listing and
+stat are real native provider operations. It is a scalar metadata mount, not
+a general virtual file system: extract_file, extract_items and modify are
+not advertised. No host destination writes or arbitrary remote paths.
+Registering does not automatically navigate. Configuration is immutable for
+a registration; close and register a new handle in a later invocation to change it.
+
+Worker callbacks only use bounded host metadata and cooperative cancellation.
+They never query owner-thread SDKs, launch Lua, retain host pointers, or access
+file contents. Preview STATE means still busy: deactivate the atomic admission
+bit, retain userdata and retry owner-side removal on existing owner ticks or
+reactivation, never interpret STATE as success. No dedicated idle retry timer. Column/badge unregister drains active batches per upstream. VFS
+unregister is asynchronous: callback data is derived from the canonical
+immutable mount ID, never from an Instance/slot pointer. Cancellation is
+checked before publishing. Quotas are one preview, four columns, four badges,
+four VFS mounts, with the shared 44-entry native-resource ceiling. Failed
+retirement occupies its slot. The full adapter set is not installed-host tested.
+
+Example (separate reviewed SDK 3 definition; allow columns.register,badges.register):
+```lua
+assert(sdk.call("column.limit", 1048576))
+assert(sdk.call("badge.limit", 1048576))
+assert(sdk.call("column.register"))
+assert(sdk.call("badge.register"))
+return sdk.plan()
+```
+
+Example (allow vfs.mount):
+```lua
+assert(sdk.call("vfs.value", 42))
+local handle = assert(sdk.call("vfs.open"))
+assert(sdk.call("vfs.navigate", handle))
+return sdk.plan()
+```
+
 ## Remaining S3 work — not implemented by interface probes
 
 | Milestone | Required actual behavior and gate |
@@ -228,9 +280,9 @@ before negotiation. Close/revoke/disable/rescan/unload close pipes and queues.
 | S3.4 | UI panels, commands, settings, subscriptions, asynchronous results and long-lived providers with unique per-action handles, queue quotas, revocation, disconnect/cancel and unload cleanup |
 | S3.5 | Generated per-method reference and examples, compatibility fixtures, malformed IPC/fuzz, resource stress, fault injection and exact-SHA CI |
 
-For native-only callbacks (preview, UI data, columns, VFS), implement
-dedicated registration/retirement brokers rather than passing callback
-addresses. Native ABI and UI common types are not callable services.
+Native-only callbacks (preview, UI data, columns, VFS) use dedicated
+registration/retirement brokers rather than passing callback addresses.
+The supported operations above are narrow adapters, not arbitrary callbacks. Native ABI and UI common types are not callable services.
 Host boundaries from PULSE-SDK-BOUNDARIES.md remain authoritative.
 File mutation must use the official confirmation/operation contract;
 authorization is least privilege, per exact digest, scope and lifetime.
