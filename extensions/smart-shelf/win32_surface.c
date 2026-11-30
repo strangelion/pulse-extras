@@ -108,6 +108,7 @@ static void paint(Surface *s,HWND w) {
     if(!dc) return;
     const Frame *f=&s->frame;
     ShelfPaint buffer=shelf_begin_buffer(w,dc,f->width,f->height);
+    if(buffer.skip){EndPaint(w,&ps);return;}
     dc=buffer.dc;
     int q=buffer.scale;
     float c=f->width*0.5f*q;
@@ -129,7 +130,8 @@ static void paint(Surface *s,HWND w) {
         COLORREF normal=i<N?inner:outer;
         COLORREF col=!slot->enabled?inactive:high?(s->hover==i?selected:normal):shelf_blend(normal,selected,s->hover_weights[i]);
         if(!high&&s->pressed==i&&slot->enabled) col=shelf_blend(col,RGB(24,43,64),0.22f);
-        sector(dc,c,r0,r1,slot,col);
+        /* The base disks already cover unchanged enabled sectors. */
+        if(col!=normal)sector(dc,c,r0,r1,slot,col);
         // Decorative highlight breathes with the spring; sector hit geometry is unchanged.
         if(!high&&s->visual.effect&&s->hover==i&&slot->enabled&&s->hover_track.active) {
             float inset=fminf((r1-r0)*0.22f,(float)(shelf_dpi_scale(w,5)*q));
@@ -160,8 +162,10 @@ static void paint(Surface *s,HWND w) {
         float r=i<N?((f->center_radius*q)+(f->split_radius*q))*0.5f:((f->split_radius*q)+(f->outer_radius*q))*0.5f;
         float chord=r*sinf(f->slots[i].sweep_deg*0.00872664626f);
         /* Only decorative labels move; the hit and accessibility geometry stays fixed. */
-        if(!high&&s->visual.effect&&!s->closing)
-            r-=shelf_reveal_offset(shelf_opacity_progress(s->visual,s->layer_alpha),(float)(shelf_dpi_scale(w,i<N?3:5)*q));
+        if(!high&&s->visual.effect){
+            float reveal=s->closing?s->exit_track.from:shelf_opacity_progress(s->visual,s->layer_alpha);
+            r-=shelf_reveal_offset(reveal,(float)(shelf_dpi_scale(w,i<N?3:5)*q));
+        }
         int hw=(int)fminf((float)(shelf_dpi_scale(w,54)*q),chord*0.85f);
         int hh=(shelf_dpi_scale(w,11)*q);
         if(hw<4) hw=4;
@@ -261,8 +265,9 @@ static void animate(Surface *s,HWND w) {
     if(automatic_tick(s,w))return;
     int alpha=s->callback?s->callback(s->user,2,0,0):-1;
     int enabled=shelf_visual_motion(s->visual);
-    if(!enabled) shelf_snap(&s->hover_track,1.0f);
-    if(s->hover_track.active||!enabled) {
+    int was_active=s->hover_track.active;
+    if(!enabled&&was_active) shelf_snap(&s->hover_track,1.0f);
+    if(was_active) {
         sample_hover(s,GetTickCount64());InvalidateRect(w,NULL,FALSE);
     }
     uint32_t next_alpha=shelf_alpha(s->visual,(alpha<0||alpha>=255||!enabled)?1.0f:(float)(alpha<64?64:alpha)/255.0f);

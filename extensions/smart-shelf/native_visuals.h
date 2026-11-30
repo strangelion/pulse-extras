@@ -143,13 +143,13 @@ typedef struct {
     ShelfBitmap color,alpha;
     HFONT font;
     int font_height;
-    uint32_t busy;
+    uint32_t busy,retired;
 } ShelfCache;
 typedef struct {
     HDC target,dc;
     int width,height,scale;
     ShelfCache *cache;
-    int saved;
+    int saved,skip;
 } ShelfPaint;
 static inline void shelf_bitmap_dispose(ShelfBitmap *b) {
     if(b->dc&&b->old)SelectObject(b->dc,b->old);
@@ -158,13 +158,22 @@ static inline void shelf_bitmap_dispose(ShelfBitmap *b) {
     *b=(ShelfBitmap){0};
 }
 static inline void shelf_cache_reset(ShelfCache *c) {
+    GdiFlush();
     shelf_bitmap_dispose(&c->color);shelf_bitmap_dispose(&c->alpha);
     if(c->font)DeleteObject(c->font);
     c->font=NULL;c->font_height=0;
 }
+static inline void shelf_cache_free(ShelfCache *c) {
+    shelf_cache_reset(c);HeapFree(GetProcessHeap(),0,c);
+}
 static inline void shelf_cache_destroy(HWND w) {
     ShelfCache *c=(ShelfCache *)RemovePropW(w,SHELF_CACHE_PROP);
-    if(c){shelf_cache_reset(c);HeapFree(GetProcessHeap(),0,c);}
+    if(c){
+        /* UpdateLayeredWindow can synchronously deliver window messages.
+         * A nested destroy must not free the active paint's selected DIB. */
+        if(c->busy)c->retired=1;
+        else shelf_cache_free(c);
+    }
 }
 static inline int shelf_bitmap_allocate(ShelfBitmap *b,HDC target,int width,int height) {
     HDC dc=CreateCompatibleDC(target);if(!dc)return 0;
@@ -195,11 +204,12 @@ static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int heig
         if(!c)return b;
         if(!SetPropW(w,SHELF_CACHE_PROP,c)){HeapFree(GetProcessHeap(),0,c);return b;}
     }
-    if(c->busy)return b;
+    if(c->busy){b.skip=1;return b;}
     if(c->color.width<cw*scale||c->color.height<ch*scale||
        c->alpha.width<cw||c->alpha.height<ch||
        c->color.width!=c->alpha.width*scale||
-       c->color.height!=c->alpha.height*scale){
+       c->color.height!=c->alpha.height*scale||
+       (uint64_t)c->alpha.width*(uint64_t)c->alpha.height>(uint64_t)cw*(uint64_t)ch*4u){
         shelf_cache_reset(c);
         if(!shelf_bitmap_allocate(&c->color,target,cw*scale,ch*scale)||
            !shelf_bitmap_allocate(&c->alpha,target,cw,ch)){
@@ -218,7 +228,7 @@ static inline HFONT shelf_paint_font(ShelfPaint *b,HWND w,int dip) {
     if(!c->font||c->font_height!=height){
         HFONT fresh=shelf_font_scaled(w,dip,b->scale);
         if(fresh){
-            if(c->font)DeleteObject(c->font);
+            if(c->font){GdiFlush();DeleteObject(c->font);}
             c->font=fresh;c->font_height=height;
         }
     }
@@ -268,7 +278,7 @@ static inline void shelf_apply_mask(uint32_t *pixels,int width,int height,float 
     shelf_apply_mask_stride(pixels,width,height,width,radius);
 }
 static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE alpha) {
-    if(!b->cache)return 0;
+    if(!b->cache||b->cache->retired)return 0;
     ShelfBitmap *out=&b->cache->alpha;
     HDC dc=out->dc;
     SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,NULL);
@@ -282,7 +292,9 @@ static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE 
 }
 static inline void shelf_release_buffer(ShelfPaint *b) {
     if(!b->cache)return;
-    RestoreDC(b->dc,b->saved);b->cache->busy=0;b->cache=NULL;b->dc=b->target;
+    ShelfCache *c=b->cache;
+    RestoreDC(b->dc,b->saved);c->busy=0;b->cache=NULL;b->dc=b->target;
+    if(c->retired)shelf_cache_free(c);
 }
 static inline void shelf_end_buffer(ShelfPaint *b) {
     if(b->dc==b->target) return;
@@ -298,9 +310,13 @@ static inline void shelf_end_buffer(ShelfPaint *b) {
 /* Do not mix ULW and SetLayeredWindowAttributes. On presentation failure,
  * remain in legacy mode for this HWND; retry only when a new HWND opens. */
 static inline void shelf_present(ShelfPaint *b,HWND w,int roundness,int circle,BYTE alpha,uint32_t *mode) {
-    if(*mode!=2&&shelf_layered_present(b,w,roundness,alpha)){
+    if(b->skip)return;
+    int presented=*mode!=2&&shelf_layered_present(b,w,roundness,alpha);
+    if((b->cache&&b->cache->retired)||!IsWindow(w)){shelf_release_buffer(b);return;}
+    if(presented){
         if(*mode!=1)SetWindowRgn(w,NULL,FALSE);
-        *mode=1;shelf_release_buffer(b);return;
+        if(!b->cache||!b->cache->retired)*mode=1;
+        shelf_release_buffer(b);return;
     }
     if(*mode!=2){
         if(*mode==1){

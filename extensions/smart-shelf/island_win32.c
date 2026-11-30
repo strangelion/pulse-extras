@@ -215,6 +215,7 @@ static void paint(Island *s,HWND w) {
     if(!dc) return;
     RECT rc;GetClientRect(w,&rc);
     ShelfPaint buffer=shelf_begin_buffer(w,dc,rc.right,rc.bottom);
+    if(buffer.skip){EndPaint(w,&ps);return;}
     dc=buffer.dc;
     int q=buffer.scale;
     rc.right*=q;rc.bottom*=q;

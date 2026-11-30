@@ -114,12 +114,23 @@ int main(void) {
     p=shelf_begin_buffer(cache_window,target,90,72);
     CHECK(p.cache==cached&&cached->color.bitmap==color&&cached->alpha.bitmap==alpha);
     CHECK(shelf_paint_font(&p,cache_window,14)==cached_font);
+    ShelfPaint nested=shelf_begin_buffer(cache_window,target,90,72);
+    CHECK(nested.skip&&!nested.cache&&cached->busy);
     shelf_release_buffer(&p);
     p=shelf_begin_buffer(cache_window,target,4096,4096);
     CHECK(!p.cache&&p.dc==target);
-    ReleaseDC(cache_window,target);
+    p=shelf_begin_buffer(cache_window,target,512,512);
+    CHECK(p.cache&&p.cache->alpha.width==512);
+    shelf_release_buffer(&p);
+    p=shelf_begin_buffer(cache_window,target,65,65);
+    CHECK(p.cache&&p.cache->alpha.width==128);
+    /* Simulate teardown while a paint holds its borrowed native objects. */
     shelf_cache_destroy(cache_window);
     CHECK(GetPropW(cache_window,SHELF_CACHE_PROP)==NULL);
+    CHECK(p.cache->retired&&p.cache->busy&&p.cache->color.bitmap);
+    shelf_release_buffer(&p);
+    CHECK(!p.cache);
+    ReleaseDC(cache_window,target);
     CHECK(DestroyWindow(cache_window));
     uint32_t padded[8]={0x00ffffffu,0x00ffffffu,0xdeadbeefu,0xdeadbeefu,
                         0x00ffffffu,0x00ffffffu,0xdeadbeefu,0xdeadbeefu};
