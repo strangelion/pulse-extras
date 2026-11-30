@@ -1,7 +1,9 @@
+#define COBJMACROS
 #include <stdio.h>
 #include "../../shared/render/policy.h"
 #ifdef _WIN32
 #include "../../shared/render/probe_win32.h"
+#include "../../shared/render/gpu_smoke_win32.h"
 #endif
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void) {
@@ -40,6 +42,17 @@ int main(void) {
         p.d2d_loader,p.dwrite_loader,p.d3d11_loader,p.dcomp_loader,p.vulkan_loader,
         (p.vulkan_api_version>>22)&127u,(p.vulkan_api_version>>12)&1023u,p.vulkan_api_version&4095u);
     CHECK(p.vulkan_loader||!p.vulkan_api_version);
+    PulseGpuSmoke gpu={0};pulse_dx_smoke(&gpu);pulse_vk_smoke(&gpu);
+    printf("GPU smoke: d3d_hw=%u warp=%u texture_clear=%u dcomp_surface=%u vk_instance=%u physical=%u graphics=%u device=%u queue=%u; interop not tested\n",
+        gpu.d3d_hardware,gpu.d3d_warp,gpu.d3d_texture,gpu.dcomp_surface,
+        gpu.vk_instance,gpu.vk_physical,gpu.vk_graphics_queue,gpu.vk_device,gpu.vk_queue);
+    CHECK(!(gpu.d3d_hardware&&gpu.d3d_warp));
+    CHECK(!gpu.d3d_texture||gpu.d3d_hardware||gpu.d3d_warp);
+    CHECK(!gpu.dcomp_surface||gpu.d3d_texture);
+    CHECK(!gpu.vk_queue||gpu.vk_device);
+    CHECK(!gpu.vk_device||gpu.vk_graphics_queue);
+    CHECK(!gpu.vk_graphics_queue||gpu.vk_physical);
+    CHECK(!gpu.vk_physical||gpu.vk_instance);
 #endif
     return 0;
 }

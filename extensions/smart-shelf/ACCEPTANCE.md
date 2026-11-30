@@ -67,3 +67,5 @@ Rendering cache acceptance: exercise native fixture reuse, rejected oversized bu
 R0 gates: portable renderer policy fixture, explicit system-loader diagnostic (missing Vulkan is not a failure), cache byte/peak/frame counters and existing native lifecycle checks. Loader availability is not device readiness. Direct2D/DirectWrite, DirectComposition, Vulkan device/interop and installed-host measurement remain NOT RUN.
 
 R1 wheel gates: actual DC sector pixel, cached geometry reuse, label clipping/trimming, high contrast and GDI fallback; monitor interval arithmetic tested, installed-host pacing/visual validation remains NOT RUN.
+
+GPU fixture: report hardware versus WARP, exact D3D texture clear/readback result, DirectComposition premultiplied surface creation, and Vulkan instance/physical/logical device and graphics queue results separately. A loader or device smoke result is not live-window rendering, performance, external-memory or device-loss acceptance.
