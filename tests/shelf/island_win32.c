@@ -177,6 +177,25 @@ int main(void) {
     if(gpu_island.layer_mode==3){
         ShelfCache *gpu_cache=(ShelfCache *)GetPropW(gpu_island.window,SHELF_CACHE_PROP);
         CHECK(gpu_cache&&gpu_cache->gpu&&gpu_cache->gpu->presenter.rooted);
+        ShelfGpu *gpu=gpu_cache->gpu;
+        CHECK(gpu->presenter.width==gpu->width&&gpu->presenter.height==gpu->height);
+        RECT client={0};CHECK(GetClientRect(gpu_island.window,&client));
+        CHECK(client.right>2&&client.bottom>2);
+        PulseCompSurface *same_surface=gpu->presenter.surface;
+        uint64_t allocations=gpu->surface_allocations,frames=gpu->presentations;
+        /* Simulate native morph frames within the same capacity bucket. */
+        CHECK(SetWindowPos(gpu_island.window,NULL,0,0,client.right-1,client.bottom-1,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
+        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
+        CHECK(gpu_island.layer_mode==3&&gpu_cache->gpu==gpu);
+        CHECK(gpu->presenter.surface==same_surface&&gpu->surface_allocations==allocations&&gpu->presentations>frames);
+        CHECK(gpu_cache->stats.presented==gpu->presentations&&gpu_cache->stats.frames==gpu->presentations);
+        CHECK(gpu_cache->stats.bytes==gpu->width*gpu->height*8u);
+        CHECK(SetWindowPos(gpu_island.window,NULL,0,0,client.right,client.bottom,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
+        InvalidateRect(gpu_island.window,NULL,FALSE);UpdateWindow(gpu_island.window);
+        CHECK(gpu->presenter.surface==same_surface&&gpu->surface_allocations==allocations);
+        printf("live GPU capacity reuse: frames=%llu texture_alloc=%llu surface_alloc=%llu logical_bytes=%u submit_max_us=%llu\n",
+            (unsigned long long)gpu->presentations,(unsigned long long)gpu->texture_allocations,
+            (unsigned long long)gpu->surface_allocations,gpu_cache->stats.bytes,(unsigned long long)gpu_cache->stats.max_us);
         SendMessageW(gpu_island.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         UpdateWindow(gpu_island.window);
         CHECK(gpu_island.expanded==1);

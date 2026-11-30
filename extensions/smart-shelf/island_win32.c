@@ -371,10 +371,10 @@ static void animate(Island *s,HWND w) {
     resize(s,w);
     s->layer_alpha=shelf_alpha(s->visual,shelf_unit(s->opacity.current));
     InvalidateRect(w,NULL,FALSE);
-    if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active&&!s->hover_track.active&&!s->drop_track.active&&!s->count_track.active&&!s->wheel_track.active) KillTimer(w,island_timer);
+    if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active&&!s->hover_track.active&&!s->drop_track.active&&!s->count_track.active&&!s->wheel_track.active) shelf_stop_animation_timer(w,island_timer);
 }
 static void schedule(Island *s,HWND w) {
-    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||s->hover_track.active||s->drop_track.active||s->count_track.active||s->wheel_track.active||(s->task_active&&shelf_visual_motion(s->visual)))&&!SetTimer(w,island_timer,shelf_frame_interval(w),NULL)) {
+    if((s->expansion.active||s->opacity.active||s->feedback_track.active||s->task_phase.active||s->hover_track.active||s->drop_track.active||s->count_track.active||s->wheel_track.active||(s->task_active&&shelf_visual_motion(s->visual)))&&!shelf_start_animation_timer(w,island_timer)) {
         shelf_snap(&s->expansion,s->expanded?1.0f:0.0f);
         shelf_snap(&s->opacity,s->closing?0.0f:1.0f);
         shelf_snap(&s->feedback_track,0.0f);
@@ -548,14 +548,14 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             }
             break;
         case WM_DPICHANGED:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:
-            animate(s,w);return 0;
+            shelf_stop_animation_timer(w,island_timer);schedule(s,w);return 0;
         case WM_SETFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_KILLFOCUS:
             InvalidateRect(w,NULL,FALSE);
             if(s->recording) {s->recording=0;hotkey(s,w);InvalidateRect(w,NULL,FALSE);}break;
         case WM_CLOSE:begin_close(s,w);return 0;
         case WM_NCDESTROY:
-            KillTimer(w,island_timer);
+            shelf_stop_animation_timer(w,island_timer);
             shelf_cache_destroy(w);
             RemovePropW(w,shelf_drag_prop);
             if(s->dragging)retain_module();
@@ -600,7 +600,7 @@ int shelf_island_close(Island *s) {
     if(s->dragging)retain_module();
     if(!s->window) return !s->dragging;
     HWND w=s->window;
-    KillTimer(w,island_timer);
+    shelf_stop_animation_timer(w,island_timer);
     RemovePropW(w,shelf_drag_prop);
     shelf_access_close(&s->access);
     if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}

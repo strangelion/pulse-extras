@@ -2,7 +2,7 @@
  * owns the device and its context; this object owns its visual, HWND target
  * and surface. No CPU readback or driver loading in presentation. A failed
  * present must be detached before a caller switches to a layered HWND.
- * This path is exercised on a separate fixture HWND, not enabled in Pulse. */
+ * The native shelf can opt into this path; it is not the default backend. */
 #ifndef PULSE_SHELF_COMPOSITION_WIN32_H
 #define PULSE_SHELF_COMPOSITION_WIN32_H
 #include <windows.h>

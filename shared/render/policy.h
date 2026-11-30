@@ -40,6 +40,22 @@ static inline int pulse_render_bitmap_fits(uint32_t w,uint32_t h,uint32_t scale)
        (scale!=1&&scale!=2))return 0;
     return (uint64_t)w*h*4u*(scale*scale+1u)<=PULSE_RENDER_BITMAP_BUDGET;
 }
+/* Bound both GPU texture and composition surface to one capacity bucket.
+ * Keep moderately oversized capacity during animation; shrink at >4x.
+ * The logical pixel count is at most 1 Mi pixels, including padding. */
+#define PULSE_RENDER_GPU_PIXELS 1048576u
+typedef struct {uint32_t width,height;} PulseRenderCapacity;
+static inline PulseRenderCapacity pulse_render_gpu_capacity(uint32_t w,uint32_t h,uint32_t previous_w,uint32_t previous_h) {
+    PulseRenderCapacity none={0,0};
+    if(!w||!h||w>2048||h>2048||(uint64_t)w*h>PULSE_RENDER_GPU_PIXELS)return none;
+    uint32_t cw=(w+63u)&~63u,ch=(h+63u)&~63u;
+    if((uint64_t)cw*ch>PULSE_RENDER_GPU_PIXELS){cw=w;ch=h;}
+    if(previous_w>=cw&&previous_h>=ch&&previous_w<=2048&&previous_h<=2048&&
+       (uint64_t)previous_w*previous_h<=PULSE_RENDER_GPU_PIXELS&&
+       (uint64_t)previous_w*previous_h<=(uint64_t)cw*ch*4u)
+        return (PulseRenderCapacity){previous_w,previous_h};
+    return (PulseRenderCapacity){cw,ch};
+}
 /* Monotonic, bounded per-surface telemetry. No logging or frame allocation. */
 typedef struct {
     uint64_t frames,presented,fallback,skipped,allocations,allocation_failures;

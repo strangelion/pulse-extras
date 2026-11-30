@@ -120,6 +120,20 @@ static inline UINT shelf_frame_interval(HWND w) {
        EnumDisplaySettingsW(info.szDevice,ENUM_CURRENT_SETTINGS,&mode))return pulse_render_interval(mode.dmDisplayFrequency);
     return 16;
 }
+/* One animation timer per shelf HWND. Do not re-enumerate monitor modes
+ * or reset the countdown on repeated hover/drag/status notifications.
+ * Properties contain small integer tokens, never borrowed pointers. */
+#define SHELF_TIMER_PROP L"PulseExtras.SmartShelf.AnimationTimer.v1"
+static inline UINT_PTR shelf_start_animation_timer(HWND w,UINT_PTR id) {
+    if((UINT_PTR)GetPropW(w,SHELF_TIMER_PROP)==id)return id;
+    UINT_PTR timer=SetTimer(w,id,shelf_frame_interval(w),NULL);
+    if(timer)(void)SetPropW(w,SHELF_TIMER_PROP,(HANDLE)id);
+    return timer;
+}
+static inline void shelf_stop_animation_timer(HWND w,UINT_PTR id) {
+    RemovePropW(w,SHELF_TIMER_PROP);
+    KillTimer(w,id);
+}
 static inline int shelf_dpi_scale(HWND w,int dip) {
     UINT dpi=GetDpiForWindow(w);
     return MulDiv(dip,(int)(dpi?dpi:96),96);
@@ -158,6 +172,7 @@ typedef struct {
     PulseRenderStats stats;
     PulseD2D d2d;
     ShelfGpu *gpu;
+    LARGE_INTEGER gpu_started;
 } ShelfCache;
 typedef struct {
     HDC target,dc;
@@ -232,6 +247,7 @@ static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE
     if(c->busy)return -1;
     if(c->gpu_disabled)return 0;
     c->busy=1;
+    c->gpu_started.QuadPart=0;QueryPerformanceCounter(&c->gpu_started);
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
     if(!high&&!GetSystemMetrics(SM_REMOTESESSION)&&width>0&&height>0&&
@@ -249,7 +265,20 @@ static inline int shelf_begin_gpu(HWND w,int width,int height,int roundness,BYTE
 }
 static inline int shelf_end_gpu(ShelfCache *c,int width,int height) {
     int ok=!c->retired&&shelf_gpu_present(c->gpu,width,height);
-    if(!ok||c->retired){c->gpu_disabled=1;shelf_gpu_release(c->gpu);c->gpu=NULL;}
+    if(ok){
+        pulse_render_inc(&c->stats.presented);
+        /* Logical texture + composition backing; excludes driver, mask,
+         * layer and atlas allocator overhead. Not total GPU memory. */
+        pulse_render_note_bytes(&c->stats,c->gpu->width*c->gpu->height*8u);
+        LARGE_INTEGER end={0},freq={0};uint64_t us=0;
+        if(c->gpu_started.QuadPart>0&&QueryPerformanceCounter(&end)&&QueryPerformanceFrequency(&freq)&&
+           freq.QuadPart>0&&end.QuadPart>=c->gpu_started.QuadPart){
+            double elapsed=(double)(end.QuadPart-c->gpu_started.QuadPart)*1000000.0/(double)freq.QuadPart;
+            if(elapsed<1000000000000.0)us=(uint64_t)elapsed;
+        }
+        pulse_render_note_time(&c->stats,us);
+    }
+    if(!ok||c->retired){c->gpu_disabled=1;shelf_gpu_release(c->gpu);c->gpu=NULL;pulse_render_note_bytes(&c->stats,0);}
     c->busy=0;
     if(c->retired){shelf_cache_free(c);return -1;}
     return ok;

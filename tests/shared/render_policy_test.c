@@ -29,6 +29,18 @@ int main(void) {
     CHECK(!pulse_render_bitmap_fits(4096,4096,1));
     CHECK(!pulse_render_bitmap_fits(UINT32_MAX,UINT32_MAX,2));
     CHECK(!pulse_render_bitmap_fits(1,1,0));
+    PulseRenderCapacity cap=pulse_render_gpu_capacity(220,42,0,0);
+    CHECK(cap.width==256&&cap.height==64);
+    cap=pulse_render_gpu_capacity(221,43,cap.width,cap.height);
+    CHECK(cap.width==256&&cap.height==64);
+    cap=pulse_render_gpu_capacity(360,140,cap.width,cap.height);
+    CHECK(cap.width==384&&cap.height==192);
+    cap=pulse_render_gpu_capacity(220,42,cap.width,cap.height);
+    CHECK(cap.width==256&&cap.height==64);
+    cap=pulse_render_gpu_capacity(2048,511,0,0);
+    CHECK(cap.width==2048&&cap.height==512);
+    cap=pulse_render_gpu_capacity(2048,513,0,0);CHECK(!cap.width&&!cap.height);
+    cap=pulse_render_gpu_capacity(UINT32_MAX,1,0,0);CHECK(!cap.width);
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);

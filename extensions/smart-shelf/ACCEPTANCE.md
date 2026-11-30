@@ -77,3 +77,5 @@ R2 HWND fixture reports attach, update/reuse, resize, detach/reattach independen
 Experimental live GPU acceptance: launch Pulse with PULSE_SHELF_GPU=1; verify wheel/island appearance and click-through corners, focus, drag/drop, opacity, mixed DPI, resize and close; test forced present failure and remote/high contrast fallback. CI exercises the actual island and simulated failure, but hardware availability on CI is optional; no default activation until visible host validation.
 
 GPU recovery recreates a layered HWND instead of changing its redirection flags. Verify old HWND is retired, replacement paints, island expansion/count survive, controls remain usable and wheel gesture is disarmed. Active outbound drag/closing is not recovered in-place.
+
+GPU morph regression checks same-bucket surface identity and allocation counters, logical backing estimate, CPU-side submit statistics and forced layered-window recovery. Native timer requests are coalesced per HWND and refreshed on display/DPI changes. Physical GPU performance/VRAM, visible Pulse host and Vulkan shared handles remain real-machine acceptance items.

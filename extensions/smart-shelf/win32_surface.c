@@ -244,7 +244,7 @@ static void hover(Surface *s,HWND w,int i) {
     s->hover=i;
     shelf_snap(&s->hover_track,0.0f);
     shelf_retarget_mode(&s->hover_track,1.0f,now,shelf_duration(s->visual,s->visual.effect?200:90),shelf_visual_motion(s->visual),s->visual.effect!=0);
-    if(s->hover_track.active&&!SetTimer(w,WHEEL_TIMER,shelf_frame_interval(w),NULL)) shelf_snap(&s->hover_track,1.0f);
+    if(s->hover_track.active&&!shelf_start_animation_timer(w,WHEEL_TIMER)) shelf_snap(&s->hover_track,1.0f);
     sample_hover(s,now);InvalidateRect(w,NULL,FALSE);
 }
 static void cycle(Surface *s,HWND w,int delta) {
@@ -318,7 +318,7 @@ static void animate(Surface *s,HWND w) {
     }
     uint32_t next_alpha=shelf_alpha(s->visual,(alpha<0||alpha>=255||!enabled)?1.0f:(float)(alpha<64?64:alpha)/255.0f);
     if(next_alpha!=s->layer_alpha){s->layer_alpha=next_alpha;InvalidateRect(w,NULL,FALSE);}
-    if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active&&!s->auto_state.armed) KillTimer(w,WHEEL_TIMER);
+    if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active&&!s->auto_state.armed) shelf_stop_animation_timer(w,WHEEL_TIMER);
 }
 static void dismiss(Surface *s,HWND w) {
     if(s->closing)return;
@@ -328,7 +328,7 @@ static void dismiss(Surface *s,HWND w) {
     if(GetCapture()==w) ReleaseCapture();
     shelf_snap(&s->exit_track,shelf_opacity_progress(s->visual,s->layer_alpha));
     shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
-    if(!s->exit_track.active||!SetTimer(w,WHEEL_TIMER,shelf_frame_interval(w),NULL)) {DestroyWindow(w);return;}
+    if(!s->exit_track.active||!shelf_start_animation_timer(w,WHEEL_TIMER)) {DestroyWindow(w);return;}
     animate(s,w);
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
@@ -386,7 +386,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_DPICHANGED: case WM_DISPLAYCHANGE: DestroyWindow(w); return 0;
         case WM_CLOSE: DestroyWindow(w); return 0;
         case WM_NCDESTROY:
-            KillTimer(w,WHEEL_TIMER);
+            shelf_stop_animation_timer(w,WHEEL_TIMER);
             shelf_cache_destroy(w);
             shelf_access_close(&s->access);
             s->window=NULL; s->hover=-1; s->pressed=-1;
@@ -424,7 +424,7 @@ static void recover_cpu(Surface *s,HWND old) {
     ShowWindow(fresh,SW_SHOW);SetForegroundWindow(fresh);SetFocus(fresh);
     if(s->window!=fresh)return;
     if((s->hover_track.active||s->layer_alpha<255)&&shelf_visual_motion(s->visual)){
-        if(!SetTimer(fresh,WHEEL_TIMER,shelf_frame_interval(fresh),NULL)){
+        if(!shelf_start_animation_timer(fresh,WHEEL_TIMER)){
             shelf_snap(&s->hover_track,1.0f);sample_hover(s,GetTickCount64());
             s->layer_alpha=shelf_alpha(s->visual,1.0f);
         }
@@ -435,7 +435,7 @@ int shelf_native_close(Surface *s) {
     if(!s->window) return 1;
     s->pressed=-1; s->callback=NULL;
     shelf_access_close(&s->access);
-    KillTimer(s->window,WHEEL_TIMER);
+    shelf_stop_animation_timer(s->window,WHEEL_TIMER);
     if(DestroyWindow(s->window)) return 1;
     if(!IsWindow(s->window)) { s->window=NULL; return 1; }
     /* A live callback must never execute unmapped DLL code. Retain both the
@@ -477,7 +477,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
             if(s->visual.confirm>=2||held)shelf_confirm_start(&s->auto_state,GetTickCount64(),p.x,p.y);
         }
     }
-    if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&SetTimer(w,WHEEL_TIMER,shelf_frame_interval(w),NULL))animate(s,w);
+    if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&shelf_start_animation_timer(w,WHEEL_TIMER))animate(s,w);
     else {s->auto_state.armed=0;s->layer_alpha=shelf_alpha(s->visual,1.0f);InvalidateRect(w,NULL,FALSE);}
     if(s->window==w)UpdateWindow(w);
     return s->window!=NULL;

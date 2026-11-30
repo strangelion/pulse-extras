@@ -5,6 +5,7 @@
 #define PULSE_SHELF_GPU_WIN32_H
 #include "composition_win32.h"
 #include "../render/d2d_win32.h"
+#include "../render/policy.h"
 typedef HRESULT (WINAPI *ShelfD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
     const D3D_FEATURE_LEVEL *,UINT,UINT,ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *ShelfCompCreate)(IDXGIDevice *,REFIID,void **);
@@ -17,6 +18,7 @@ typedef struct {
     ID3D11Texture2D *texture;
     PulseD2D vector;
     UINT width,height;
+    uint64_t texture_allocations,surface_allocations,presentations;
 } ShelfGpu;
 static inline void shelf_gpu_release(ShelfGpu *g) {
     pulse_comp_detach(&g->presenter);
@@ -51,11 +53,12 @@ failed:
     shelf_gpu_release(g);return NULL;
 }
 static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height) {
-    if(g->presenter.failed||w<=0||h<=0||w>2048||h>2048||(uint64_t)w*h>1048576u||
+    if(g->presenter.failed||w<=0||h<=0||
        FAILED(g->device->lpVtbl->GetDeviceRemovedReason(g->device)))return 0;
-    UINT cw=((UINT)w+63u)&~63u,ch=((UINT)h+63u)&~63u;
-    if((uint64_t)cw*ch>1048576u){cw=(UINT)w;ch=(UINT)h;}
-    if(!g->texture||g->width<cw||g->height<ch||(uint64_t)g->width*g->height>(uint64_t)cw*ch*4u){
+    PulseRenderCapacity capacity=pulse_render_gpu_capacity((uint32_t)w,(uint32_t)h,g->width,g->height);
+    if(!capacity.width)return 0;
+    UINT cw=capacity.width,ch=capacity.height;
+    if(!g->texture||g->width!=cw||g->height!=ch){
         pulse_d2d_release_target(&g->vector);
         if(g->texture){g->texture->lpVtbl->Release(g->texture);g->texture=NULL;}
         D3D11_TEXTURE2D_DESC desc={0};
@@ -69,12 +72,21 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
         int ok=pulse_d2d_gpu_target(&g->vector,surface);
         surface->lpVtbl->Release(surface);
         if(!ok)return 0;
-        g->width=cw;g->height=ch;
+        g->width=cw;g->height=ch;pulse_render_inc(&g->texture_allocations);
     }
     return pulse_d2d_gpu_begin(&g->vector,w,h,roundness,alpha,font_height);
 }
 static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
-    return pulse_d2d_end(&g->vector)&&pulse_comp_present(&g->presenter,g->device,g->context,g->texture,(UINT)w,(UINT)h);
+    /* GPU begin clears the entire capacity texture to transparent before
+     * drawing the logical masked scene. Copy all padding too, so shrinking
+     * does not leave old pixels. HWND/region clip the oversized visual. */
+    if(w<=0||h<=0||g->vector.scene_width!=w||g->vector.scene_height!=h||
+       !pulse_d2d_end(&g->vector))return 0;
+    int replaced=!g->presenter.surface||g->presenter.width!=g->width||g->presenter.height!=g->height;
+    if(!pulse_comp_present(&g->presenter,g->device,g->context,g->texture,g->width,g->height))return 0;
+    pulse_render_inc(&g->presentations);
+    if(replaced)pulse_render_inc(&g->surface_allocations);
+    return 1;
 }
 static inline DWORD shelf_render_window_style(void) {
     WCHAR value[2]={0};
