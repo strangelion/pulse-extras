@@ -11,7 +11,7 @@
 #include "d2d_win32.h"
 #include "policy.h"
 #define PULSE_LIQUID_PROP L"PulseExtras.Render.LiquidConsent.v1"
-#define PULSE_LIQUID_PAD 24
+#define PULSE_LIQUID_EXTRA_PAD 8u
 #define PULSE_LIQUID_AFFINITY 0x11u
 typedef HRESULT (WINAPI *PulseShaderCompile)(const void *,SIZE_T,LPCSTR,const void *,void *,LPCSTR,LPCSTR,UINT,UINT,ID3D10Blob **,ID3D10Blob **);
 typedef struct {float shape[4],crop[4],sampling[4],effects[4];} PulseLiquidParams;
@@ -31,7 +31,7 @@ typedef struct {
     ID2D1RenderTarget *bitmap_target;
     UINT iw,ih,ow,oh;
     ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start;
-    uint32_t valid,ready,failed,visible;
+    uint32_t valid,ready,failed,visible,idle_polls,poll_interval;
     PulseLiquidParams last_params;
 } PulseLiquid;
 static const char pulse_liquid_hlsl[]=
@@ -65,7 +65,7 @@ static inline void pulse_liquid_images_release(PulseLiquid *l) {
     if(l->input)l->input->lpVtbl->Release(l->input);
     if(l->output)l->output->lpVtbl->Release(l->output);
     l->srv=NULL;l->rtv=NULL;l->input=NULL;l->output=NULL;
-    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;l->visible=0;
+    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;l->visible=0;l->idle_polls=0;l->poll_interval=0;
 }
 static inline void pulse_liquid_capture_release(PulseLiquid *l) {
     if(l->dup)l->dup->lpVtbl->Release(l->dup);
@@ -205,7 +205,7 @@ done:
     return ok;
 }
 static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *device,ID3D11DeviceContext *ctx,
-                                       int width,int height,int diameter,uint32_t quality) {
+                                       int width,int height,int diameter,uint32_t quality,PulseLensOptions optics,int pressured) {
     int was_ready=l->ready!=0;
     l->ready=0;
     if(!pulse_liquid_admitted(w)||width<=0||height<=0||width>2048||height>2048){
@@ -224,18 +224,26 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
        r.right-r.left!=width||r.bottom-r.top!=height){pulse_liquid_capture_release(l);return 0;}
     PulseRenderRect display={l->desktop.left,l->desktop.top,l->desktop.right,l->desktop.bottom};
     PulseRenderRect window={r.left,r.top,r.right,r.bottom};
-    PulseRenderRect wanted=pulse_render_crop(display,window,PULSE_LIQUID_PAD);
-    PulseRenderRect required=pulse_render_crop(display,window,16);
+    optics=pulse_render_lens_clamp(optics);
+    uint32_t margin=pulse_render_lens_margin(optics);
+    PulseRenderRect wanted=pulse_render_crop(display,window,margin+PULSE_LIQUID_EXTRA_PAD);
+    PulseRenderRect required=pulse_render_crop(display,window,margin);
     PulseRenderRect cached={l->crop.left,l->crop.top,l->crop.right,l->crop.bottom};
     int covered=l->valid&&pulse_render_contains(cached,required);
     /* Do not allocate a replacement input on a timeout. Sample the
      * existing crop at new desktop coordinates when it covers the lens. */
     DXGI_OUTDUPL_FRAME_INFO info={0};IDXGIResource *resource=NULL;
-    int poll=!covered||!l->last_poll||now-l->last_poll>=(quality==1?66u:33u);
+    int moving=!EqualRect(&l->window,&r);
+    if(moving)l->idle_polls=0;
+    l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
+    /* Even a cache miss must not poll the output on every nested animation
+     * repaint. Geometry changes reproject a valid crop without polling. */
+    int poll=!l->last_poll||now-l->last_poll>=(!covered?16u:l->poll_interval);
     if(poll){
         l->last_poll=now;
         HRESULT hr=l->dup->lpVtbl->AcquireNextFrame(l->dup,0,&info,&resource);
         if(hr==DXGI_ERROR_WAIT_TIMEOUT){
+            if(l->idle_polls<32u)++l->idle_polls;
             if(!covered){
                 if(!l->miss_since)l->miss_since=now;
                 /* A static desktop can produce no new frame after a crop
@@ -250,6 +258,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         }else{
             static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
             ID3D11Texture2D *desktop=NULL;l->valid=0;
+            if(info.LastPresentTime.QuadPart)l->idle_polls=0;else if(l->idle_polls<32u)++l->idle_polls;
             UINT cw=(UINT)(wanted.right-wanted.left),ch=(UINT)(wanted.bottom-wanted.top);
             if(!info.ProtectedContentMaskedOut&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
                 D3D11_TEXTURE2D_DESC desc={0};desktop->lpVtbl->GetDesc(desktop,&desc);
@@ -272,9 +281,10 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     l->miss_since=0;
     UINT cw=(UINT)(l->crop.right-l->crop.left),ch=(UINT)(l->crop.bottom-l->crop.top);
     if(!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)||!l->valid){l->visible=0;return 0;}
-    PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,quality==1?6.0f:11.0f},
+    PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,(float)optics.refraction},
         {(float)(r.left-l->crop.left),(float)(r.top-l->crop.top),(float)cw,(float)ch},
-        {(float)l->iw,(float)l->ih,quality==1?1.0f:2.5f,quality==1?.5f:1.5f},{1,0,0,0}};
+        {(float)l->iw,(float)l->ih,(float)optics.blur,(float)optics.dispersion},{(float)optics.highlight/100.0f,0,0,0}};
+    l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
     l->ready=was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0?1u:(uint32_t)pulse_liquid_render(l,device,ctx,&params);
     if(l->ready){
         l->last_params=params;l->window=r;

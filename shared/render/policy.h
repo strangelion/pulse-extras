@@ -148,6 +148,34 @@ static inline int pulse_render_idle_fits(uint32_t active,uint32_t idle,uint32_t 
     return next&&((uint64_t)idle+next<=PULSE_GPU_IDLE_BUDGET)&&
         ((uint64_t)active+idle+next<=PULSE_GPU_POOL_BUDGET);
 }
+/* Bounded lens parameters in physical source pixels, not DIPs.
+ * Zero is a valid explicit setting. Consent is intentionally not part
+ * of this portable optical contract. */
+typedef struct {uint32_t refraction,blur,dispersion,highlight,refresh;} PulseLensOptions;
+static inline PulseLensOptions pulse_render_lens_default(void){
+    return (PulseLensOptions){11,3,2,100,0};
+}
+static inline PulseLensOptions pulse_render_lens_clamp(PulseLensOptions v){
+    if(v.refraction>20)v.refraction=20;
+    if(v.blur>12)v.blur=12;
+    if(v.dispersion>4)v.dispersion=4;
+    if(v.highlight>200)v.highlight=200;
+    if(v.refresh>3)v.refresh=0;
+    return v;
+}
+static inline uint32_t pulse_render_lens_margin(PulseLensOptions v){
+    v=pulse_render_lens_clamp(v);
+    return v.refraction+v.blur+v.dispersion+2u;
+}
+/* 0 adaptive, 1 economy, 2 normal, 3 fast. Idle backoff is only for
+ * adaptive mode; moving geometry still reprojects cached input immediately. */
+static inline uint32_t pulse_render_lens_interval(uint32_t refresh,uint32_t quality,uint32_t idle,int pressured){
+    uint32_t base=refresh==1?66u:refresh==2?33u:refresh==3?16u:quality==1?66u:33u;
+    if(pressured&&base<66u)base*=2u;
+    if(!refresh&&idle>=8u&&base<132u)base*=2u;
+    if(!refresh&&idle>=32u)base=132u;
+    return base>132u?132u:base;
+}
 /* Backend-neutral appearance and placement contract. Palette values use
  * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.
  * A material describes appearance, not access to the desktop backdrop. */

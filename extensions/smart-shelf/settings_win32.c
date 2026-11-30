@@ -7,7 +7,10 @@
 #include <stddef.h>
 #include <wchar.h>
 #include "native_visuals.h"
-#define SETTINGS_COUNT 42
+#define SETTINGS_COUNT 51
+#define SETTINGS_OPTICS 42
+#define SETTINGS_OPTICS_LABEL 46
+#define SETTINGS_REFRESH 50
 #define SETTINGS_LIQUID 41
 #define SETTINGS_QUALITY 40
 #define SETTINGS_MONITOR 27
@@ -17,7 +20,7 @@
 #define SETTINGS_SLIDER_LABEL 35
 #define SETTINGS_POSITION 26
 #define SETTINGS_POSITION_FIRST 100
-#define SETTINGS_GROUPS 5
+#define SETTINGS_GROUPS 6
 #define SETTINGS_NAV 700
 #define SETTINGS_FIRST 800
 typedef void (*SettingsCallback)(void *,uint32_t);
@@ -26,8 +29,11 @@ typedef struct {
     HWND navigation,heading,status;HFONT font;
     HWND controls[SETTINGS_COUNT];uint32_t group,closing,liquid_allowed;
 } Settings;
-static const unsigned starts[]={0,8,13,19,26,42};
-static const WCHAR *const groups[]={L"轮盘布局 / Wheel",L"交互方式 / Input",L"外观动画 / Appearance",L"配置管理 / Profiles",L"高级设置 / Advanced"};
+static const unsigned starts[]={0,8,13,19,26,42,51};
+static const WCHAR *const groups[]={L"轮盘布局 / Wheel",L"交互方式 / Input",L"外观动画 / Appearance",L"配置管理 / Profiles",L"高级设置 / Advanced",L"玻璃光学 / Optics"};
+static const WCHAR *const optics_names[]={L"折射位移",L"模糊半径",L"色散偏移",L"高光强度"};
+static const unsigned optics_max[]={20,12,4,200};
+static const WCHAR *const refresh_names[]={L"背景刷新：自适应",L"背景刷新：经济 (~15Hz)",L"背景刷新：标准 (~30Hz)",L"背景刷新：快速 (~60Hz)"};
 static const WCHAR *const positions[]={L"灵动岛位置：顶部居中",L"灵动岛位置：左上",L"灵动岛位置：右上",L"灵动岛位置：左侧居中",L"灵动岛位置：屏幕中央",L"灵动岛位置：右侧居中",L"灵动岛位置：左下",L"灵动岛位置：底部居中",L"灵动岛位置：右下",L"灵动岛位置：自由拖动"};
 static const WCHAR *const palettes[]={L"配色：跟随轮盘",L"配色：石墨",L"配色：海蓝",L"配色：靛紫",L"配色：青绿",L"配色：玫瑰",L"配色：琥珀",L"配色：象牙白"};
 static const WCHAR *const styles[]={L"风格：经典",L"风格：极简",L"风格：描边",L"风格：渐变",L"风格：液态玻璃（拟态）",L"风格：亚克力（拟态）",L"风格：系统亚克力（真实背景）",L"风格：系统玻璃（背景模糊）",L"风格：真实液态玻璃（需屏幕采样授权）"};
@@ -90,6 +96,10 @@ static void slider_label(Settings *s,unsigned n,uint32_t value){
     else swprintf(text,80,n==4?L"%ls：%u DIP":L"%ls：%u%%",slider_names[n],value);
     SetWindowTextW(s->controls[SETTINGS_SLIDER_LABEL+n],text);
 }
+static void optics_label(Settings *s,unsigned n,uint32_t value){
+    WCHAR text[80];swprintf(text,80,n==3?L"%ls：%u%%":L"%ls：%u px",optics_names[n],value);
+    SetWindowTextW(s->controls[SETTINGS_OPTICS_LABEL+n],text);
+}
 static void layout(Settings *s){
     HWND w=s->window;RECT rc;
     if(!w||!GetClientRect(w,&rc))return;
@@ -103,6 +113,22 @@ static void layout(Settings *s){
     MoveWindow(s->status,x,bottom+gap,width,status_h,TRUE);
     unsigned group=s->group<SETTINGS_GROUPS?s->group:0;
     SetWindowTextW(s->heading,groups[group]);
+    if(group==5){
+        int col=(width-gap)/2,step=(bottom-top-2*gap)/3,label=shelf_dpi_scale(w,22);
+        if(step<=label)return;
+        for(unsigned k=0;k<SETTINGS_COUNT;k++){
+            HWND ctrl=s->controls[k];if(!ctrl)continue;
+            if(k<SETTINGS_OPTICS){ShowWindow(ctrl,SW_HIDE);continue;}
+            if(k==SETTINGS_REFRESH)MoveWindow(ctrl,x,top+2*(step+gap),width,shelf_dpi_scale(w,180),TRUE);
+            else{
+                unsigned n=k>=SETTINGS_OPTICS_LABEL?k-SETTINGS_OPTICS_LABEL:k-SETTINGS_OPTICS;
+                int y=top+(int)(n/2)*(step+gap),left=x+(int)(n%2)*(col+gap);
+                MoveWindow(ctrl,left,y+(k<SETTINGS_OPTICS_LABEL?label:0),col,k<SETTINGS_OPTICS_LABEL?step-label:label,TRUE);
+            }
+            ShowWindow(ctrl,SW_SHOWNA);
+        }
+        return;
+    }
     if(group==4){
         int col=(width-gap)/2,step=(bottom-top-5*gap)/6;
         if(step<1)return;
@@ -110,7 +136,7 @@ static void layout(Settings *s){
         if(track_h<1)track_h=1;
         for(unsigned k=0;k<SETTINGS_COUNT;k++){
             HWND ctrl=s->controls[k];if(!ctrl)continue;
-            if(k<SETTINGS_POSITION){ShowWindow(ctrl,SW_HIDE);continue;}
+            if(k<SETTINGS_POSITION||k>=SETTINGS_OPTICS){ShowWindow(ctrl,SW_HIDE);continue;}
             if(k==SETTINGS_LIQUID){
                 MoveWindow(ctrl,x,top+5*(step+gap),width,step,TRUE);
             }else if(k==SETTINGS_QUALITY){
@@ -180,6 +206,14 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         case WM_HSCROLL:{
             HWND ctrl=(HWND)lp;
             if(!s->closing&&ctrl&&IsWindowVisible(ctrl)&&IsWindowEnabled(ctrl)){
+                for(unsigned n=0;n<4;n++)if(ctrl==s->controls[SETTINGS_OPTICS+n]){
+                    LRESULT value=SendMessageW(ctrl,TBM_GETPOS,0,0);
+                    if(value>=0&&value<=(LRESULT)optics_max[n]){
+                        optics_label(s,n,(uint32_t)value);
+                        if(s->callback)s->callback(s->user,7000+n*256+(uint32_t)value);
+                    }
+                    return 0;
+                }
                 for(unsigned n=0;n<5;n++)if(ctrl==s->controls[SETTINGS_SLIDER+n]){
                     LRESULT value=SendMessageW(ctrl,TBM_GETPOS,0,0);
                     if(value>=(LRESULT)slider_min[n]&&value<=(LRESULT)slider_max[n]){
@@ -201,6 +235,12 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                (HWND)lp==s->controls[SETTINGS_POSITION]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT selected=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
                 if(selected>=0&&selected<10&&s->callback)s->callback(s->user,SETTINGS_POSITION_FIRST+(uint32_t)selected);
+                return 0;
+            }
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_REFRESH&&HIWORD(wp)==CBN_SELCHANGE&&
+               (HWND)lp==s->controls[SETTINGS_REFRESH]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
+                if(row>=0&&row<4&&s->callback)s->callback(s->user,580+(uint32_t)row);
                 return 0;
             }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_LIQUID&&HIWORD(wp)==BN_CLICKED&&
@@ -274,7 +314,13 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,0,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        if(k==SETTINGS_LIQUID)
+        if(k==SETTINGS_REFRESH)
+            s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
+        else if(k>=SETTINGS_OPTICS_LABEL)
+            s->controls[k]=control(w,L"STATIC",L"",SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
+        else if(k>=SETTINGS_OPTICS)
+            s->controls[k]=control(w,TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,SETTINGS_FIRST+(int)k);
+        else if(k==SETTINGS_LIQUID)
             s->controls[k]=control(w,L"BUTTON",L"启用本次屏幕采样",WS_TABSTOP|BS_PUSHBUTTON|BS_MULTILINE,SETTINGS_FIRST+(int)k);
         else if(k==SETTINGS_QUALITY)
             s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
@@ -286,13 +332,20 @@ int shelf_settings_open(Settings *s){
             s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
         else s->controls[k]=control(w,k?L"BUTTON":L"STATIC",L"",k?WS_TABSTOP|BS_PUSHBUTTON|BS_MULTILINE:SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
         if(!s->controls[k])goto fail;
-        if(k&&(k<SETTINGS_SLIDER_LABEL||k>=SETTINGS_QUALITY)&&!SetWindowSubclass(s->controls[k],settings_child,1,(DWORD_PTR)s))goto fail;
+        if(k&&(k<SETTINGS_SLIDER_LABEL||(k>=SETTINGS_QUALITY&&k<SETTINGS_OPTICS_LABEL)||k==SETTINGS_REFRESH)&&!SetWindowSubclass(s->controls[k],settings_child,1,(DWORD_PTR)s))goto fail;
     }
     for(unsigned k=0;k<10;k++)if(!combo_add(s->controls[SETTINGS_POSITION],positions[k],k))goto fail;
     for(unsigned k=0;k<8;k++)if(!combo_add(s->controls[SETTINGS_PALETTE],palettes[k],k))goto fail;
     for(unsigned k=0;k<9;k++)if(!combo_add(s->controls[SETTINGS_STYLE],styles[k],k))goto fail;
     for(unsigned k=0;k<5;k++)if(!combo_add(s->controls[SETTINGS_QUALITY],qualities[k],k))goto fail;
     combo_select(s->controls[SETTINGS_QUALITY],0);
+    for(unsigned n=0;n<4;n++){
+        if(!combo_add(s->controls[SETTINGS_REFRESH],refresh_names[n],n))goto fail;
+        SendMessageW(s->controls[SETTINGS_OPTICS+n],TBM_SETRANGE,TRUE,MAKELPARAM(0,optics_max[n]));
+        SendMessageW(s->controls[SETTINGS_OPTICS+n],TBM_SETPAGESIZE,0,n==3?10:1);
+        optics_label(s,n,0);
+    }
+    combo_select(s->controls[SETTINGS_REFRESH],0);
     refresh_monitors(s,0);
     for(unsigned k=0;k<5;k++){
         SendMessageW(s->controls[SETTINGS_SLIDER+k],TBM_SETRANGE,TRUE,MAKELPARAM(slider_min[k],slider_max[k]));
@@ -334,6 +387,13 @@ void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed
     combo_select(s->controls[SETTINGS_PALETTE],v->island_palette);
     combo_select(s->controls[SETTINGS_STYLE],v->island_style);
     combo_select(s->controls[SETTINGS_QUALITY],v->render_quality);
+    combo_select(s->controls[SETTINGS_REFRESH],v->lens_refresh);
+    uint32_t optics[]={v->lens_refraction,v->lens_blur,v->lens_dispersion,v->lens_highlight};
+    for(unsigned n=0;n<4;n++){
+        HWND track=s->controls[SETTINGS_OPTICS+n];
+        if(SendMessageW(track,TBM_GETPOS,0,0)!=(LRESULT)optics[n])SendMessageW(track,TBM_SETPOS,TRUE,optics[n]);
+        optics_label(s,n,optics[n]);
+    }
     s->liquid_allowed=allowed!=0;
     SetWindowTextW(s->controls[SETTINGS_LIQUID],allowed?L"撤销屏幕采样授权":L"允许本次屏幕采样（GPU 局部，不保存、不上传；岛从录屏排除）");
     EnableWindow(s->controls[SETTINGS_LIQUID],v->island_style==8);

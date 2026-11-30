@@ -2712,6 +2712,32 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.refreshPanel();
         return;
     }
+    if (index >= settings_mod.refresh_first and index < settings_mod.refresh_first + 4) {
+        self.visual.lens_refresh = index - settings_mod.refresh_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.optics_first and index < settings_mod.optics_first + 4 * settings_mod.optics_stride) {
+        const encoded = index - settings_mod.optics_first;
+        const value = encoded % settings_mod.optics_stride;
+        switch (encoded / settings_mod.optics_stride) {
+            0 => if (value <= 20) {
+                self.visual.lens_refraction = value;
+            },
+            1 => if (value <= 12) {
+                self.visual.lens_blur = value;
+            },
+            2 => if (value <= 4) {
+                self.visual.lens_dispersion = value;
+            },
+            3 => if (value <= 200) {
+                self.visual.lens_highlight = value;
+            },
+            else => return,
+        }
+        self.refreshPanel();
+        return;
+    }
     if (index >= settings_mod.slider_first and index < settings_mod.slider_first + 5 * settings_mod.slider_stride) {
         const encoded = index - settings_mod.slider_first;
         const value = encoded % settings_mod.slider_stride;

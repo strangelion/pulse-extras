@@ -8,7 +8,7 @@ typedef void (*SettingsCallback)(void *,uint32_t);
 typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
-    HWND controls[42];uint32_t group,closing,liquid_allowed;
+    HWND controls[51];uint32_t group,closing,liquid_allowed;
 } Settings;
 int shelf_settings_open(Settings *);
 int shelf_settings_close(Settings *);
@@ -67,6 +67,18 @@ int main(void){
         CHECK(IsWindowEnabled(s.controls[41])&&s.liquid_allowed);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(841,BN_CLICKED),(LPARAM)s.controls[41]);
         CHECK(result==560);
+        v.lens_refraction=17;v.lens_blur=8;v.lens_dispersion=3;v.lens_highlight=120;v.lens_refresh=3;
+        shelf_settings_appearance(&s,&v,0);
+        SendMessageW(s.navigation,LB_SETCURSEL,5,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
+        CHECK(s.group==5&&!IsWindowVisible(s.controls[41])&&IsWindowVisible(s.controls[42]));
+        CHECK(SendMessageW(s.controls[42],TBM_GETPOS,0,0)==17&&SendMessageW(s.controls[50],CB_GETCURSEL,0,0)==3);
+        SendMessageW(s.controls[42],TBM_SETPOS,TRUE,19);
+        SendMessageW(s.window,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)s.controls[42]);
+        CHECK(result==7019);
+        SendMessageW(s.controls[50],CB_SETCURSEL,1,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(850,CBN_SELCHANGE),(LPARAM)s.controls[50]);
+        CHECK(result==581);
         HFONT stock=(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         CHECK(stock&&GetObjectType(stock)==OBJ_FONT&&!s.font);
         CHECK((HFONT)SendMessageW(s.navigation,WM_GETFONT,0,0)==stock);

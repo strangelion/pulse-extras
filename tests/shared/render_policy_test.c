@@ -106,6 +106,16 @@ int main(void) {
     CHECK(pulse_render_material_sample(&material,530).base==plain.base);
     pulse_render_material_retarget(&material,glass,540,0);
     CHECK(!pulse_render_material_active(&material,540)&&pulse_render_material_sample(&material,540).top==glass.top);
+    PulseLensOptions lens=pulse_render_lens_default();
+    CHECK(pulse_render_lens_margin(lens)==18);
+    lens=pulse_render_lens_clamp((PulseLensOptions){UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,99});
+    CHECK(lens.refraction==20&&lens.blur==12&&lens.dispersion==4&&lens.highlight==200&&lens.refresh==0);
+    CHECK(pulse_render_lens_margin(lens)==38);
+    CHECK(pulse_render_lens_interval(0,0,0,0)==33);
+    CHECK(pulse_render_lens_interval(0,0,8,0)==66);
+    CHECK(pulse_render_lens_interval(0,0,32,0)==132);
+    CHECK(pulse_render_lens_interval(3,0,0,1)==32);
+    CHECK(pulse_render_lens_interval(1,4,32,0)==66);
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);

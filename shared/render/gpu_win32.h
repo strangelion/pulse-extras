@@ -185,7 +185,7 @@ failed:
     shelf_gpu_release(g);return NULL;
 }
 static inline ShelfGpu *shelf_gpu_create(HWND w){return pulse_gpu_create(w,NULL);}
-static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height,uint32_t quality) {
+static inline int pulse_gpu_begin_optics(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height,uint32_t quality,PulseLensOptions optics) {
     if(!g->pool||g->pool->thread!=GetCurrentThreadId()||g->pool->active||g->presenter.failed||w<=0||h<=0||
        FAILED(g->device->lpVtbl->GetDeviceRemovedReason(g->device)))return 0;
     uint64_t now=GetTickCount64(),gpu_us=0;
@@ -254,9 +254,13 @@ static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alp
     }
     (void)pulse_gpu_timing_start(&g->timing,g->device,g->context,g->timing_epoch);
     if(pulse_liquid_enabled(g->presenter.window))
-        (void)pulse_liquid_prepare(&g->liquid,g->presenter.window,g->device,g->context,w,h,roundness,quality);
+        (void)pulse_liquid_prepare(&g->liquid,g->presenter.window,g->device,g->context,w,h,roundness,quality,optics,
+            g->budget.average_us>(g->interval_ms?g->interval_ms:16u)*800u||g->gpu_budget.average_us>(g->interval_ms?g->interval_ms:16u)*800u);
     else if(g->liquid.dup||g->liquid.input)pulse_liquid_capture_release(&g->liquid);
     return pulse_d2d_gpu_begin(&g->vector,w*(int)q,h*(int)q,roundness*(int)q,alpha,font_height*(int)q);
+}
+static inline int shelf_gpu_begin(ShelfGpu *g,int w,int h,int roundness,BYTE alpha,int font_height,uint32_t quality){
+    return pulse_gpu_begin_optics(g,w,h,roundness,alpha,font_height,quality,pulse_render_lens_default());
 }
 static inline int shelf_gpu_present(ShelfGpu *g,int w,int h) {
     /* GPU begin clears the entire capacity texture to transparent before

@@ -46,6 +46,12 @@ typedef struct {
 } Target;
 _Static_assert(sizeof(View)==16 && offsetof(View,length)==8,"view ABI");
 static const UINT_PTR island_timer=91,liquid_timer=92;
+#define LIQUID_INTERVAL_PROP L"PulseExtras.Render.LensInterval.v1"
+static void stop_liquid_timer(HWND w){RemovePropW(w,LIQUID_INTERVAL_PROP);KillTimer(w,liquid_timer);}
+static void arm_liquid_timer(HWND w,uint32_t ms){
+    if((uintptr_t)GetPropW(w,LIQUID_INTERVAL_PROP)==ms)return;
+    if(SetTimer(w,liquid_timer,ms,NULL))SetPropW(w,LIQUID_INTERVAL_PROP,(HANDLE)(uintptr_t)ms);
+}
 static const UINT_PTR subclass_id=92;
 static const int hotkey_id=94;
 static void signal_feedback(Island *,uint32_t);
@@ -366,7 +372,8 @@ static void paint(Island *s,HWND w) {
     if((GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP)||pulse_backdrop_active(w)){
         if(pulse_backdrop_active(w))FillRect(dc,&rc,(HBRUSH)GetStockObject(BLACK_BRUSH));
         ShelfCache *cache=NULL;
-        int gpu=shelf_begin_gpu(w,rc.right,rc.bottom,roundness,(BYTE)s->layer_alpha,scaled(w,14),s->visual.render_quality,&cache);
+        PulseLensOptions optics={s->visual.lens_refraction,s->visual.lens_blur,s->visual.lens_dispersion,s->visual.lens_highlight,s->visual.lens_refresh};
+        int gpu=pulse_surface_begin_gpu_optics(w,rc.right,rc.bottom,roundness,(BYTE)s->layer_alpha,scaled(w,14),s->visual.render_quality,optics,&cache);
         if(gpu>0){
             ShelfGpu *g=cache->gpu;
             island_scene(s,w,dc,rc,(int)g->scale,&g->vector,pulse_liquid_enabled(w)?&g->liquid:NULL);
@@ -483,7 +490,7 @@ static void toggle_expansion(Island *s,HWND w) {
     if(s->window==w) publish_access(s,w);
 }
 static void revoke_liquid(HWND w) {
-    KillTimer(w,liquid_timer);
+    stop_liquid_timer(w);
     if(RemovePropW(w,PULSE_LIQUID_PROP))SetWindowDisplayAffinity(w,0);
     ShelfCache *cache=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
     if(cache&&cache->gpu&&!cache->busy)pulse_liquid_capture_release(&cache->gpu->liquid);
@@ -516,13 +523,20 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_PAINT:paint(s,w);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_SHOWWINDOW:
-            if(wp&&pulse_liquid_enabled(w))SetTimer(w,liquid_timer,s->visual.render_quality==1?66:33,NULL);
-            else {KillTimer(w,liquid_timer);ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);}
+            if(wp&&pulse_liquid_enabled(w))arm_liquid_timer(w,pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0));
+            else {stop_liquid_timer(w);ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);}
             break;
         case WM_TIMER:
             if(wp==liquid_timer){
-                if(!s->closing&&pulse_liquid_admitted(w))InvalidateRect(w,NULL,FALSE);
-                else {KillTimer(w,liquid_timer);ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);}
+                if(!s->closing&&pulse_liquid_admitted(w)){
+                    ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
+                    uint32_t ms=c&&c->gpu&&c->gpu->liquid.poll_interval?c->gpu->liquid.poll_interval:
+                        pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0);
+                    if(s->moving||s->expansion.active||pulse_render_material_active(&s->material,GetTickCount64()))
+                        ms=pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0);
+                    arm_liquid_timer(w,ms);InvalidateRect(w,NULL,FALSE);
+                }
+                else {stop_liquid_timer(w);ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);}
                 return 0;
             }
             if(wp==island_timer) {animate(s,w);return 0;}
@@ -656,7 +670,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             return 0;
         case WM_DPICHANGED:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:
             {ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)c->gpu->interval_ms=0;}
-            if(pulse_liquid_enabled(w)){ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);if(pulse_liquid_admitted(w))SetTimer(w,liquid_timer,s->visual.render_quality==1?66:33,NULL);}
+            if(pulse_liquid_enabled(w)){ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);if(pulse_liquid_admitted(w))arm_liquid_timer(w,pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0));}
             if(!s->resizing&&!s->moving){shelf_stop_animation_timer(w,island_timer);schedule(s,w);}return 0;
         case WM_SETFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_KILLFOCUS:
@@ -665,7 +679,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_CLOSE:begin_close(s,w);return 0;
         case WM_NCDESTROY:
             shelf_stop_animation_timer(w,island_timer);
-            KillTimer(w,liquid_timer);
+            stop_liquid_timer(w);
             shelf_cache_destroy(w);
             RemovePropW(w,PULSE_LIQUID_PROP);
             RemovePropW(w,PULSE_BACKDROP_PROP);
@@ -797,7 +811,7 @@ void shelf_island_update(Island *s) {
             s->shown_count=s->count;s->shown_selected=s->selected;
             shelf_snap(&s->count_track,0.0f);shelf_retarget(&s->count_track,1.0f,GetTickCount64(),180,shelf_visual_motion(s->visual));
         }
-        if(pulse_liquid_enabled(s->window)&&pulse_liquid_admitted(s->window))SetTimer(s->window,liquid_timer,s->visual.render_quality==1?66:33,NULL);
+        if(pulse_liquid_enabled(s->window)&&pulse_liquid_admitted(s->window))arm_liquid_timer(s->window,pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0));
         hotkey(s,s->window);schedule(s,s->window);
     }
 }

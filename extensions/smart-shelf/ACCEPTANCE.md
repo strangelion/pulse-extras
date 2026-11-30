@@ -97,3 +97,5 @@ Shared device: validate two HWNDs using one D3D11 device and context, independen
 Idle source texture cache: verify exact-size cross-window identity, clearing, private/failed exclusion, budget eviction and last owner release. Adaptive sample ceiling: deterministic portable pressure/hysteresis tests; physical GPU timing and refresh pacing remain pending. No captured desktop textures enter the pool.
 
 Verify nonblocking timestamp query retirement, unsupported/disjoint fallback, separate CPU/GPU pressure ceilings, and actual GPU timing on hardware. Material transition portable tests cover interrupted retarget, repeated target and reduced motion. Visible light/dark, fast reversal, system-backdrop changes and capture revocation require real host testing; no stale captured texture crossfade.
+
+V8 optics: verify all parameter endpoints, old-profile defaults, live updates without shader recompilation, adaptive idle/motion and pressure behavior, crop margin growth at screen edges, permission unchanged after import, and no leaked timer on revoke/close. Real-machine visual acceptance remains pending.

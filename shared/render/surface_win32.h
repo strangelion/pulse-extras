@@ -116,8 +116,8 @@ static inline int pulse_surface_share_device(HWND w,HWND peer){
 }
 /* Returns 1 with a borrowed cache on success, 0 for ordinary CPU paint,
  * -1 for reentrant/retired paint. No style switch while GPU is attached. */
-static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundness,BYTE alpha,
-                                  int font_height,uint32_t quality,PulseSurfaceCache **out) {
+static inline int pulse_surface_begin_gpu_optics(HWND w,int width,int height,int roundness,BYTE alpha,
+                                  int font_height,uint32_t quality,PulseLensOptions optics,PulseSurfaceCache **out) {
     *out=NULL;
     LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
     if((!(style&WS_EX_NOREDIRECTIONBITMAP)&&!pulse_backdrop_active(w))||(style&WS_EX_LAYERED))return 0;
@@ -141,7 +141,7 @@ static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundn
         }
         if(c->gpu&&!c->gpu->interval_ms)c->gpu->interval_ms=pulse_window_frame_interval(w);
         if(c->gpu){c->gpu_alloc_before=c->gpu->texture_allocations;c->gpu_reuse_before=c->gpu->texture_reuses;c->gpu_surface_before=c->gpu->surface_allocations;}
-        if(c->gpu&&!c->retired&&shelf_gpu_begin(c->gpu,width,height,roundness,alpha,font_height,quality)){
+        if(c->gpu&&!c->retired&&pulse_gpu_begin_optics(c->gpu,width,height,roundness,alpha,font_height,quality,optics)){
             *out=c;return 1;
         }
     }
@@ -151,6 +151,10 @@ static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundn
     c->busy=0;
     if(c->retired){pulse_surface_cache_free(c);return -1;}
     return 0;
+}
+static inline int pulse_surface_begin_gpu(HWND w,int width,int height,int roundness,BYTE alpha,
+                                  int font_height,uint32_t quality,PulseSurfaceCache **out){
+    return pulse_surface_begin_gpu_optics(w,width,height,roundness,alpha,font_height,quality,pulse_render_lens_default(),out);
 }
 static inline int pulse_surface_end_gpu(PulseSurfaceCache *c,int width,int height) {
     int ok=!c->retired&&shelf_gpu_present(c->gpu,width,height);
