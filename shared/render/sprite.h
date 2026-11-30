@@ -6,6 +6,10 @@
 #define PULSE_RENDER_SPRITE_H
 #include <stdint.h>
 #include <stddef.h>
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define PULSE_RENDER_SPRITE_HAS_SSE2 1
+#endif
 typedef struct {uint32_t first,second,weight;} PulseSpriteAxis;
 /* Compute one pixel-center mapping in 16.16 fixed point. Callers advance
  * by step instead of performing a 64-bit divide for every output pixel. */
@@ -36,6 +40,33 @@ static inline void pulse_sprite_pixel(const uint8_t *src,uint8_t *dst){
     dst[2]=(uint8_t)((src[0]*a+127u)/255u);
     dst[3]=(uint8_t)a;
 }
+#ifdef PULSE_RENDER_SPRITE_HAS_SSE2
+static inline __m128i pulse_sprite_premul4_sse2(__m128i v){
+    const __m128i low_mask=_mm_setr_epi16(-1,-1,-1,-1,0,0,0,0);
+    const __m128i high_mask=_mm_setr_epi16(0,0,0,0,-1,-1,-1,-1);
+    const __m128i alpha_mask=_mm_setr_epi16(0,0,0,-1,0,0,0,-1);
+    const __m128i alpha=_mm_or_si128(
+        _mm_and_si128(_mm_shufflelo_epi16(v,_MM_SHUFFLE(3,3,3,3)),low_mask),
+        _mm_and_si128(_mm_shufflehi_epi16(v,_MM_SHUFFLE(3,3,3,3)),high_mask));
+    const __m128i bgra=_mm_shufflehi_epi16(
+        _mm_shufflelo_epi16(v,_MM_SHUFFLE(3,0,1,2)),_MM_SHUFFLE(3,0,1,2));
+    const __m128i product=_mm_add_epi16(_mm_mullo_epi16(bgra,alpha),_mm_set1_epi16(127));
+    const __m128i divided=_mm_srli_epi16(_mm_add_epi16(product,
+        _mm_add_epi16(_mm_set1_epi16(1),_mm_srli_epi16(product,8))),8);
+    return _mm_or_si128(_mm_andnot_si128(alpha_mask,divided),_mm_and_si128(alpha_mask,v));
+}
+#endif
+static inline void pulse_sprite_pixels4(const uint8_t *src,uint8_t *dst){
+#ifdef PULSE_RENDER_SPRITE_HAS_SSE2
+    const __m128i zero=_mm_setzero_si128();
+    const __m128i raw=_mm_loadu_si128((const __m128i *)(const void *)src);
+    const __m128i lo=_mm_unpacklo_epi8(raw,zero),hi=_mm_unpackhi_epi8(raw,zero);
+    const __m128i out=_mm_packus_epi16(pulse_sprite_premul4_sse2(lo),pulse_sprite_premul4_sse2(hi));
+    _mm_storeu_si128((__m128i *)(void *)dst,out);
+#else
+    for(unsigned i=0;i<4;i++)pulse_sprite_pixel(src+i*4u,dst+i*4u);
+#endif
+}
 /* Logical dimensions <=8192; destination <=1 MiPixel. Source stride
  * measured in pixels. Validate all byte ranges before writing anything. */
 static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
@@ -53,7 +84,9 @@ static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
         for(uint32_t y=0;y<dh;y++){
             const uint8_t *line=base+(size_t)y*stride*4u;
             uint8_t *out=dst+(size_t)y*dw*4u;
-            for(uint32_t x=0;x<dw;x++)pulse_sprite_pixel(line+x*4u,out+x*4u);
+            uint32_t x=0;
+            for(;x+4u<=dw;x+=4u)pulse_sprite_pixels4(line+x*4u,out+x*4u);
+            for(;x<dw;x++)pulse_sprite_pixel(line+x*4u,out+x*4u);
         }
         return 1;
     }
@@ -76,9 +109,9 @@ static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
             uint32_t w00=ix*iy,w10=wx*iy,w01=ix*wy,w11=wx*wy;
             uint32_t a00=w00*p00[3],a10=w10*p10[3],a01=w01*p01[3],a11=w11*p11[3];
             uint32_t alpha=a00+a10+a01+a11;
-            uint32_t blue=a00*p00[0]+a10*p10[0]+a01*p01[0]+a11*p11[0];
+            uint32_t blue=a00*p00[2]+a10*p10[2]+a01*p01[2]+a11*p11[2];
             uint32_t green=a00*p00[1]+a10*p10[1]+a01*p01[1]+a11*p11[1];
-            uint32_t red=a00*p00[2]+a10*p10[2]+a01*p01[2]+a11*p11[2];
+            uint32_t red=a00*p00[0]+a10*p10[0]+a01*p01[0]+a11*p11[0];
             out[0]=(uint8_t)((blue+den/2u)/den);
             out[1]=(uint8_t)((green+den/2u)/den);
             out[2]=(uint8_t)((red+den/2u)/den);
