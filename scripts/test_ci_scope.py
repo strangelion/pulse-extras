@@ -31,6 +31,7 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(classify([path, "extensions/smart-shelf/island_win32.c"]), "shelf")
             self.assertEqual(classify([path, "shared/companion/pet_surface_win32.c"]), "full")
         self.assertEqual(classify(["shared/render/future_backend.h"]), "full")
+        self.assertEqual(classify(["shared/render/sprite.h"]), "full")
         self.assertEqual(classify(["shared/render/policy.h", ".github/workflows/zig.yml"]), "full")
 
     def test_share_only(self):

@@ -230,12 +230,12 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         pulse_liquid_capture_release(l);return 0;
     }
     ULONGLONG now=GetTickCount64();
-    if(l->failed||now<l->retry_at)return 0;
+    if(l->failed||now<l->retry_at){l->poll_interval=132;return 0;}
     HMONITOR monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
     RECT r={0};if(!GetWindowRect(w,&r))return 0;
     if(l->dup&&monitor!=l->monitor)pulse_liquid_capture_release(l);
     if(!pulse_liquid_shaders(l,device))return 0;
-    if(!l->dup&&!pulse_liquid_connect(l,device,monitor)){l->retry_at=now+2000;return 0;}
+    if(!l->dup&&!pulse_liquid_connect(l,device,monitor)){l->retry_at=now+2000;l->poll_interval=132;return 0;}
     /* Single-output, unrotated capture only. Do not use partially valid
      * pixels when a window crosses an output or is beyond its desktop. */
     if(r.left<l->desktop.left||r.top<l->desktop.top||r.right>l->desktop.right||r.bottom>l->desktop.bottom||
@@ -275,10 +275,12 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;
         }else{
             static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
-            ID3D11Texture2D *desktop=NULL;l->valid=0;
+            ID3D11Texture2D *desktop=NULL;
+            int reuse=pulse_render_lens_reuse(covered,info.ProtectedContentMaskedOut,info.LastPresentTime.QuadPart!=0);
+            if(!reuse)l->valid=0;
             if(info.LastPresentTime.QuadPart)l->idle_polls=0;else if(l->idle_polls<32u)++l->idle_polls;
             UINT cw=(UINT)(wanted.right-wanted.left),ch=(UINT)(wanted.bottom-wanted.top);
-            if(!info.ProtectedContentMaskedOut&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
+            if(!reuse&&!info.ProtectedContentMaskedOut&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
                 D3D11_TEXTURE2D_DESC desc={0};desktop->lpVtbl->GetDesc(desktop,&desc);
                 D3D11_BOX box={(UINT)(wanted.left-l->desktop.left),(UINT)(wanted.top-l->desktop.top),0,
                                (UINT)(wanted.right-l->desktop.left),(UINT)(wanted.bottom-l->desktop.top),1};
@@ -295,7 +297,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             if(resource)resource->lpVtbl->Release(resource);
             if(FAILED(l->dup->lpVtbl->ReleaseFrame(l->dup))){pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
             if(!l->valid){pulse_liquid_images_release(l);return 0;}
-            was_ready=0;
+            if(!reuse)was_ready=0;
         }
     }
     if(!covered||!l->valid){l->visible=0;

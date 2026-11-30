@@ -163,6 +163,12 @@ static inline PulseLensOptions pulse_render_lens_clamp(PulseLensOptions v){
     if(v.refresh>3)v.refresh=0;
     return v;
 }
+/* Desktop duplication can signal only mouse-pointer movement. A valid
+ * covered crop needs no GPU copy in that case; protected content always
+ * invalidates it, and a crop miss always requests current pixels. */
+static inline int pulse_render_lens_reuse(int covered,int protected_content,int desktop_changed){
+    return covered&&!protected_content&&!desktop_changed;
+}
 static inline uint32_t pulse_render_lens_margin(PulseLensOptions v){
     v=pulse_render_lens_clamp(v);
     return v.refraction+v.blur+v.dispersion+2u;
