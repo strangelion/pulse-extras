@@ -14,6 +14,21 @@
 #include "runtime_file_policy.h"
 #include "runtime_vfs_state.h"
 #define BAD_ATTR (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|0x00040000u|0x00400000u)
+/* Retry only transient failures on the already-owned handle. No reopen,
+ * path-based removal, recursive deletion or ACL changes. */
+static int discard_created(HANDLE object) {
+    FILE_DISPOSITION_INFO disposition={TRUE};
+    for(unsigned attempt=0;attempt<5;attempt++){
+        if(SetFileInformationByHandle(object,FileDispositionInfo,&disposition,sizeof(disposition)))return 1;
+        DWORD err=GetLastError();
+        if((err!=ERROR_SHARING_VIOLATION&&err!=ERROR_LOCK_VIOLATION&&err!=ERROR_DIR_NOT_EMPTY)||attempt==4){
+            OutputDebugStringW(L"Smart Shelf: owned VFS output cleanup failed; host temporary cleanup required.");
+            SetLastError(err);return 0;
+        }
+        Sleep(10);
+    }
+    return 0;
+}
 static int verify_path(HANDLE h,const WCHAR *expected) {
     WCHAR resolved[512];
     DWORD n=GetFinalPathNameByHandleW(h,resolved,512,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
@@ -136,7 +151,7 @@ int shelf_runtime_vfs_materialize_diagnostic(const unsigned char *path,size_t pa
 done:
     saved=ok?ERROR_SUCCESS:GetLastError();
     if(file!=INVALID_HANDLE_VALUE) {
-        if(!ok){FILE_DISPOSITION_INFO disposition={TRUE};if(!SetFileInformationByHandle(file,FileDispositionInfo,&disposition,sizeof(disposition))){stage="cleanup";saved=GetLastError();}}
+        if(!ok&&!discard_created(file)){stage="cleanup";saved=GetLastError();}
         CloseHandle(file);
     }
     while(count)CloseHandle(parents[--count]);
@@ -221,7 +236,7 @@ int shelf_runtime_vfs_extract_items(const unsigned char *path,size_t path_len,
     ok=1;
 done:
     if(folder!=INVALID_HANDLE_VALUE) {
-        if(!ok){FILE_DISPOSITION_INFO disposition={TRUE};(void)SetFileInformationByHandle(folder,FileDispositionInfo,&disposition,sizeof(disposition));}
+        if(!ok&&!discard_created(folder))ok=0;
         CloseHandle(folder);
     }
     while(count)CloseHandle(parents[--count]);
@@ -231,7 +246,7 @@ done:
 /* A DLL-scoped, bounded registry with never-reused mount IDs. Worker
  * callbacks copy state under the lock; no native or host call runs locked.
  * Revocation immediately removes the key, including in-flight CAS writes. */
-typedef struct {uint64_t id;int active;ShelfVfsState state;} ShelfWritableMount;
+typedef struct {uint64_t id;int active,writable;ShelfVfsState state;} ShelfWritableMount;
 static SRWLOCK writable_lock=SRWLOCK_INIT;
 static ShelfWritableMount writable_mounts[4];
 static uint64_t writable_next;
@@ -239,10 +254,10 @@ static ShelfWritableMount *writable_find(uint64_t id) {
     if(id)for(size_t i=0;i<4;i++)if(writable_mounts[i].id==id)return &writable_mounts[i];
     return NULL;
 }
-uint64_t shelf_vfs_writable_reserve(uint32_t value) {
+uint64_t shelf_vfs_writable_reserve(uint32_t value,int writable) {
     uint64_t id=0;AcquireSRWLockExclusive(&writable_lock);
     if(writable_next!=UINT64_MAX)for(size_t i=0;i<4;i++)if(!writable_mounts[i].id){
-        ShelfWritableMount *m=&writable_mounts[i];id=++writable_next;m->id=id;m->active=0;
+        ShelfWritableMount *m=&writable_mounts[i];id=++writable_next;m->id=id;m->active=0;m->writable=writable!=0;
         shelf_vfs_init(&m->state,value);break;
     }
     ReleaseSRWLockExclusive(&writable_lock);return id;
@@ -258,12 +273,18 @@ void shelf_vfs_writable_drop(uint64_t id) {
 int shelf_vfs_writable_load(uint64_t id,ShelfVfsState *out) {
     if(!out)return 0;
     AcquireSRWLockShared(&writable_lock);ShelfWritableMount *m=writable_find(id);
-    int ok=m&&m->active;if(ok)*out=m->state;else memset(out,0,sizeof(*out));
+    int ok=m&&m->active&&m->writable;if(ok)*out=m->state;else memset(out,0,sizeof(*out));
+    ReleaseSRWLockShared(&writable_lock);return ok;
+}
+int shelf_vfs_readonly_value(uint64_t id,uint32_t *out) {
+    if(!out)return 0;
+    AcquireSRWLockShared(&writable_lock);ShelfWritableMount *m=writable_find(id);
+    int ok=m&&m->active&&!m->writable;if(ok)*out=m->state.current.value;
     ReleaseSRWLockShared(&writable_lock);return ok;
 }
 int shelf_vfs_writable_commit(uint64_t id,uint64_t expected,const ShelfVfsFile *next,int restore) {
     AcquireSRWLockExclusive(&writable_lock);ShelfWritableMount *m=writable_find(id);
-    int ok=m&&m->active&&shelf_vfs_commit(&m->state,expected,next,restore);
+    int ok=m&&m->active&&m->writable&&shelf_vfs_commit(&m->state,expected,next,restore);
     ReleaseSRWLockExclusive(&writable_lock);return ok;
 }
 int shelf_vfs_read_scalar(const unsigned char *path,size_t len,uint32_t *out) {

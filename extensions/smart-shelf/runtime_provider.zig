@@ -44,6 +44,8 @@ pub const Provider = struct {
     id: u64 = 0,
     panel: u64 = 0,
     request_id: u64 = 0,
+    request_page_size: u32 = max_rows,
+    request_offset: usize = 0,
     revision: u64 = 1,
     published_revision: u64 = 0,
     bound: bool = false,
@@ -109,19 +111,24 @@ pub const Provider = struct {
         if (self.published_revision == self.revision) return true;
         // A rejected publication leaves the desired revision dirty. A retry
         // with identical values must publish again, not report false success.
-        if (self.request_id == 0) return self.refresh();
-        return self.publish(self.request_id, max_rows);
+        if (self.request_id == 0 or self.request_offset != 0 or self.request_page_size < max_rows) return self.refresh();
+        return self.publish(self.request_id, self.request_page_size, 0);
     }
 
-    fn publish(self: *Provider, request: u64, page_size: u32) bool {
+    fn publish(self: *Provider, request: u64, page_size: u32, offset: usize) bool {
         const t = self.table orelse return false;
-        if (!self.authorized() or request == 0 or self.request_id != request or page_size < max_rows or page_size > 256) return false;
+        if (!self.authorized() or request == 0 or self.request_id != request or page_size == 0 or page_size > 256 or offset >= max_rows) return false;
         var rows: [max_rows]raw.PulseUiModelRow = @splat(std.mem.zeroes(raw.PulseUiModelRow));
         var labels: [max_rows][48]u8 = undefined;
         var ids: [max_rows][16]u8 = undefined;
         var count: usize = 0;
-        for (0..max_rows) |slot| {
+        var next: ?usize = null;
+        for (offset..max_rows) |slot| {
             if (self.values.present & (@as(u8, 1) << @as(u3, @intCast(slot))) == 0) continue;
+            if (count == page_size) {
+                next = slot;
+                break;
+            }
             const id = std.fmt.bufPrint(&ids[count], "slot-{d}", .{slot}) catch unreachable;
             const label = std.fmt.bufPrint(&labels[count], "Slot {d}: {d}", .{ slot, self.values.data[slot] }) catch unreachable;
             rows[count].size = @sizeOf(raw.PulseUiModelRow);
@@ -138,6 +145,8 @@ pub const Provider = struct {
         page.revision = abi.view(std.fmt.bufPrint(&revision, "{d}", .{self.revision}) catch unreachable);
         page.rows = if (count == 0) null else &rows;
         page.row_count = @intCast(count);
+        var cursor: [32]u8 = undefined;
+        if (next) |slot| page.next_cursor = abi.view(std.fmt.bufPrint(&cursor, "{d}:{d}", .{ self.revision, slot }) catch unreachable);
         const revision_sent = self.revision;
         host_mod.mapStatus(t.publish.?(t.context, request, &page)) catch |err| {
             if (err == error.State) self.request_id = 0;
@@ -147,12 +156,29 @@ pub const Provider = struct {
         return true;
     }
 
+    fn cursorOffset(cursor: []const u8, revision: u64) ?usize {
+        if (cursor.len == 0) return 0;
+        if (cursor.len > 32) return null;
+        var parts = std.mem.splitScalar(u8, cursor, ':');
+        const rev = std.fmt.parseInt(u64, parts.next() orelse return null, 10) catch return null;
+        const offset = std.fmt.parseInt(usize, parts.next() orelse return null, 10) catch return null;
+        if (rev != revision or offset == 0 or offset >= max_rows or parts.next() != null) return null;
+        var canonical: [32]u8 = undefined;
+        const expected = std.fmt.bufPrint(&canonical, "{d}:{d}", .{ revision, offset }) catch return null;
+        return if (std.mem.eql(u8, cursor, expected)) offset else null;
+    }
+
     fn onRequest(user: ?*anyopaque, req: [*c]const raw.PulseUiDataRequest) callconv(.c) void {
         const self: *Provider = @ptrCast(@alignCast(user orelse return));
         if (!self.authorized() or req == null or req[0].size < @sizeOf(raw.PulseUiDataRequest) or req[0].provider != self.id or req[0].panel != self.panel or req[0].request == 0) return;
         if (!std.mem.eql(u8, abi.slice(req[0].node) orelse return, node_id)) return;
         self.request_id = req[0].request;
-        if ((abi.slice(req[0].cursor) orelse @as([]const u8, "")).len == 0 and self.publish(req[0].request, req[0].page_size)) return;
+        self.request_page_size = req[0].page_size;
+        const cursor = abi.slice(req[0].cursor) orelse @as([]const u8, "");
+        if (cursorOffset(cursor, self.revision)) |offset| {
+            self.request_offset = offset;
+            if (self.publish(req[0].request, req[0].page_size, offset)) return;
+        }
         // Explicit terminal error for unsupported paging or rejected snapshot.
         const t = self.table orelse return;
         var page = std.mem.zeroes(raw.PulseUiDataPage);
@@ -160,6 +186,8 @@ pub const Provider = struct {
         page.status = @intCast(raw.PULSE_UI_DATA_ERROR);
         page.@"error" = abi.view("Provider page unavailable");
         _ = t.publish.?(t.context, req[0].request, &page);
+        self.request_id = 0;
+        self.published_revision = 0;
     }
 
     fn onCancel(user: ?*anyopaque, request: u64) callconv(.c) void {
@@ -286,4 +314,55 @@ test "failed native publication remains dirty and identical update retries" {
     try std.testing.expectEqual(@as(u32, 1), fixture.published);
     try std.testing.expect(provider.update(values));
     try std.testing.expectEqual(@as(u32, 1), fixture.published);
+}
+
+test "page cursors are canonical, revision-bound and bounded" {
+    try std.testing.expectEqual(@as(?usize, 0), Provider.cursorOffset("", 4));
+    try std.testing.expectEqual(@as(?usize, 7), Provider.cursorOffset("4:7", 4));
+    try std.testing.expect(Provider.cursorOffset("3:7", 4) == null);
+    try std.testing.expect(Provider.cursorOffset("4:8", 4) == null);
+    try std.testing.expect(Provider.cursorOffset("4:01", 4) == null);
+    try std.testing.expect(Provider.cursorOffset("4:0", 4) == null);
+}
+
+test "native provider publishes one-row pages with matching revision" {
+    const PageFixture = struct {
+        count: usize = 0,
+
+        fn gate(_: *anyopaque, _: Digest) bool {
+            return true;
+        }
+        fn publish(user: ?*anyopaque, id: u64, page: [*c]const raw.PulseUiDataPage) callconv(.c) abi.Status {
+            const self: *@This() = @ptrCast(@alignCast(user orelse return abi.error_argument));
+            if (page == null or page[0].row_count != 1 or page[0].rows == null or self.count > 1) return abi.error_argument;
+            const row_id: []const u8 = if (self.count == 0) "slot-0" else "slot-2";
+            const cursor: []const u8 = if (self.count == 0) "1:2" else "";
+            if (id != 9 + self.count or !std.mem.eql(u8, abi.slice(page[0].rows[0].id) orelse return abi.error_argument, row_id)) return abi.error_argument;
+            if (!std.mem.eql(u8, abi.slice(page[0].next_cursor) orelse @as([]const u8, ""), cursor)) return abi.error_argument;
+            if (!std.mem.eql(u8, abi.slice(page[0].revision) orelse return abi.error_argument, "1")) return abi.error_argument;
+            self.count += 1;
+            return abi.ok;
+        }
+    };
+    var fixture: PageFixture = .{};
+    var table = std.mem.zeroes(raw.PulseUiDataV1);
+    table.context = &fixture;
+    table.publish = &PageFixture.publish;
+    var provider: Provider = .{ .table = table, .id = 2, .panel = 3, .bound = true, .active = true, .owner = &fixture, .gate = &PageFixture.gate };
+    _ = provider.values.call(.{ .seq = 1, .method = "provider.set.0", .arg = 42 }).?;
+    _ = provider.values.call(.{ .seq = 2, .method = "provider.set.2", .arg = 7 }).?;
+    var req = std.mem.zeroes(raw.PulseUiDataRequest);
+    req.size = @sizeOf(raw.PulseUiDataRequest);
+    req.provider = 2;
+    req.panel = 3;
+    req.node = abi.view(node_id);
+    req.page_size = 1;
+    req.request = 9;
+    Provider.onRequest(&provider, &req);
+    try std.testing.expectEqual(@as(usize, 1), fixture.count);
+    Provider.onCancel(&provider, 9);
+    req.request = 10;
+    req.cursor = abi.view("1:2");
+    Provider.onRequest(&provider, &req);
+    try std.testing.expectEqual(@as(usize, 2), fixture.count);
 }

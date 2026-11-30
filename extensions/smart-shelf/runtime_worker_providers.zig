@@ -80,11 +80,9 @@ pub const Native = struct {
                 const t = host.sdk(.vfs_v1) catch return false;
                 const create = t.register_mount orelse return false;
                 if (t.unregister_mount == null or t.invalidate_path == null or t.open_path == null) return false;
-                if (write_enabled) {
-                    self.writable_id = writable.reserve(value);
-                    if (self.writable_id == 0) return false;
-                }
-                const name = if (write_enabled) std.fmt.bufPrint(&name_buf, "shelf-write-{d}", .{self.writable_id}) catch return false else std.fmt.bufPrint(&name_buf, "shelf-{d}-{d}", .{ logical, value }) catch return false;
+                self.writable_id = writable.reserve(value, write_enabled);
+                if (self.writable_id == 0) return false;
+                const name = std.fmt.bufPrint(&name_buf, "shelf-{s}-{d}", .{ if (write_enabled) "write" else "read", self.writable_id }) catch return false;
                 self.table = .{ .vfs = t };
                 var desc = std.mem.zeroes(raw.PulseVfsMountDesc);
                 desc.size = @sizeOf(raw.PulseVfsMountDesc);
@@ -242,28 +240,43 @@ pub const Native = struct {
 // Immutable, canonical scalar metadata encoded in a unique mount ID. These
 // callbacks do not consult owner state or dereference userdata, even if the
 // host has not drained an in-flight callback after unregister_mount.
-fn mountValue(mount: abi.StringView) ?u32 {
+fn readonlyId(mount: abi.StringView) ?u64 {
     const name = abi.slice(mount) orelse return null;
-    if (name.len > 32) return null;
-    var fields = std.mem.splitScalar(u8, name, '-');
-    if (!std.mem.eql(u8, fields.next() orelse return null, "shelf")) return null;
-    const id = std.fmt.parseInt(u32, fields.next() orelse return null, 10) catch return null;
-    const value = std.fmt.parseInt(u32, fields.next() orelse return null, 10) catch return null;
-    if (id == 0 or fields.next() != null) return null;
-    var buf: [32]u8 = undefined;
-    const expected = std.fmt.bufPrint(&buf, "shelf-{d}-{d}", .{ id, value }) catch return null;
-    if (!std.mem.eql(u8, name, expected)) return null;
-    return value;
+    const prefix = "shelf-read-";
+    if (!std.mem.startsWith(u8, name, prefix) or name.len > prefix.len + 20) return null;
+    const suffix = name[prefix.len..];
+    if (suffix.len == 0 or suffix[0] == '0') return null;
+    for (suffix) |ch| {
+        if (!std.ascii.isDigit(ch)) return null;
+    }
+    return std.fmt.parseInt(u64, suffix, 10) catch null;
 }
 
+const ReadGuard = struct {
+    id: u64,
+    cancel: [*c]const raw.PulseVfsCancelToken,
+
+    fn check(user: ?*anyopaque) callconv(.c) u32 {
+        const self: *const ReadGuard = @ptrCast(@alignCast(user orelse return 1));
+        if (self.cancel == null or writable.readonlyValue(self.id) == null) return 1;
+        const cancelled = self.cancel[0].is_cancelled orelse return 1;
+        return cancelled(self.cancel[0].context);
+    }
+};
+
 fn vfsRead(mount: abi.StringView, rel: abi.StringView, emit: raw.PulseVfsEmitEntryFn, ctx: ?*anyopaque, cancel: [*c]const raw.PulseVfsCancelToken, is_stat: bool) abi.Status {
-    const value = mountValue(mount) orelse return abi.error_argument;
+    const id = readonlyId(mount) orelse return abi.error_argument;
+    const value = writable.readonlyValue(id) orelse return abi.error_state;
+    return vfsReadValue(value, rel, emit, ctx, cancel, is_stat, id);
+}
+
+fn vfsReadValue(value: u32, rel: abi.StringView, emit: raw.PulseVfsEmitEntryFn, ctx: ?*anyopaque, cancel: [*c]const raw.PulseVfsCancelToken, is_stat: bool, id: u64) abi.Status {
     if (rel.length != 0 and rel.data == null) return abi.error_argument;
     const path = abi.slice(rel) orelse @as([]const u8, "");
     if (path.len > 32 or cancel == null) return abi.error_argument;
     const cancelled = cancel[0].is_cancelled orelse return abi.error_argument;
     const publish = emit orelse return abi.error_argument;
-    if (cancelled(cancel[0].context) != 0) return abi.error_state;
+    if (cancelled(cancel[0].context) != 0 or (id != 0 and writable.readonlyValue(id) == null)) return abi.error_state;
     var buf: [32]u8 = undefined;
     const name = std.fmt.bufPrint(&buf, "value-{d}", .{value}) catch return abi.error_argument;
     const child = std.mem.eql(u8, path, name);
@@ -277,7 +290,7 @@ fn vfsRead(mount: abi.StringView, rel: abi.StringView, emit: raw.PulseVfsEmitEnt
         entry.flags = @intCast(raw.PULSE_VFS_ENTRY_DIRECTORY | raw.PULSE_VFS_ENTRY_READONLY);
         entry.name = abi.view(name);
         entry.type_text = abi.view("Smart Shelf scalar snapshot");
-        if (cancelled(cancel[0].context) != 0 or publish(ctx, &entry) == 0) return abi.error_state;
+        if (cancelled(cancel[0].context) != 0 or (id != 0 and writable.readonlyValue(id) == null) or publish(ctx, &entry) == 0) return abi.error_state;
     }
     if (!is_stat or file) {
         var text_buf: [16]u8 = undefined;
@@ -286,13 +299,14 @@ fn vfsRead(mount: abi.StringView, rel: abi.StringView, emit: raw.PulseVfsEmitEnt
         entry.name = abi.view("value.txt");
         entry.type_text = abi.view("Text");
         entry.size_bytes = content.len;
-        if (cancelled(cancel[0].context) != 0 or publish(ctx, &entry) == 0) return abi.error_state;
+        if (cancelled(cancel[0].context) != 0 or (id != 0 and writable.readonlyValue(id) == null) or publish(ctx, &entry) == 0) return abi.error_state;
     }
     return abi.ok;
 }
 
 fn extractFile(_: ?*anyopaque, mount: abi.StringView, rel: abi.StringView, dest: abi.StringView, cancel: [*c]const raw.PulseVfsCancelToken) callconv(.c) abi.Status {
-    const value = mountValue(mount) orelse return abi.error_argument;
+    const id = readonlyId(mount) orelse return abi.error_argument;
+    const value = writable.readonlyValue(id) orelse return abi.error_state;
     if (!std.mem.eql(u8, abi.slice(rel) orelse return abi.error_argument, "value.txt")) return abi.error_argument;
     const path = abi.slice(dest) orelse return abi.error_argument;
     if (path.len == 0 or path.len > 960 or cancel == null) return abi.error_argument;
@@ -301,7 +315,8 @@ fn extractFile(_: ?*anyopaque, mount: abi.StringView, rel: abi.StringView, dest:
     var buf: [16]u8 = undefined;
     const content = std.fmt.bufPrint(&buf, "{d}\n", .{value}) catch return abi.error_argument;
     if (comptime builtin.os.tag != .windows or builtin.is_test) return abi.error_unavailable;
-    if (shelf_runtime_vfs_materialize(path.ptr, path.len, content.ptr, content.len, cancelled, cancel[0].context) != 1) return abi.error_state;
+    var guard: ReadGuard = .{ .id = id, .cancel = cancel };
+    if (shelf_runtime_vfs_materialize(path.ptr, path.len, content.ptr, content.len, &ReadGuard.check, &guard) != 1) return abi.error_state;
     return abi.ok;
 }
 
@@ -321,7 +336,8 @@ fn batchMask(value: u32, rel_paths: [*c]const abi.StringView, count: u32) ?u32 {
 }
 
 fn extractItems(_: ?*anyopaque, mount: abi.StringView, rel_paths: [*c]const abi.StringView, count: u32, dest: abi.StringView, op: [*c]const raw.PulseVfsOperation) callconv(.c) abi.Status {
-    const value = mountValue(mount) orelse return abi.error_argument;
+    const id = readonlyId(mount) orelse return abi.error_argument;
+    const value = writable.readonlyValue(id) orelse return abi.error_state;
     const mask = batchMask(value, rel_paths, count) orelse return abi.error_argument;
     const path = abi.slice(dest) orelse return abi.error_argument;
     if (path.len == 0 or path.len > 960 or op == null or op[0].size < @sizeOf(raw.PulseVfsOperation) or op[0].cancel == null) return abi.error_argument;
@@ -329,7 +345,8 @@ fn extractItems(_: ?*anyopaque, mount: abi.StringView, rel_paths: [*c]const abi.
     const cancelled = cancel[0].is_cancelled orelse return abi.error_argument;
     if (cancelled(cancel[0].context) != 0) return abi.error_state;
     if (comptime builtin.os.tag != .windows or builtin.is_test) return abi.error_unavailable;
-    if (shelf_runtime_vfs_extract_items(path.ptr, path.len, value, mask, cancelled, cancel[0].context) != 1) {
+    var guard: ReadGuard = .{ .id = id, .cancel = cancel };
+    if (shelf_runtime_vfs_extract_items(path.ptr, path.len, value, mask, &ReadGuard.check, &guard) != 1) {
         if (op[0].message) |message| message(op[0].context, abi.view("Smart Shelf extraction refused or incomplete; destination entries are never overwritten."));
         return abi.error_state;
     }
@@ -444,20 +461,22 @@ test "column and badge use only bounded host metadata" {
     try std.testing.expectEqual(@as(u32, 2), fixture.published);
 }
 
-test "stateless VFS snapshot rejects noncanonical IDs, traversal and cancellation" {
+test "read-only VFS metadata and revoked mount admission" {
     var fixture: Fixture = .{};
     const cancel = raw.PulseVfsCancelToken{ .context = &fixture, .is_cancelled = &Fixture.cancel };
-    const id = abi.view("shelf-1-42");
-    try std.testing.expectEqual(abi.ok, listDir(null, id, abi.view(""), &Fixture.emit, &fixture, &cancel));
-    try std.testing.expectEqual(abi.ok, listDir(null, id, abi.view("value-42"), &Fixture.emit, &fixture, &cancel));
-    try std.testing.expectEqual(abi.ok, stat(null, id, abi.view("value-42"), &Fixture.emit, &fixture, &cancel));
-    try std.testing.expectEqual(abi.ok, stat(null, id, abi.view("value.txt"), &Fixture.emit, &fixture, &cancel));
-    try std.testing.expectEqual(abi.error_argument, extractFile(null, id, abi.view("../value.txt"), abi.view("ignored"), &cancel));
-    try std.testing.expectEqual(abi.error_argument, listDir(null, id, abi.view("../value-42"), &Fixture.emit, &fixture, &cancel));
-    try std.testing.expectEqual(abi.error_argument, listDir(null, abi.view("shelf-01-42"), abi.view(""), &Fixture.emit, &fixture, &cancel));
-    fixture.cancelled = true;
+    const id = abi.view("shelf-read-1");
+    try std.testing.expectEqual(@as(?u64, 1), readonlyId(id));
+    try std.testing.expect(readonlyId(abi.view("shelf-read-01")) == null);
+    try std.testing.expect(readonlyId(abi.view("shelf-write-1")) == null);
     try std.testing.expectEqual(abi.error_state, listDir(null, id, abi.view(""), &Fixture.emit, &fixture, &cancel));
     try std.testing.expectEqual(abi.error_state, extractFile(null, id, abi.view("value.txt"), abi.view("ignored"), &cancel));
+    try std.testing.expectEqual(abi.ok, vfsReadValue(42, abi.view(""), &Fixture.emit, &fixture, &cancel, false, 0));
+    try std.testing.expectEqual(abi.ok, vfsReadValue(42, abi.view("value-42"), &Fixture.emit, &fixture, &cancel, false, 0));
+    try std.testing.expectEqual(abi.ok, vfsReadValue(42, abi.view("value-42"), &Fixture.emit, &fixture, &cancel, true, 0));
+    try std.testing.expectEqual(abi.ok, vfsReadValue(42, abi.view("value.txt"), &Fixture.emit, &fixture, &cancel, true, 0));
+    try std.testing.expectEqual(abi.error_argument, vfsReadValue(42, abi.view("../value-42"), &Fixture.emit, &fixture, &cancel, false, 0));
+    fixture.cancelled = true;
+    try std.testing.expectEqual(abi.error_state, vfsReadValue(42, abi.view(""), &Fixture.emit, &fixture, &cancel, false, 0));
     try std.testing.expectEqual(@as(u32, 4), fixture.published);
 }
 

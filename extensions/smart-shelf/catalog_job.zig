@@ -10,6 +10,22 @@ extern fn shelf_catalog_close(?*anyopaque) void;
 extern fn shelf_catalog_prefs([*]u8, usize, c_int) usize;
 extern fn shelf_catalog_owner_acquire() ?*anyopaque;
 extern fn shelf_catalog_owner_release(*anyopaque) void;
+extern fn shelf_catalog_session_begin() c_int;
+extern fn shelf_catalog_session_end() c_int;
+
+pub const Session = enum { unavailable, clean, recovery };
+pub fn beginSession() Session {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return .clean;
+    return switch (shelf_catalog_session_begin()) {
+        1 => .clean,
+        2 => .recovery,
+        else => .unavailable,
+    };
+}
+pub fn endSession() bool {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return true;
+    return shelf_catalog_session_end() == 1;
+}
 
 pub const Owner = struct {
     handle: ?*anyopaque = null,

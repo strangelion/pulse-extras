@@ -81,6 +81,7 @@ pub const Timer = struct {
     api: ?Api = null,
     armed: bool = false,
     closing: bool = false,
+    delivering: bool = false,
     subclass_installed: bool = false,
     window_destroyed: bool = false,
     module_handle: usize = 0,
@@ -93,7 +94,7 @@ pub const Timer = struct {
         if (comptime builtin.os.tag != .windows) return;
         // WM_NCDESTROY identifies our window even if its numeric HWND is reused.
         // Cleanup outside the callback, while the host still owns its module ref.
-        if (self.window_destroyed) try self.close();
+        if (self.window_destroyed or (self.closing and !self.delivering)) try self.close();
         if (self.closing) return error.Unavailable;
         if (self.armed == needed) return;
         if (!needed) {
@@ -189,6 +190,10 @@ pub const Timer = struct {
         const window = self.window orelse return;
         self.armed = false;
         self.closing = true;
+        if (self.delivering) {
+            if (!self.window_destroyed) ops.killTimer(window);
+            return error.Unavailable;
+        }
         if (!self.window_destroyed and ops.isWindow(window)) {
             ops.killTimer(window);
             // Keep the subclass installed on a retryable failure. It tracks
@@ -201,6 +206,12 @@ pub const Timer = struct {
 
     fn retireWith(self: *Timer, ops: anytype) RetireOutcome {
         if (self.window == null) return .clean;
+        if (self.delivering) {
+            self.armed = false;
+            self.closing = true;
+            if (!self.window_destroyed) ops.killTimer(self.window.?);
+            return .callback_retained;
+        }
         self.closeWith(ops) catch {
             const window = self.window orelse return .clean;
             if (!self.subclass_installed or ops.removeSubclass(window)) {
@@ -238,7 +249,11 @@ pub const Timer = struct {
     fn receive(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, _: usize, reference: usize) callconv(.winapi) isize {
         const self: *Timer = @ptrFromInt(reference);
         if (message == wm_timer and wparam == tick_id) {
-            if (self.armed and !self.closing) self.callback(self.user);
+            if (self.armed and !self.closing and !self.delivering) {
+                self.delivering = true;
+                self.callback(self.user);
+                self.delivering = false;
+            }
             return 0;
         }
         const api = self.api orelse return 0;
@@ -409,4 +424,21 @@ test "owner timer loads system APIs and suppresses disarmed delivery" {
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectEqual(RetireOutcome.clean, timer.retireAtHostDestroy());
     try std.testing.expect(timer.window == null and timer.api == null and timer.module_handle == 0);
+}
+
+test "nested timer delivery and in-flight retirement keep owner storage stable" {
+    const Probe = struct {
+        fn tick(_: *anyopaque) void {}
+    };
+    var dummy: u8 = 0;
+    var timer: Timer = .{ .callback = &Probe.tick, .user = &dummy, .window = @ptrCast(&dummy), .armed = true, .delivering = true };
+    var ops: MockTeardown = .{};
+    try timer.ensureModule(&ops);
+    try std.testing.expectError(error.Unavailable, timer.closeWith(&ops));
+    try std.testing.expectEqual(RetireOutcome.callback_retained, timer.retireWith(&ops));
+    try std.testing.expectEqual(@as(usize, 0), ops.release_calls);
+    try std.testing.expectEqual(@as(usize, 0), ops.module_release_calls);
+    timer.delivering = false;
+    try std.testing.expectEqual(RetireOutcome.clean, timer.retireWith(&ops));
+    try std.testing.expectEqual(@as(usize, 1), ops.module_release_calls);
 }

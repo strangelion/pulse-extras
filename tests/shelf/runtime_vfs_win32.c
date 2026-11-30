@@ -9,7 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../extensions/smart-shelf/runtime_vfs_state.h"
-uint64_t shelf_vfs_writable_reserve(uint32_t);
+uint64_t shelf_vfs_writable_reserve(uint32_t,int);
+int shelf_vfs_readonly_value(uint64_t,uint32_t *);
 int shelf_vfs_writable_activate(uint64_t);
 void shelf_vfs_writable_drop(uint64_t);
 int shelf_vfs_writable_load(uint64_t,ShelfVfsState *);
@@ -21,18 +22,21 @@ int shelf_runtime_vfs_extract_items(const unsigned char *,size_t,uint32_t,uint32
 static uint32_t cancelled(void *p){return *(uint32_t *)p;}
 static int registry_fixture(void) {
     uint64_t id[4]={0},replacement=0;ShelfVfsState state;int ok=0;
-    for(size_t i=0;i<4;i++){id[i]=shelf_vfs_writable_reserve((uint32_t)i);if(!id[i])goto done;}
-    if(shelf_vfs_writable_reserve(0)||shelf_vfs_writable_load(id[0],&state))goto done;
+    for(size_t i=0;i<4;i++){id[i]=shelf_vfs_writable_reserve((uint32_t)i,1);if(!id[i])goto done;}
+    if(shelf_vfs_writable_reserve(0,1)||shelf_vfs_writable_load(id[0],&state))goto done;
     if(!shelf_vfs_writable_activate(id[0])||!shelf_vfs_writable_load(id[0],&state)||state.current.value!=0)goto done;
     ShelfVfsFile next=state.current;next.value=42;
     if(!shelf_vfs_writable_commit(id[0],state.revision,&next,0)||shelf_vfs_writable_commit(id[0],state.revision,&next,0))goto done;
     if(!shelf_vfs_writable_load(id[0],&state)||state.current.value!=42||!state.has_undo)goto done;
     if(!shelf_vfs_writable_commit(id[0],state.revision,&state.undo,1))goto done;
     shelf_vfs_writable_drop(id[0]);
-    replacement=shelf_vfs_writable_reserve(99);
+    replacement=shelf_vfs_writable_reserve(99,0);
     if(!replacement||replacement<=id[0]||!shelf_vfs_writable_activate(replacement))goto done;
     if(shelf_vfs_writable_load(id[0],&state)||shelf_vfs_writable_commit(id[0],1,&next,0))goto done;
-    if(!shelf_vfs_writable_load(replacement,&state)||state.current.value!=99)goto done;
+    uint32_t scalar=0;
+    if(!shelf_vfs_readonly_value(replacement,&scalar)||scalar!=99||shelf_vfs_writable_load(replacement,&state)||shelf_vfs_writable_commit(replacement,1,&next,0))goto done;
+    shelf_vfs_writable_drop(replacement);
+    if(shelf_vfs_readonly_value(replacement,&scalar))goto done;
     ok=1;
 done:
     for(size_t i=0;i<4;i++)shelf_vfs_writable_drop(id[i]);

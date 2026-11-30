@@ -429,6 +429,14 @@ pub const Instance = struct {
     catalog: catalog_mod.Catalog = .{},
     catalog_prefs: catalog_mod.Prefs = .{},
     catalog_owner: catalog_job.Owner = .{},
+    consent_session: bool = false,
+    consent_recovery: bool = false,
+    consent_write_failed: bool = false,
+    callback_depth: usize = 0,
+    destroying: bool = false,
+    stopping: bool = false,
+    panel_refreshing: bool = false,
+    timer_retained_at_destroy: bool = false,
     catalog_scan: catalog_job.Job = .{},
     catalog_watch: ?*anyopaque = null,
     catalog_selected: ?catalog_mod.Digest = null,
@@ -702,8 +710,13 @@ pub const Instance = struct {
     }
 
     fn saveCatalogPrefs(self: *Instance) bool {
-        const bytes = self.catalog_prefs.encode(&self.profile_buf) catch return false;
-        return catalog_job.prefsIo(self.profile_buf[0..bytes.len], true) != null;
+        const bytes = self.catalog_prefs.encode(&self.profile_buf) catch {
+            self.consent_write_failed = true;
+            return false;
+        };
+        const saved = catalog_job.prefsIo(self.profile_buf[0..bytes.len], true) != null;
+        if (!saved) self.consent_write_failed = true;
+        return saved;
     }
 
     fn chooseCatalog(self: *Instance) void {
@@ -811,6 +824,7 @@ pub const Instance = struct {
             count += 1;
         }
         self.runtime_store_ready = runtime_persist.prune(keep[0..count]);
+        if (!self.runtime_store_ready) self.consent_write_failed = true;
     }
 
     fn retireRuntimeSurfaces(self: *Instance, digest: ?catalog_mod.Digest) void {
@@ -828,9 +842,10 @@ pub const Instance = struct {
 
     fn retryRuntimeWorkerProviders(self: *Instance) void {
         if (self.destroyed or self.fileBusy()) return;
+        const previous = self.runtime_committing;
         self.runtime_committing = true;
+        defer self.runtime_committing = previous;
         self.runtime_surfaces_bank.retryRetiredWorkers();
-        self.runtime_committing = false;
     }
 
     fn invokeRuntimeSurface(self: *Instance, digest: catalog_mod.Digest) void {
@@ -866,12 +881,14 @@ pub const Instance = struct {
         }
         if (self.fileBusy() or self.picker_request != 0) return;
         self.closeWheel();
+        if (!self.active or self.destroyed) return;
         if (std.mem.eql(u8, id, action_catalog_forget)) {
             catalog_job.close(&self.catalog_watch);
             self.runtime_bank.clear();
             self.runtime_draft = null;
             self.runtime_persistent = null;
             self.runtime_store_ready = runtime_persist.prune(&.{});
+            if (!self.runtime_store_ready) self.consent_write_failed = true;
             self.runtime_surface_draft = null;
             self.catalog.ready = false;
             self.retireRuntimeSurfaces(null);
@@ -908,7 +925,10 @@ pub const Instance = struct {
                     self.runtime_bank.revoke(e.digest);
                     self.catalog_prefs.revoke(e.digest);
                     const erased = e.lua_mask & runtime_plan.storage_persist == 0 or runtime_persist.erase(e.digest);
-                    if (!erased) self.runtime_store_ready = false;
+                    if (!erased) {
+                        self.runtime_store_ready = false;
+                        self.consent_write_failed = true;
+                    }
                     const saved = self.saveCatalogPrefs();
                     self.setStatus(if (saved and erased) "权限及动作存储已撤销" else "本次会话权限已撤销；授权或存储清理失败");
                     self.retireRuntimeSurfaces(e.digest);
@@ -922,7 +942,10 @@ pub const Instance = struct {
                 if (self.catalog_prefs.index(e.digest)) |j| {
                     const enable = !self.catalog_prefs.grants[j].enabled;
                     const erased = e.lua_mask & runtime_plan.storage_persist == 0 or runtime_persist.erase(e.digest);
-                    if (!erased) self.runtime_store_ready = false;
+                    if (!erased) {
+                        self.runtime_store_ready = false;
+                        self.consent_write_failed = true;
+                    }
                     if (enable and !erased) {
                         self.setStatus("旧动作存储无法清理，拒绝重新启用");
                     } else {
@@ -1767,6 +1790,7 @@ pub const Instance = struct {
     fn applyTraySnapshot(self: *Instance, snapshot: [*c]const raw.PulseTraySnapshot) void {
         if (!self.active or self.destroyed) return;
         self.closeWheel();
+        if (!self.active or self.destroyed) return;
         const next_view = shelf.model.TrayView.fromRaw(self.alloc, self.owner_epoch, snapshot) catch |err| {
             self.runtime_bank.clear();
             if (self.running_lua) self.runtime_work.cancelled.store(true, .release);
@@ -1807,8 +1831,11 @@ pub const Instance = struct {
     }
 
     fn refreshPanel(self: *Instance) void {
-        if (!self.active or self.destroyed) return;
+        if (!self.active or self.destroyed or self.panel_refreshing) return;
+        self.panel_refreshing = true;
+        defer self.panel_refreshing = false;
         self.updateIsland();
+        if (!self.active or self.destroyed) return;
         const panel = &(self.panel orelse return);
         self.panel_frame.build(self);
         panel.update(&self.panel_frame.tree) catch |err| {
@@ -1946,14 +1973,25 @@ pub const Instance = struct {
             return;
         }
         self.finishProfileFile();
+        if (!self.active or self.destroyed) return error.State;
         if (!self.profile_loaded) {
             self.profile_loaded = true;
             if (catalog_job.prefsIo(&self.profile_buf, false)) |len| {
-                self.catalog_prefs.decode(self.profile_buf[0..len]) catch {};
+                self.catalog_prefs.decode(self.profile_buf[0..len]) catch {
+                    self.catalog_prefs = .{};
+                    self.consent_write_failed = true;
+                };
                 if (self.catalog_prefs.directory_len != 0 and !action_sdk.validateDrop(&.{abi.view(self.catalog_prefs.path())})) {
                     self.catalog_prefs.directory_len = 0;
                     self.catalog_prefs.count = 0;
                 }
+            }
+            if (self.consent_recovery) {
+                self.catalog_prefs.count = 0;
+                self.setStatus("上次授权会话异常结束；请重新审核动作权限");
+                if (!runtime_persist.prune(&.{})) self.consent_write_failed = true;
+                _ = self.saveCatalogPrefs();
+                self.consent_recovery = false;
             }
             if (native.loadProfile(&self.profile_buf, false)) |len| {
                 if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
@@ -1965,10 +2003,12 @@ pub const Instance = struct {
                 }
             }
         }
+        if (!self.active or self.destroyed) return error.State;
         self.panel_frame.build(self);
         var panel = try ui_model.Panel.open(self.host, panel_title, &self.panel_frame.tree);
         var subs: [panel_commands.len]u64 = @splat(0);
-        errdefer {
+        var transferred = false;
+        errdefer if (!transferred and !self.destroyed) {
             for (&subs) |*sub| {
                 if (sub.* == 0) continue;
                 if (panel.unsubscribe(sub.*)) |_| {
@@ -1982,17 +2022,22 @@ pub const Instance = struct {
                 self.panel = panel;
                 self.panel_subs = subs;
             }
-        }
+        };
         for (panel_commands, 0..) |cmd, i| {
+            if (!self.active or self.destroyed) return error.State;
             subs[i] = try panel.subscribeCommand(abi.slice(cmd).?, &onPanelCommand, self);
         }
+        if (!self.active or self.destroyed) return error.State;
 
         self.panel = panel;
         self.panel_subs = subs;
+        transferred = true;
         self.mount = ui_mount.Mount.init(self.host) catch null;
+        if (!self.active or self.destroyed) return error.State;
         if (self.mount) |m| {
             m.request(panel.id, .sidebar) catch |err| diag.status("smart-shelf-mount-refused", @intFromError(err));
         }
+        if (!self.active or self.destroyed) return error.State;
         _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
         self.syncSelectionFromTray();
         self.refreshPanel();
@@ -2004,7 +2049,9 @@ pub const Instance = struct {
 
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.closeWheel();
+        if (self.destroyed) return error.State;
         self.cancelPicker();
+        if (self.destroyed) return error.State;
         self.profile_apply = false;
         self.runtime_bank.clear();
         self.runtime_draft = null;
@@ -2013,15 +2060,19 @@ pub const Instance = struct {
         self.runtime_surface_draft = null;
         self.catalog.ready = false;
         self.retireRuntimeSurfaces(null);
+        if (self.destroyed) return error.State;
         self.catalog.count = 0;
         self.catalog_selected = null;
         self.catalog_reload_pending = false;
         catalog_job.close(&self.catalog_watch);
         self.cancelProfileFile();
+        if (self.destroyed) return error.State;
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
+        if (self.destroyed) return error.State;
         var first_err: ?host_mod.Error = null;
         if (self.panel) |*panel| {
             for (&self.panel_subs) |*sub| {
+                if (self.destroyed) return error.State;
                 if (sub.* == 0) continue;
                 panel.unsubscribe(sub.*) catch |err| {
                     if (first_err == null) first_err = err;
@@ -2029,6 +2080,7 @@ pub const Instance = struct {
                 };
                 sub.* = 0;
             }
+            if (self.destroyed) return error.State;
             if (panel.close()) |_| {
                 self.panel = null;
                 self.panel_subs = @splat(0);
@@ -2036,12 +2088,47 @@ pub const Instance = struct {
                 if (first_err == null) first_err = err;
             }
         }
+        if (self.destroyed) return error.State;
         _ = self.reducer.applyControl(.hide_surface, &self.tray_view, &self.selection, &self.registry, true);
         if (first_err) |err| return err;
     }
 
+    fn canFreeDestroyed(self: *const Instance) bool {
+        return self.destroyed and self.callback_depth == 0 and !self.runtime_committing and !self.timer_retained_at_destroy and
+            !self.timer.delivering and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and
+            self.island.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
+    }
+
+    fn freeDestroyed(self: *Instance) void {
+        self.tray_view.deinit();
+        self.finishConsentSession();
+        self.catalog_owner.release();
+        const alloc = self.alloc;
+        alloc.destroy(self);
+    }
+
+    fn leaveCallback(self: *Instance, host_owned: bool) void {
+        self.callback_depth -= 1;
+        // A host-owned callback can release after its final return boundary.
+        // Native Win32 callers can still access their embedded state after
+        // returning from this callback; never free from their stack.
+        if (host_owned and self.canFreeDestroyed()) self.freeDestroyed();
+    }
+
+    fn finishConsentSession(self: *Instance) void {
+        if (!self.consent_session) return;
+        if (!self.consent_write_failed and !self.consent_recovery) {
+            if (!catalog_job.endSession()) diag.event("smart-shelf-consent-session-dirty");
+        }
+        self.consent_session = false;
+        self.catalog_owner.release();
+        self.catalog_prefs = .{};
+        self.profile_loaded = false;
+    }
+
     fn cleanupHostResources(self: *Instance) void {
         self.closePanel() catch |err| diag.status("smart-shelf-close-panel", @intFromError(err));
+        if (self.destroyed) return;
         if (self.tray) |tray| {
             if (self.tray_sub != 0) {
                 tray_mod.unsubscribe(tray, &self.tray_sub) catch |err| diag.status("smart-shelf-tray-unsub", @intFromError(err));
@@ -2103,6 +2190,9 @@ fn disabledReasonText(reason: shelf.action.DisabledReason) []const u8 {
 
 fn onOwnerTick(user: *anyopaque) void {
     const self: *Instance = @ptrCast(@alignCast(user));
+    self.callback_depth += 1;
+    defer self.leaveCallback(false);
+    if (self.callback_depth != 1) return;
     if (!self.active or self.destroyed) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-disarm", @intFromError(err));
         return;
@@ -2121,6 +2211,8 @@ fn onOwnerTick(user: *anyopaque) void {
 
 fn onTraySnapshot(user: ?*anyopaque, snapshot: [*c]const raw.PulseTraySnapshot) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
     self.applyTraySnapshot(snapshot);
 }
 
@@ -2149,18 +2241,24 @@ fn runtimeProviderGate(user: *anyopaque, digest: catalog_mod.Digest) bool {
 
 fn onRuntimeCommand(user: ?*anyopaque, id: commands.CommandId, _: [*c]const commands.SelectionSnapshot) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
     const digest = self.runtime_surfaces_bank.commandDigest(id) orelse return;
     self.invokeRuntimeSurface(digest);
 }
 
 fn onRuntimeStatus(user: ?*anyopaque, id: raw.PulseStatusItemHandle) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
     const digest = self.runtime_surfaces_bank.statusDigest(id) orelse return;
     self.invokeRuntimeSurface(digest);
 }
 
 fn onRuntimePanel(user: ?*anyopaque, id: u64, cmd: abi.StringView) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
     if (!std.mem.eql(u8, abi.slice(cmd) orelse return, runtime_surfaces.run_command)) return;
     const digest = self.runtime_surfaces_bank.panelDigest(id) orelse return;
     self.invokeRuntimeSurface(digest);
@@ -2168,16 +2266,20 @@ fn onRuntimePanel(user: ?*anyopaque, id: u64, cmd: abi.StringView) callconv(.c) 
 
 fn onOpenCommand(user: ?*anyopaque, _: commands.CommandId, _: [*c]const commands.SelectionSnapshot) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
-    if (!self.active or self.destroyed) return;
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (!self.active or self.destroyed or self.callback_depth != 1) return;
     self.openPanel() catch |err| {
         diag.status("smart-shelf-open-failed", @intFromError(err));
         return;
     };
-    if (self.visual.trigger == 3) self.openWheel();
+    if (self.active and !self.destroyed and self.visual.trigger == 3) self.openWheel();
 }
 
 fn onRuntimeFilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
     if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
     self.picker_request = 0;
     self.picker = null;
@@ -2201,6 +2303,8 @@ fn onRuntimeFilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) call
 
 fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
     if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
     self.picker_request = 0;
     self.picker = null;
@@ -2236,6 +2340,8 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
 
 fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(false);
     if (!self.active or self.destroyed or self.runtime_committing or self.panel == null) return;
     if (event == 1) self.openWheel();
     if (event == 2) self.island.signal(4);
@@ -2254,6 +2360,8 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
 
 fn onIslandDrop(user: ?*anyopaque, paths: [*]const abi.StringView, count: usize) callconv(.c) c_int {
     const self: *Instance = @ptrCast(@alignCast(user orelse return 0));
+    self.callback_depth += 1;
+    defer self.leaveCallback(false);
     if (!self.active or self.destroyed or self.island.window == null or count == 0 or count > 256) return 0;
     const tray = self.tray orelse return 0;
     if (!action_sdk.validateDrop(paths[0..count])) {
@@ -2275,6 +2383,8 @@ fn onIslandDrop(user: ?*anyopaque, paths: [*]const abi.StringView, count: usize)
 
 fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32 {
     const self: *Instance = @ptrCast(@alignCast(user orelse return -1));
+    self.callback_depth += 1;
+    defer self.leaveCallback(false);
     if (!self.active or self.destroyed or self.runtime_committing or self.panel == null or self.reducer.surface == .hidden) return -1;
     const layout = self.wheel_layout orelse return -1;
     if (event == 2) {
@@ -2315,7 +2425,9 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
 
 fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
-    if (!self.active or self.destroyed or self.runtime_committing or self.reducer.surface == .hidden) return;
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing or self.reducer.surface == .hidden) return;
     const panel = self.panel orelse return;
     if (panel.id != panel_id) return;
     const id = abi.slice(command) orelse return;
@@ -2376,23 +2488,41 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
 
 fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return abi.error_argument));
-    if (self.destroyed) return abi.error_state;
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (self.destroyed or self.destroying or self.callback_depth != 1) return abi.error_state;
     if (self.active) return abi.ok;
     self.finishProfileFile();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
     if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
-    // The lease covers the entire Instance lifetime, including inactive
-    // retained callbacks. Only one owner may cache/prune per-user grants.
+    // The lease covers active and unconfirmed-retirement sessions. Clean
+    // deactivation releases it and reloads consent on the next activation.
     if (!self.catalog_owner.acquire()) {
         diag.event("smart-shelf-catalog-owner-unavailable");
         return abi.error_state;
     }
 
+    if (!self.consent_session) {
+        const session = catalog_job.beginSession();
+        if (session == .unavailable) {
+            self.catalog_owner.release();
+            return abi.error_state;
+        }
+        self.consent_session = true;
+        self.consent_recovery = session == .recovery;
+        self.consent_write_failed = false;
+    }
+    var admitted = false;
+    defer {
+        if (!admitted and self.open_command_id == 0 and !self.destroyed) self.finishConsentSession();
+    }
+
     // 1. Register explicit open command (default OFF: never auto-open panel here).
     if (self.commands_table == null) {
         self.commands_table = commands.Table.init(self.host) catch |err| return statusOf(err);
+        if (self.destroyed or self.destroying) return abi.error_state;
     }
     if (self.open_command_id == 0) {
         var desc = commands.descriptor(command_open, "Smart Shelf: 打开灵动架 / Open Smart Shelf", &onOpenCommand);
@@ -2403,12 +2533,15 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
         self.open_command_id = self.commands_table.?.register(&desc) catch |err| return statusOf(err);
     }
 
+    if (self.destroyed or self.destroying) return abi.error_state;
+    admitted = true;
     self.owner_epoch += 1;
     self.active = true;
     _ = self.reducer.applyControl(.{ .activate = self.owner_epoch }, &self.tray_view, &self.selection, &self.registry, true);
 
     // 2. Query optional `pulse.tray` V1 gracefully (never fails activation if absent).
     self.tray = tray_mod.query(self.host) catch null;
+    if (self.destroyed or !self.active) return abi.error_state;
     self.tray_available = self.tray != null;
     if (self.tray) |tray| {
         if (self.tray_sub == 0) {
@@ -2419,6 +2552,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
                 diag.status("smart-shelf-tray-sub", @intFromError(err));
             }
         }
+        if (self.destroyed or !self.active) return abi.error_state;
         if (tray.snapshot) |snap_fn| {
             const st = snap_fn(tray.context, &onTraySnapshot, self);
             if (st != abi.ok) {
@@ -2432,11 +2566,16 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
 
 fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return));
-    if (self.destroyed) return;
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (self.destroyed or self.stopping) return;
+    self.stopping = true;
+    defer self.stopping = false;
     self.active = false;
     _ = self.reducer.applyControl(.begin_stop, &self.tray_view, &self.selection, &self.registry, false);
     self.timer.close() catch |err| diag.status("smart-shelf-timer-close", @intFromError(err));
     self.cleanupHostResources();
+    if (self.destroyed) return;
     self.tray_view.deinit();
     self.tray_view = shelf.model.TrayView.initEmpty(self.alloc, self.owner_epoch);
     self.selection = .{};
@@ -2444,26 +2583,28 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.runtime_surfaces_bank.retained() and self.panel == null and self.native_surface.window == null and self.island.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw_ptr orelse return));
-    if (self.destroyed) return;
+    if (self.destroyed or self.destroying) return;
+    self.destroying = true;
+    // Destruction itself owns a frame until its cleanup completes.
+    self.callback_depth += 1;
     deactivate(raw_ptr);
     const timer_outcome = self.timer.retireAtHostDestroy();
+    self.timer_retained_at_destroy = timer_outcome == .callback_retained;
     if (self.profile_task) |*task| task.retireAtHostDestroy();
     catalog_job.close(&self.catalog_scan.watch);
     catalog_job.close(&self.catalog_watch);
     self.destroyed = true;
-    // Free Instance only when every host callback and Win32 timer callback is proven detached.
-    if (self.runtime_surfaces_bank.retained() or self.panel != null or self.native_surface.window != null or self.island.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.tray_sub != 0 or self.open_command_id != 0 or self.runtime_committing or timer_outcome == .callback_retained) {
+    self.callback_depth -= 1;
+    if (!self.canFreeDestroyed()) {
         diag.event("smart-shelf-destroy-retained");
         return;
     }
-    self.tray_view.deinit();
-    self.catalog_owner.release();
-    const alloc = self.alloc;
-    alloc.destroy(self);
+    self.freeDestroyed();
 }
 
 fn statusOf(err: host_mod.Error) abi.Status {

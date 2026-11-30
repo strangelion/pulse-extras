@@ -16,7 +16,8 @@ const State = extern struct {
     has_undo: u32 = 0,
 };
 const Cancel = *const fn (?*anyopaque) callconv(.c) u32;
-extern fn shelf_vfs_writable_reserve(u32) u64;
+extern fn shelf_vfs_writable_reserve(u32, c_int) u64;
+extern fn shelf_vfs_readonly_value(u64, *u32) c_int;
 extern fn shelf_vfs_writable_activate(u64) c_int;
 extern fn shelf_vfs_writable_drop(u64) void;
 extern fn shelf_vfs_writable_load(u64, *State) c_int;
@@ -24,9 +25,9 @@ extern fn shelf_vfs_writable_commit(u64, u64, *const File, c_int) c_int;
 extern fn shelf_vfs_read_scalar([*]const u8, usize, *u32) c_int;
 extern fn shelf_runtime_vfs_materialize([*]const u8, usize, [*]const u8, usize, Cancel, ?*anyopaque) c_int;
 
-pub fn reserve(value: u32) u64 {
+pub fn reserve(value: u32, write_enabled: bool) u64 {
     if (comptime builtin.os.tag != .windows or builtin.is_test) return 0;
-    return shelf_vfs_writable_reserve(value);
+    return shelf_vfs_writable_reserve(value, @intFromBool(write_enabled));
 }
 pub fn activate(id: u64) bool {
     if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
@@ -34,6 +35,11 @@ pub fn activate(id: u64) bool {
 }
 pub fn drop(id: u64) void {
     if (comptime builtin.os.tag == .windows and !builtin.is_test) shelf_vfs_writable_drop(id);
+}
+pub fn readonlyValue(id: u64) ?u32 {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+    var value: u32 = 0;
+    return if (shelf_vfs_readonly_value(id, &value) == 1) value else null;
 }
 fn load(id: u64) ?State {
     if (comptime builtin.os.tag != .windows or builtin.is_test) return null;

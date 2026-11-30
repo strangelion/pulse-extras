@@ -26,6 +26,26 @@ HANDLE shelf_catalog_owner_acquire(void) {
     CloseHandle(token);return lease;
 }
 void shelf_catalog_owner_release(HANDLE lease){if(lease)CloseHandle(lease);}
+/* Durable dirty marker established before cached consent is loaded. */
+#define CONSENT_SESSION L"ActionConsentDirtyV1"
+int shelf_catalog_session_begin(void) {
+    HKEY key=NULL;DWORD marker=0,n=sizeof(marker),type=0;
+    if(RegCreateKeyExW(HKEY_CURRENT_USER,PREF_KEY,0,NULL,REG_OPTION_NON_VOLATILE,KEY_QUERY_VALUE|KEY_SET_VALUE,NULL,&key,NULL)!=ERROR_SUCCESS)return 0;
+    LSTATUS read=RegQueryValueExW(key,CONSENT_SESSION,NULL,&type,(BYTE *)&marker,&n);
+    int recovery=read!=ERROR_FILE_NOT_FOUND&&(read!=ERROR_SUCCESS||type!=REG_DWORD||n!=sizeof(marker)||marker!=0);
+    marker=1;
+    int ok=RegSetValueExW(key,CONSENT_SESSION,0,REG_DWORD,(BYTE *)&marker,sizeof(marker))==ERROR_SUCCESS&&RegFlushKey(key)==ERROR_SUCCESS;
+    RegCloseKey(key);return ok?(recovery?2:1):0;
+}
+int shelf_catalog_session_end(void) {
+    HKEY key=NULL;DWORD marker=0;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,PREF_KEY,0,KEY_SET_VALUE,&key)!=ERROR_SUCCESS)return 0;
+    int ok=RegFlushKey(key)==ERROR_SUCCESS&&RegSetValueExW(key,CONSENT_SESSION,0,REG_DWORD,(BYTE *)&marker,sizeof(marker))==ERROR_SUCCESS;
+    if(ok&&RegFlushKey(key)!=ERROR_SUCCESS){
+        marker=1;(void)RegSetValueExW(key,CONSENT_SESSION,0,REG_DWORD,(BYTE *)&marker,sizeof(marker));ok=0;
+    }
+    RegCloseKey(key);return ok;
+}
 /* Serialize read-modify-write across processes and sessions of this user.
  * Never wait on the owner thread. Corrupt data is refused, not overwritten. */
 static HANDLE runtime_store_mutex(void) {

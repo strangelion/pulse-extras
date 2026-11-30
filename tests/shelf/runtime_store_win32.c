@@ -21,6 +21,11 @@ int main(void) {
     CHECK(len>0&&len<(int)(sizeof(test_key)/sizeof(test_key[0])));
     CHECK(RegCreateKeyExW(HKEY_CURRENT_USER,test_key,0,NULL,REG_OPTION_VOLATILE,KEY_ALL_ACCESS,NULL,&key,&disposition)==ERROR_SUCCESS);
     CHECK(disposition==REG_CREATED_NEW_KEY);created=1;
+    CHECK(shelf_catalog_session_begin()==1);
+    CHECK(shelf_catalog_session_begin()==2); /* abandoned dirty session */
+    CHECK(shelf_catalog_session_end());
+    CHECK(shelf_catalog_session_begin()==1);
+    CHECK(shelf_catalog_session_end());
     unsigned char a[32]={1},b[32]={2};uint64_t v=0;uint32_t present=0,values[16]={0};
     CHECK(shelf_runtime_store(0,a,1,&v,&present,values)&&v==0&&present==0);
     present=1u<<15;values[15]=UINT32_MAX;
