@@ -19,6 +19,23 @@
 #define MAX_OUTPUT 1024u
 #define MEMORY_LIMIT (128u*1024u*1024u)
 #define ENV_CAP (2u*MAX_PATH+64u)
+#define CLEANUP_RETRY_MS 2000u
+
+/* Process termination and file-system reference release are not necessarily
+ * simultaneous. Retry only known transient sharing/delete-pending errors,
+ * never recurse, change ACLs, or treat a failed deletion as success. All
+ * staging entries share one bounded cleanup deadline. */
+static BOOL remove_staged(const WCHAR *path,BOOL directory,ULONGLONG deadline) {
+    for(;;) {
+        if(directory?RemoveDirectoryW(path):DeleteFileW(path))return TRUE;
+        DWORD error=GetLastError();
+        if(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND)return TRUE;
+        if(error!=ERROR_SHARING_VIOLATION&&error!=ERROR_LOCK_VIOLATION&&
+           !(directory&&error==ERROR_DIR_NOT_EMPTY))return FALSE;
+        if(GetTickCount64()>=deadline){SetLastError(error);return FALSE;}
+        Sleep(20);
+    }
+}
 
 /* AppContainer creation needs Windows profile/system environment metadata.
  * Construct only OS-required entries, never inherit PATH, credentials or
@@ -370,8 +387,11 @@ done:
         } else {
             /* Never resume a child when assignment/token validation failed. */
             (void)TerminateProcess(pi.hProcess,1);
-            if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0){result=PULSE_SANDBOX_CLEANUP;stage="process_drain";saved_error=GetLastError();native_status=0;}
         }
+        /* The job accounting count is not a substitute for the process's
+         * signaled state, particularly after terminating a blocked RPC. */
+        DWORD drain_wait=WaitForSingleObject(pi.hProcess,5000);
+        if(drain_wait!=WAIT_OBJECT_0){result=PULSE_SANDBOX_CLEANUP;stage="process_drain";saved_error=drain_wait==WAIT_TIMEOUT?ERROR_TIMEOUT:GetLastError();native_status=0;}
         if(pi.hThread)CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
@@ -385,9 +405,10 @@ done:
     if(pipe_write)CloseHandle(pipe_write);
     if(reply_read)CloseHandle(reply_read);
     if(reply_write)CloseHandle(reply_write);
-    if(input_created&&!DeleteFileW(infile)){result=PULSE_SANDBOX_CLEANUP;stage="delete_input";saved_error=GetLastError();native_status=0;}
-    if(exe_created&&!DeleteFileW(exe)){result=PULSE_SANDBOX_CLEANUP;stage="delete_worker";saved_error=GetLastError();native_status=0;}
-    if(dir_created&&!RemoveDirectoryW(dir)){result=PULSE_SANDBOX_CLEANUP;stage="delete_directory";saved_error=GetLastError();native_status=0;}
+    ULONGLONG cleanup_deadline=GetTickCount64()+CLEANUP_RETRY_MS;
+    if(input_created&&!remove_staged(infile,FALSE,cleanup_deadline)){result=PULSE_SANDBOX_CLEANUP;stage="delete_input";saved_error=GetLastError();native_status=0;}
+    if(exe_created&&!remove_staged(exe,FALSE,cleanup_deadline)){result=PULSE_SANDBOX_CLEANUP;stage="delete_worker";saved_error=GetLastError();native_status=0;}
+    if(dir_created&&!remove_staged(dir,TRUE,cleanup_deadline)){result=PULSE_SANDBOX_CLEANUP;stage="delete_directory";saved_error=GetLastError();native_status=0;}
     if(profile_created) {
         HRESULT cleanup_status=DeleteAppContainerProfile(profile);
         if(FAILED(cleanup_status)){result=PULSE_SANDBOX_CLEANUP;stage="DeleteAppContainerProfile";saved_error=GetLastError();native_status=(DWORD)cleanup_status;}
