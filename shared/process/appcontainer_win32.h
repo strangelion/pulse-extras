@@ -12,6 +12,12 @@ enum PulseSandboxResult {
     PULSE_SANDBOX_ISOLATION=3, PULSE_SANDBOX_TIMEOUT=4, PULSE_SANDBOX_CANCELLED=5,
     PULSE_SANDBOX_WORKER=6, PULSE_SANDBOX_OUTPUT=7, PULSE_SANDBOX_CLEANUP=8
 };
+/* Static stage name and numeric codes only; no paths or script contents. */
+typedef struct PulseSandboxDiagnostic {
+    const char *stage;
+    DWORD win32_error;
+    DWORD native_status;
+} PulseSandboxDiagnostic;
 typedef int (*PulseSandboxCancelled)(void *);
 /* Nonblocking callback: 0 awaiting owner, 1 reply ready, -1 reject.
  * The same immutable request is polled until ready or cancellation/deadline.
@@ -24,4 +30,9 @@ int pulse_sandbox_run(const WCHAR *source,const unsigned char digest[32],
 int pulse_sandbox_run_rpc(const WCHAR *source,const unsigned char digest[32],
     const unsigned char *input,size_t input_len,unsigned char *output,size_t capacity,
     size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancelled,PulseSandboxRpc rpc,void *user);
+/* Same isolation policy, with optional per-call diagnostic output. */
+int pulse_sandbox_run_rpc_diagnostic(const WCHAR *source,const unsigned char digest[32],
+    const unsigned char *input,size_t input_len,unsigned char *output,size_t capacity,
+    size_t *output_len,DWORD timeout_ms,PulseSandboxCancelled cancelled,PulseSandboxRpc rpc,void *user,
+    PulseSandboxDiagnostic *diagnostic);
 #endif

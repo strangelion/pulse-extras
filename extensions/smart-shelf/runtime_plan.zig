@@ -1,5 +1,7 @@
 //! Runtime wire contract; independent of Lua and native process APIs.
 const std = @import("std");
+const runtime_net = @import("runtime_net.zig");
+const runtime_peer = @import("runtime_peer.zig");
 pub const max_steps = 4;
 pub const max_output = 256;
 pub const max_source = 4096;
@@ -8,23 +10,64 @@ pub const names = [_][]const u8{ "copy.path", "copy.name", "select.next", "refre
 
 pub fn token(s: []const u8) ?Step {
     for (names, 0..) |name, i| {
-        if (std.mem.eql(u8, name, s)) return @enumFromInt(i);
+        if (std.mem.eql(u8, name, s)) return @fromBackingInt(@intCast(i));
     }
     return null;
 }
 pub fn bit(step: Step) u32 {
-    return @as(u32, 1) << @as(u5, @intCast(@intFromEnum(step)));
+    return @as(u32, 1) << @as(u5, @intCast(@backingInt(step)));
 }
+// Additional SDK 3 permissions are not plan steps. The worker and owner
+// independently enforce this separation; SDK 2 cannot opt into them.
+pub const storage_session: u32 = 1 << 6;
+pub const events_tray: u32 = 1 << 7;
+pub const session_caps = storage_session | events_tray;
+pub const storage_persist: u32 = 1 << 8;
+pub const commands_register: u32 = 1 << 9;
+pub const ui_panel: u32 = 1 << 10;
+pub const ui_settings: u32 = 1 << 11;
+pub const ui_statusbar: u32 = 1 << 12;
+pub const ui_data: u32 = 1 << 13;
+pub const preview_register: u32 = 1 << 18;
+pub const columns_register: u32 = 1 << 19;
+pub const badges_register: u32 = 1 << 20;
+pub const vfs_mount: u32 = 1 << 21;
+pub const vfs_write: u32 = 1 << 22;
+pub const worker_provider_caps = preview_register | columns_register | badges_register | vfs_mount;
+pub const writable_caps = vfs_write;
+pub const surface_caps = commands_register | ui_panel | ui_settings | ui_statusbar | ui_data | worker_provider_caps | writable_caps;
+pub const file_read: u32 = 1 << 14;
+pub const network_https: u32 = 1 << 15;
+pub const peer_listen: u32 = 1 << 16;
+pub const peer_connect: u32 = 1 << 17;
+pub const runtime_caps = session_caps | storage_persist | surface_caps | file_read | network_https | peer_listen | peer_connect;
+
+pub fn peerChannel(permissions: []const u8, listen: bool) ?[]const u8 {
+    var items = std.mem.splitScalar(u8, permissions, ',');
+    while (items.next()) |item| {
+        if (runtime_peer.permissionChannel(item, if (listen) runtime_peer.listen_prefix else runtime_peer.connect_prefix)) |name| return name;
+    }
+    return null;
+}
+
+pub fn networkHost(permissions: []const u8) ?[]const u8 {
+    var items = std.mem.splitScalar(u8, permissions, ',');
+    while (items.next()) |item| {
+        if (runtime_net.permissionHost(item)) |host| return host;
+    }
+    return null;
+}
+const step_mask: u32 = (@as(u32, 1) << names.len) - 1;
 pub fn validMask(mask: u32) bool {
-    return mask > 0 and mask < (@as(u32, 1) << names.len);
+    return mask != 0 and mask & ~(step_mask | runtime_caps) == 0 and (mask & vfs_write == 0 or mask & vfs_mount != 0);
 }
 pub fn maskFromText(s: []const u8) !u32 {
     var it = std.mem.splitScalar(u8, s, ',');
     var mask: u32 = 0;
     while (it.next()) |item| {
-        const step = token(item) orelse return error.InvalidPlan;
-        if (mask & bit(step) != 0) return error.InvalidPlan;
-        mask |= bit(step);
+        const flag = if (token(item)) |step| bit(step) else if (std.mem.eql(u8, item, "storage.session")) storage_session else if (std.mem.eql(u8, item, "events.tray")) events_tray else if (std.mem.eql(u8, item, "storage.persist")) storage_persist else if (std.mem.eql(u8, item, "commands.register")) commands_register else if (std.mem.eql(u8, item, "ui.panel")) ui_panel else if (std.mem.eql(u8, item, "ui.settings")) ui_settings else if (std.mem.eql(u8, item, "ui.statusbar")) ui_statusbar else if (std.mem.eql(u8, item, "ui.data")) ui_data else if (std.mem.eql(u8, item, "preview.register")) preview_register else if (std.mem.eql(u8, item, "columns.register")) columns_register else if (std.mem.eql(u8, item, "badges.register")) badges_register else if (std.mem.eql(u8, item, "vfs.write")) vfs_write else if (std.mem.eql(u8, item, "vfs.mount")) vfs_mount else if (std.mem.eql(u8, item, "file.read")) file_read else if (runtime_net.permissionHost(item) != null) network_https else if (runtime_peer.permissionChannel(item, runtime_peer.listen_prefix) != null) peer_listen else if (runtime_peer.permissionChannel(item, runtime_peer.connect_prefix) != null) peer_connect else return error.InvalidPlan;
+        if (mask & flag != 0) return error.InvalidPlan;
+        mask |= flag;
     }
     if (!validMask(mask)) return error.InvalidPlan;
     return mask;
@@ -82,4 +125,30 @@ test "owner independently rejects escalation, repeats, trailing bytes and contex
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "copy.name\n\n", mask));
     try std.testing.expectError(error.InvalidPlan, maskFromText("copy.path,copy.path"));
     try std.testing.expectError(error.InvalidDigest, parseDigest("0000"));
+}
+
+test "session permission bits never become plan steps" {
+    const mask = try maskFromText("storage.session,events.tray");
+    try std.testing.expectEqual(session_caps, mask);
+    const header = "PULSE-SHELF-RUNTIME-RESULT/1\n";
+    try std.testing.expectEqual(@as(usize, 0), (try Plan.decode(header, mask)).len);
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "storage.session\n", mask));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "copy.path\n", mask));
+    try std.testing.expectError(error.InvalidPlan, maskFromText("events.tray,events.tray"));
+    try std.testing.expect(!validMask(8388608));
+    try std.testing.expectEqual(peer_listen | peer_connect, try maskFromText("peer.listen.shelf,peer.connect.share"));
+    try std.testing.expectError(error.InvalidPlan, maskFromText("peer.listen.shelf,peer.listen.other"));
+    try std.testing.expectError(error.InvalidPlan, maskFromText("peer.connect.../x"));
+    try std.testing.expectEqual(network_https, try maskFromText("network.https.example.com"));
+    try std.testing.expectError(error.InvalidPlan, maskFromText("network.https.example.com,network.https.other.com"));
+    try std.testing.expectError(error.InvalidPlan, maskFromText("network.https.example.com/hidden"));
+    try std.testing.expectEqual(file_read, try maskFromText("file.read"));
+    try std.testing.expectEqual(surface_caps, try maskFromText("commands.register,ui.panel,ui.settings,ui.statusbar,ui.data,preview.register,columns.register,badges.register,vfs.mount,vfs.write"));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "commands.register\n", commands_register));
+    try std.testing.expectEqual(worker_provider_caps, try maskFromText("preview.register,columns.register,badges.register,vfs.mount"));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "vfs.mount\n", vfs_mount));
+    try std.testing.expectError(error.InvalidPlan, maskFromText("vfs.write"));
+    try std.testing.expectEqual(vfs_mount | vfs_write, try maskFromText("vfs.mount,vfs.write"));
+    try std.testing.expectEqual(storage_persist, try maskFromText("storage.persist"));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "storage.persist\n", storage_persist));
 }

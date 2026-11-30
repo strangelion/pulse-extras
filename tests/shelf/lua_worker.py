@@ -65,9 +65,9 @@ if sys.platform != "win32":
     import struct
     import tempfile
 
-    def rpc_run(source, replies, ok=True):
+    def rpc_run(source, replies, ok=True, mask=2, expected=b"copy.name\n"):
         read_fd, write_fd = os.pipe()
-        request = b"PULSE-SHELF-RUNTIME/1\n2\n1\n2\n" + source
+        request = f"PULSE-SHELF-RUNTIME/1\n{mask}\n1\n2\n".encode() + source
         with tempfile.TemporaryFile() as input_file:
             input_file.write(request)
             input_file.seek(0)
@@ -89,7 +89,7 @@ if sys.platform != "win32":
                     out, err = proc.communicate(timeout=max(.1, end-time.monotonic()))
                     if ok:
                         assert proc.returncode == 0 and not err
-                        assert out == b"PULSE-SHELF-RUNTIME-RESULT/1\ncopy.name\n", out
+                        assert out == b"PULSE-SHELF-RUNTIME-RESULT/1\n" + expected, out
                     else:
                         assert proc.returncode != 0 and not out, (out, err)
                 finally:
@@ -112,4 +112,12 @@ if sys.platform != "win32":
     rpc_run(b"local n,err=sdk.call('unknown'); assert(n==nil and err=='unavailable'); "
             b"return sdk.plan('copy.name')",
             [(b"PULSE-RPC/1 1 unknown\n", (1,1,0,0,0))])
+    rpc_run(b"local flags,lo,hi=sdk.call('tray.item',0); assert(flags==1 and lo==7 and hi==2); return sdk.plan('copy.name')",
+            [(b"PULSE-RPC/1 1 tray.item 0\n", (1,0,1,7,2))])
+    for value in (b"-1", b"4294967296", b"1.5", b"'1'", b"1,2"):
+        rpc_run(b"return sdk.call('tray.item'," + value + b")", [], False)
+    rpc_run(b"local ok=sdk.call('storage.set.15',4294967295); assert(ok==1); return sdk.plan()",
+            [(b"PULSE-RPC/1 1 storage.set.15 4294967295\n", (1,0,1,0,0))], mask=64, expected=b"")
+    rpc_run(b"return sdk.plan('storage.session')", [], False, mask=64)
+    rpc_run(b"return sdk.plan('copy.name')", [], False, mask=64)
     print("SDK 3 duplex typed replies, sequence and safe base tests passed")

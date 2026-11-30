@@ -331,6 +331,28 @@ jobs:
           else
             python extensions/smart-shelf/build_lua.py --native --out zig-out/smart-shelf/lua-test
             python tests/shelf/lua_worker.py zig-out/smart-shelf/lua-test
+            python tests/shelf/lua_bundle_worker.py zig-out/smart-shelf/lua-test
+          fi
+          python tests/shelf/test_bundle_runtime.py
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_store.c -o zig-out/smart-shelf/runtime-store-test.exe
+          ./zig-out/smart-shelf/runtime-store-test.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_vfs_state.c -o zig-out/smart-shelf/runtime-vfs-state-test.exe
+          ./zig-out/smart-shelf/runtime-vfs-state-test.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_file_policy.c -o zig-out/smart-shelf/runtime-file-policy.exe
+          ./zig-out/smart-shelf/runtime-file-policy.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_net_policy.c -o zig-out/smart-shelf/runtime-net-policy.exe
+          ./zig-out/smart-shelf/runtime-net-policy.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_peer_protocol.c -o zig-out/smart-shelf/runtime-peer-protocol.exe
+          ./zig-out/smart-shelf/runtime-peer-protocol.exe
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu tests/shelf/runtime_store_win32.c -ladvapi32 -o zig-out/smart-shelf/runtime-store-win32-test.exe
+            ./zig-out/smart-shelf/runtime-store-win32-test.exe
+            zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/runtime_peer_win32.c tests/shelf/runtime_peer_win32.c -o zig-out/smart-shelf/runtime-peer-win32-test.exe
+            echo 'Testing native peer transport'
+            ./zig-out/smart-shelf/runtime-peer-win32-test.exe
+            zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/runtime_file_win32.c tests/shelf/runtime_vfs_win32.c -o zig-out/smart-shelf/runtime-vfs-win32-test.exe
+            echo 'Testing native VFS materialization'
+            ./zig-out/smart-shelf/runtime-vfs-win32-test.exe
           fi
       - name: Exercise Smart Shelf isolated Lua AppContainer
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
@@ -346,7 +368,10 @@ jobs:
         run: python scripts/test_sdk_catalog.py
       - name: Test Smart Shelf runtime authoring contract
         if: needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf'
-        run: python tests/shelf/runtime_author.py
+        run: |
+          python tests/shelf/runtime_author.py
+          python scripts/generate_shelf_sdk_reference.py --check
+          python scripts/generate_peer_wire.py --check
       - name: Collect digest-bound Smart Shelf development inputs
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')
         run: python scripts/stage_shelf_test.py --collect-inputs --binaries zig-out/smart-shelf/bin --out zig-out/shelf-package-inputs

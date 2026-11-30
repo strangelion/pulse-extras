@@ -18,6 +18,8 @@ const managed = @import("managed.zig");
 const handoff = @import("handoff.zig");
 const desktop_digest = @import("share_desktop_digest");
 const allocator = std.heap.page_allocator;
+const peer_endpoint = @import("sdk_peer_endpoint");
+const owner_timer = @import("pulse_owner_timer");
 
 comptime {
     if (builtin.cpu.arch == .x86_64) {
@@ -53,6 +55,8 @@ const Instance = struct {
     payload_len: usize = 0,
     active: bool = false,
     destroyed: bool = false,
+    peer: peer_endpoint.Endpoint = .{},
+    peer_timer: ?owner_timer.Timer = null,
 };
 
 fn selected(snapshot: [*c]const commands.SelectionSnapshot, buffer: []u8) error{InvalidSelection}!handoff.Selection {
@@ -138,11 +142,13 @@ fn trayCommandDescriptor(self: *Instance, title: []const u8) commands.Descriptor
 
 const settings_open = "share.settings.open";
 const settings_refresh = "share.settings.refresh";
-const settings_commands = [_]abi.StringView{ abi.view(settings_open), abi.view(settings_refresh) };
+const settings_peer_toggle = "share.settings.peer-toggle";
+const settings_peer_review = "share.settings.peer-review";
+const settings_commands = [_]abi.StringView{ abi.view(settings_open), abi.view(settings_refresh), abi.view(settings_peer_toggle), abi.view(settings_peer_review) };
 
 const SettingsFrame = struct {
     root: ui.Node = undefined,
-    nodes: [5]ui.Node = undefined,
+    nodes: [7]ui.Node = undefined,
     tree: ui.Tree = undefined,
     status: [256]u8 = undefined,
 
@@ -163,12 +169,15 @@ const SettingsFrame = struct {
             ui.text(message),
             ui.button("Open Share / 打开 Share", settings_open),
             ui.button("Refresh tray status / 刷新托盘状态", settings_refresh),
+            ui.button(if (self.peer.enabled()) "Disable Smart Shelf link / 断开灵动架" else "Enable Smart Shelf link / 连接灵动架", settings_peer_toggle),
+            ui.button("Open requested Share window / 确认打开 Share", settings_peer_review),
         };
-        const ids = [_][]const u8{ "share.settings.heading", "share.settings.description", "share.settings.tray", settings_open, settings_refresh };
+        const ids = [_][]const u8{ "share.settings.heading", "share.settings.description", "share.settings.tray", settings_open, settings_refresh, settings_peer_toggle, settings_peer_review };
         for (&frame.nodes, ids) |*node, id| node.id = abi.view(id);
         frame.nodes[0].role = .{ .present = 1, .value = abi.view("title") };
         frame.nodes[3].kind = .{ .present = 1, .value = abi.view("primary") };
         frame.nodes[4].enabled = .{ .present = 1, .value = @intFromBool(self.tray != null and self.tray_command_id != 0) };
+        frame.nodes[6].enabled = .{ .present = 1, .value = @intFromBool(self.peer.enabled() and self.peer.pending_open) };
         frame.root = ui.node(ui.NodeKind.stack);
         frame.root.id = abi.view("share.settings.root");
         frame.root.gap = .{ .present = 1, .value = 12 };
@@ -188,6 +197,41 @@ fn refreshSettings(self: *Instance) void {
     self.panel.?.update(&frame.tree) catch |err| diag.status("share-settings-update", @intFromError(err));
 }
 
+fn onPeerTick(user: *anyopaque) void {
+    const self: *Instance = @ptrCast(@alignCast(user));
+    if (!self.active or self.destroyed or !self.peer.enabled()) {
+        self.peer.close();
+        if (self.peer_timer) |*timer| timer.set(false) catch {};
+        return;
+    }
+    const ready = self.tray_status == abi.ok and self.tray_snapshot_ready;
+    const before = self.peer.pending_open;
+    const ok = self.peer.tick(.{
+        .mask = @as(u32, 13) | (if (ready) @as(u32, 2) else 0),
+        .values = .{ 1, self.tray_count, @intFromBool(ready), @intFromBool(before), 0, 0, 0, 0 },
+    });
+    if (!ok) {
+        if (self.peer_timer) |*timer| timer.set(false) catch {};
+        diag.event("share-peer-closed");
+    }
+    if (!ok or before != self.peer.pending_open) refreshSettings(self);
+}
+
+fn togglePeer(self: *Instance) void {
+    if (!self.active or self.destroyed) return;
+    if (self.peer.enabled()) {
+        self.peer.close();
+        if (self.peer_timer) |*timer| timer.set(false) catch {};
+    } else if (self.peer.open("share")) {
+        if (self.peer_timer == null) self.peer_timer = .{ .callback = &onPeerTick, .user = self };
+        self.peer_timer.?.set(true) catch {
+            self.peer.close();
+            diag.event("share-peer-timer-failed");
+        };
+    } else diag.event("share-peer-unavailable");
+    refreshSettings(self);
+}
+
 fn onSettingsCommand(user: ?*anyopaque, page: u64, command: abi.StringView) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     if (!self.active or self.destroyed or page != self.page or self.panel == null) return;
@@ -195,6 +239,11 @@ fn onSettingsCommand(user: ?*anyopaque, page: u64, command: abi.StringView) call
     if (std.mem.eql(u8, id, settings_open)) {
         // Explicit settings launch never implicitly stages current tray files.
         launchWithSelection(self, handoff.Selection{});
+    } else if (std.mem.eql(u8, id, settings_peer_toggle)) {
+        togglePeer(self);
+    } else if (std.mem.eql(u8, id, settings_peer_review)) {
+        if (self.peer.takeOpen()) launchWithSelection(self, handoff.Selection{});
+        refreshSettings(self);
     } else if (std.mem.eql(u8, id, settings_refresh)) {
         if (self.tray) |tray| {
             const status = tray.snapshot.?(tray.context, &onTraySnapshot, self);
@@ -430,6 +479,8 @@ fn activate(raw_instance: ?*anyopaque) callconv(.c) abi.Status {
 fn deactivate(raw_instance: ?*anyopaque) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(raw_instance orelse return));
     self.active = false;
+    self.peer.close();
+    if (self.peer_timer) |*timer| timer.close() catch |err| diag.status("share-peer-timer-close", @intFromError(err));
     closeSettings(self) catch |err| diag.status("share-settings-remove", @intFromError(err));
     unsubscribeTray(self) catch |err| diag.status("share-tray-unsubscribe", @intFromError(err));
     syncTrayCommand(self);
@@ -442,6 +493,10 @@ fn destroy(raw_instance: ?*anyopaque) callconv(.c) void {
     self.active = false;
     self.destroyed = true;
     var retained = false;
+    self.peer.close();
+    if (self.peer_timer) |*timer| {
+        if (timer.retireAtHostDestroy() == .callback_retained) retained = true;
+    }
     closeSettings(self) catch |err| {
         diag.status("share-settings-destroy", @intFromError(err));
         retained = true;
@@ -720,13 +775,18 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
             return abi.ok;
         }
         fn checkTree(tree: [*c]const ui.Tree) bool {
-            if (tree == null or tree.*.size != @sizeOf(ui.Tree) or tree.*.root == null or tree.*.command_count != 2) return false;
+            if (tree == null or tree.*.size != @sizeOf(ui.Tree) or tree.*.root == null or tree.*.command_count != settings_commands.len or tree.*.commands == null) return false;
             const root = tree.*.root.*;
-            if (root.children.present == 0 or root.children.count != 5 or root.children.data == null) return false;
-            const nodes = root.children.data[0..5];
+            if (root.children.present == 0 or root.children.count != 7 or root.children.data == null) return false;
+            const nodes = root.children.data[0..7];
+            for (settings_commands, 0..) |command, i| {
+                if (!std.mem.eql(u8, abi.slice(tree.*.commands[i]) orelse "", abi.slice(command) orelse "")) return false;
+            }
             return nodes[3].type == ui.NodeKind.button and nodes[3].kind.present == 1 and nodes[3].role.present == 0 and
                 std.mem.eql(u8, abi.slice(nodes[3].command.value) orelse "", settings_open) and
-                nodes[4].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[4].command.value) orelse "", settings_refresh);
+                nodes[4].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[4].command.value) orelse "", settings_refresh) and
+                nodes[5].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[5].command.value) orelse "", settings_peer_toggle) and
+                nodes[6].type == ui.NodeKind.button and std.mem.eql(u8, abi.slice(nodes[6].command.value) orelse "", settings_peer_review);
         }
         fn pageCreate(ctx: ?*anyopaque, _: abi.StringView, tree: [*c]const ui.Tree, out: [*c]u64) callconv(.c) abi.Status {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
@@ -837,7 +897,7 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     try std.testing.expectEqual(abi.ok, out.activate.?(out.instance));
     try std.testing.expectEqual(@as(usize, 1), mock.tray_subscribed);
     try std.testing.expectEqual(@as(usize, 1), mock.page_created);
-    try std.testing.expectEqual(@as(usize, 2), mock.page_subscribed);
+    try std.testing.expectEqual(@as(usize, settings_commands.len), mock.page_subscribed);
 
     // Non-empty tray snapshot unhides command and updates title with item count.
     const entries = [_]raw.PulseTrayEntry{
@@ -865,6 +925,11 @@ test "share adapter integrates PulseTrayV1 and PulseCommandsV2 and degrades on V
     mock.open_cb.?(mock.open_user, 800, abi.view(settings_open));
     try std.testing.expectEqual(@as(usize, 2), mock.task_started);
     try std.testing.expectEqual(@as(u32, 0), (try handoff.Selection.decode(inst.payload[0..inst.payload_len])).count);
+
+    // No explicit opt-in or received hint: confirmation cannot launch Share.
+    mock.open_cb.?(mock.open_user, 800, abi.view(settings_peer_review));
+    try std.testing.expectEqual(@as(usize, 2), mock.task_started);
+    try std.testing.expect(!inst.peer.enabled() and !inst.peer.pending_open);
 
     // Empty tray hides command again.
     const empty_snap = raw.PulseTraySnapshot{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 0, .revision = 2, .total_bytes = 0, .entries = null };
