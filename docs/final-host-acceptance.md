@@ -85,3 +85,7 @@ expectations live in the
 [VCS runbook](vcs-acceptance-runbook.md#pulse-1062-vcs-startup-project-links-and-sidebar).
 CI #438 remains the prior code baseline. This pass does not extend
 Companion or Share acceptance.
+
+### Smart Shelf first signed preview
+
+HOST DEFERRED. Apply the [Smart Shelf acceptance matrix](../extensions/smart-shelf/ACCEPTANCE.md) and the Share/VCS peer coexistence cases to the exact installed candidate. Confirm actual Pulse version, candidate SHA-256, worker digest and explicit action approval, consent recovery, Lua isolation, native UI, VFS and uninstall. Do not infer installed acceptance from official archive verification or signature checks.

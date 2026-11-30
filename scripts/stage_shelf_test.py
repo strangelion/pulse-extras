@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 
 import package_common as pkg
+from release_registry import SHELF_BINARIES, SHELF_DOCS
 
 ROOT = Path(__file__).resolve().parents[1] / "extensions/smart-shelf"
-BINARIES = ("pulse_smart_shelf.dll", "pulse-shelf-lua.exe", "Lua-LICENSE.txt")
-DOCS = ("AGENTS.md", "ACCEPTANCE.md", "copy-path.lua", "compile_actions.py", "ACTION-SDK.md", "copy-name.shelf-action", "PULSE-SDK-BOUNDARIES.md", "RUNTIME-SDK.md", "pack_runtime.py", "runtime-copy.lua", "RUNTIME-SDK-3.md", "runtime-rpc.lua", "bundle_runtime.py", "SDK-METHOD-REFERENCE.md")
+BINARIES = ("pulse_smart_shelf.dll", *SHELF_BINARIES)
+DOCS = SHELF_DOCS
 TEMPLATE = "manifest.dev.json"
 INVENTORY = "input-inventory.json"
 RESERVED = {TEMPLATE, INVENTORY, "manifest.json", "package.json", "candidate.pulse-ext",

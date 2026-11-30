@@ -257,6 +257,14 @@ def build_share(prefix: Path, flags: list[str]) -> None:
     run("zig", "build", "share-dev", "-Dtarget=x86_64-windows-msvc", *flags, *digests)
 
 
+def build_shelf(prefix: Path, flags: list[str]) -> None:
+    """Build the same Windows GNU target and pinned Lua worker as regression CI."""
+    run("zig", "build", "smart-shelf-dev", "-Dtarget=x86_64-windows-gnu", *flags)
+    worker = prefix / "bin/pulse-shelf-lua.exe"
+    run(sys.executable, "extensions/smart-shelf/build_lua.py", "--out", str(worker))
+    run(sys.executable, "tests/shelf/lua_worker.py", str(worker))
+
+
 def build(items: list[dict], output: Path, sdk: Path, *, candidate: bool = False) -> None:
     if sys.platform != "win32":
         raise RuntimeError("official package build requires Windows runner")
@@ -280,10 +288,12 @@ def build(items: list[dict], output: Path, sdk: Path, *, candidate: bool = False
         entry_flags.extend(["-Dcompanion-helper-sha256=" + helper,
                             "-Dcompanion-runtime-sha256=" + runtime])
     profiles = {package.PRODUCTS[item["product"]]["build_profile"] for item in items}
-    if profiles - {"share"}:
+    if profiles - {"share", "smart-shelf"}:
         run("zig", "build", "-Dtarget=x86_64-windows-msvc", *flags, *entry_flags)
     if "share" in profiles:
         build_share(prefix, flags)
+    if "smart-shelf" in profiles:
+        build_shelf(prefix, flags)
     output.mkdir(parents=True, exist_ok=False)
     for item in items:
         product = item["product"]
@@ -334,6 +344,11 @@ def verify_candidate(item: dict, directory: Path, revision: str) -> list[Path]:
         raise RuntimeError("manifest does not bind release members")
     common.verify_archive_bindings(archive, evidence["asset_sha256"], evidence["manifest_sha256"],
                                    evidence["library"], evidence["members"])
+    if product["build_profile"] == "smart-shelf":
+        source = (ROOT / product["template"]).parent
+        for member in evidence["members"]:
+            if member["path"] in release_registry.SHELF_DOCS and member["sha256"] != common.sha256(source / member["path"], common.FILE_MAX):
+                raise RuntimeError("Smart Shelf authoring member differs from reviewed source")
     # Source and license bytes are independently bound in the publish checkout.
     if (common.sha256(directory / "LICENSE.txt") != common.sha256(ROOT / "LICENSE")
             or common.sha256(directory / "Apache-2.0.txt") != common.sha256(ROOT / "LICENSES/Apache-2.0.txt")

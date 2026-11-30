@@ -132,6 +132,29 @@ class DeclarationTests(unittest.TestCase):
                     path.write_text("fixture notice", encoding="utf-8")
             package_release.plan("share", root)
 
+    def test_shelf_worker_license_and_source_members(self):
+        from release_registry import SHELF_MEMBERS, SHELF_DOCS
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pulse_smart_shelf.dll").write_bytes(b"dll fixture")
+            worker = root / "pulse-shelf-lua.exe"
+            worker.write_bytes(b"worker fixture")
+            notice = root / "Lua-LICENSE.txt"
+            notice.write_text("Copyright (C) fixture\nPermission is hereby granted", encoding="utf-8")
+            plan = package_release.plan("smart-shelf", root)
+            self.assertEqual(plan["id"], "strangelion.smart-shelf")
+            self.assertEqual([name for _, name in plan["members"]], list(SHELF_MEMBERS))
+            for path, name in plan["members"]:
+                if name in SHELF_DOCS:
+                    self.assertEqual(path, plan["template"].parent / name)
+            notice.write_text("invalid", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Lua copyright"):
+                package_release.plan("smart-shelf", root)
+            notice.write_text("Copyright (C) fixture\nPermission is hereby granted", encoding="utf-8")
+            worker.unlink()
+            with self.assertRaisesRegex(ValueError, "missing build output"):
+                package_release.plan("smart-shelf", root)
+
     def test_vcs_has_no_extra_members(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -145,7 +168,7 @@ class DeclarationTests(unittest.TestCase):
                          "strangelion.vcs-0.1.0.pulse-ext")
 
     def test_release_manifests_are_templates_without_native(self):
-        for extension in ("companion", "vcs", "share"):
+        for extension in ("companion", "vcs", "share", "smart-shelf"):
             with self.subTest(extension=extension):
                 product = package_release.PRODUCTS[extension]
                 document = json.loads(

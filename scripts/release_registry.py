@@ -12,8 +12,30 @@ SHARE_HELPERS = ("lan", "local", "worker", "pake")
 SHARE_MEMBERS = tuple(f"pulse-share-{key}.exe" for key in SHARE_HELPERS) + (
     "pulse-share-desktop.exe", "pulse-share-pake-notices.txt", "pulse-share-go-notices.txt",
 )
+SHELF_BINARIES = ("pulse-shelf-lua.exe", "Lua-LICENSE.txt")
+SHELF_DOCS = (
+    "AGENTS.md",
+    "ACCEPTANCE.md",
+    "copy-path.lua",
+    "compile_actions.py",
+    "ACTION-SDK.md",
+    "copy-name.shelf-action",
+    "PULSE-SDK-BOUNDARIES.md",
+    "RUNTIME-SDK.md",
+    "pack_runtime.py",
+    "runtime-copy.lua",
+    "RUNTIME-SDK-3.md",
+    "runtime-rpc.lua",
+    "bundle_runtime.py",
+    "SDK-METHOD-REFERENCE.md",
+)
+SHELF_MEMBERS = SHELF_BINARIES + SHELF_DOCS
 _PROFILES = {
     "native": _NATIVE_BUILD,
+    "smart-shelf": (
+        "zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe",
+        "python extensions/smart-shelf/build_lua.py --out <artifacts>/pulse-shelf-lua.exe",
+    ),
     "share": (
         "zig build share-local -Doptimize=ReleaseSafe",
         "go build (locked Share LAN module, Windows amd64)",
@@ -56,8 +78,9 @@ def discover(root: Path) -> dict:
         if not isinstance(profile, str) or profile not in _PROFILES or not flat_name(library, ".dll"):
             raise ValueError("invalid build profile or library: " + key)
         if (not isinstance(members, list)
-                or any(not flat_name(name, (".dll", ".exe", ".txt") if profile == "share"
-                                     else (".dll", ".exe")) for name in members)
+                or any(not flat_name(name, (".dll", ".exe", ".txt", ".md", ".lua", ".py", ".shelf-action")
+                                     if profile == "smart-shelf" else (".dll", ".exe", ".txt")
+                                     if profile == "share" else (".dll", ".exe")) for name in members)
                 or len({name.lower() for name in [library, *members]}) != len(members) + 1):
             raise ValueError("invalid or duplicate package members: " + key)
         if profile == "companion" and (library != "pulse_companion.dll"
@@ -67,6 +90,10 @@ def discover(root: Path) -> dict:
                                    or library != "pulse_share.dll"
                                    or tuple(members) != SHARE_MEMBERS):
             raise ValueError("invalid share profile composition")
+        if profile == "smart-shelf" and (key != "smart-shelf" or ident != "strangelion.smart-shelf"
+                                         or library != "pulse_smart_shelf.dll"
+                                         or tuple(members) != SHELF_MEMBERS):
+            raise ValueError("invalid smart-shelf profile composition")
         if data["manifest"] != "manifest.release.json":
             raise ValueError("only formal manifest templates may be released")
         manifest = descriptor.parent / data["manifest"]

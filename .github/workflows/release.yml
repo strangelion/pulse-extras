@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       request:
-        description: 'Build: share=0.1.0,companion=1.1.0,vcs=1.2.0 | Stable: run=123456,host=1.0.61'
+        description: 'Build: smart-shelf=1.0.0-beta.1,share=1.0.0-beta.1 | Stable: run=123456,host=1.0.62'
         required: true
         type: string
       mode:

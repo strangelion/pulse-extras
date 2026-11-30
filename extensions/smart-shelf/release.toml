@@ -1,0 +1,23 @@
+key = "smart-shelf"
+id = "strangelion.smart-shelf"
+manifest = "manifest.release.json"
+library = "pulse_smart_shelf.dll"
+build_profile = "smart-shelf"
+members = [
+    "pulse-shelf-lua.exe",
+    "Lua-LICENSE.txt",
+    "AGENTS.md",
+    "ACCEPTANCE.md",
+    "copy-path.lua",
+    "compile_actions.py",
+    "ACTION-SDK.md",
+    "copy-name.shelf-action",
+    "PULSE-SDK-BOUNDARIES.md",
+    "RUNTIME-SDK.md",
+    "pack_runtime.py",
+    "runtime-copy.lua",
+    "RUNTIME-SDK-3.md",
+    "runtime-rpc.lua",
+    "bundle_runtime.py",
+    "SDK-METHOD-REFERENCE.md",
+]

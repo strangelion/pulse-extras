@@ -116,6 +116,18 @@ class ReleaseSelectionTests(unittest.TestCase):
         self.assertEqual(items[0]["asset"], "strangelion.share-0.1.0-rc.1.pulse-ext")
         self.assertEqual(release.package.PRODUCTS["share"]["build_profile"], "share")
 
+    def test_shelf_selection_and_build_profile(self):
+        item = release.plan("smart-shelf=1.0.0-beta.1", "publish-preview")[0]
+        self.assertEqual(item["tag"], "smart-shelf/v1.0.0-beta.1")
+        self.assertEqual(item["asset"], "strangelion.smart-shelf-1.0.0-beta.1.pulse-ext")
+        with tempfile.TemporaryDirectory() as temp, patch.object(release, "run") as run:
+            prefix = Path(temp)
+            release.build_shelf(prefix, ["-Doptimize=ReleaseSafe", "--prefix", str(prefix)])
+            self.assertEqual(run.call_args_list[0].args[:4],
+                             ("zig", "build", "smart-shelf-dev", "-Dtarget=x86_64-windows-gnu"))
+            self.assertEqual(run.call_args_list[1].args[1], "extensions/smart-shelf/build_lua.py")
+            self.assertEqual(run.call_args_list[2].args[1], "tests/shelf/lua_worker.py")
+
     def test_all(self):
         items = release.plan("all=0.2.0-rc.1", "draft")
         self.assertEqual({item["product"] for item in items}, set(release.package.PRODUCTS))

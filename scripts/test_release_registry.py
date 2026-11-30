@@ -62,6 +62,19 @@ class ReleaseRegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "share profile"):
                 release_registry.discover(root)
 
+    def test_shelf_profile_has_fixed_composition(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            descriptor = self.add(root, folder="smart-shelf", key="smart-shelf",
+                                  ident="strangelion.smart-shelf", library="pulse_smart_shelf.dll",
+                                  profile="smart-shelf", members=json.dumps(release_registry.SHELF_MEMBERS))
+            self.assertEqual(release_registry.discover(root)["smart-shelf"]["members"],
+                             release_registry.SHELF_MEMBERS)
+            descriptor.write_text(descriptor.read_text(encoding="utf-8").replace(
+                "Lua-LICENSE.txt", "other.txt"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "smart-shelf profile"):
+                release_registry.discover(root)
+
     def test_manifest_mismatch(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

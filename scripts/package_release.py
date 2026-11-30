@@ -54,7 +54,11 @@ def plan(extension: str, artifacts: Path):
     if not template.is_file():
         raise ValueError("missing manifest template: " + str(template))
     library = artifacts / product["library"]
-    members = [(artifacts / name, name) for name in product["members"]]
+    # Reviewed authoring files come directly from the clean source checkout;
+    # only the DLL, worker and upstream notice come from build outputs.
+    members = [(template.parent / name if product["build_profile"] == "smart-shelf"
+                and name in release_registry.SHELF_DOCS else artifacts / name, name)
+               for name in product["members"]]
     missing = [str(path) for path in (library, *(item[0] for item in members)) if not path.is_file()]
     if missing:
         raise ValueError(
@@ -69,6 +73,14 @@ def plan(extension: str, artifacts: Path):
                 f"{library.name} was not built against {member.name} "
                 f"(sha256 {digest}); rebuild with {option}{digest} "
                 "and the other digest option as scripts/companion_host_smoke.py does")
+    if product["build_profile"] == "smart-shelf":
+        for path in (library, *(item[0] for item in members)):
+            package_common.regular_file(path, package_common.FILE_MAX)
+        notice = artifacts / "Lua-LICENSE.txt"
+        package_common.regular_file(notice, 1024 * 1024)
+        text = notice.read_text(encoding="utf-8")
+        if "Copyright (C)" not in text or "Permission is hereby granted" not in text:
+            raise ValueError("missing Lua copyright or MIT license notice")
     if product["build_profile"] == "share":
         package_common.regular_file(library, package_common.FILE_MAX)
         dll = library.read_bytes()
