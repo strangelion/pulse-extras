@@ -338,6 +338,8 @@ jobs:
           ./zig-out/smart-shelf/runtime-store-test.exe
           zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_vfs_state.c -o zig-out/smart-shelf/runtime-vfs-state-test.exe
           ./zig-out/smart-shelf/runtime-vfs-state-test.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shared/render_policy_test.c -o zig-out/smart-shelf/render-policy-test.exe
+          ./zig-out/smart-shelf/render-policy-test.exe
           zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/native_confirm.c -o zig-out/smart-shelf/native-confirm-test.exe
           ./zig-out/smart-shelf/native-confirm-test.exe
           zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_file_policy.c -o zig-out/smart-shelf/runtime-file-policy.exe

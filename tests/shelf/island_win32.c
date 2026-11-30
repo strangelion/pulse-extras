@@ -113,9 +113,11 @@ int main(void) {
     shelf_release_buffer(&p);
     p=shelf_begin_buffer(cache_window,target,90,72);
     CHECK(p.cache==cached&&cached->color.bitmap==color&&cached->alpha.bitmap==alpha);
+    CHECK(cached->stats.allocations==1&&cached->stats.frames==1);
+    CHECK(cached->stats.bytes==128u*128u*20u);
     CHECK(shelf_paint_font(&p,cache_window,14)==cached_font);
     ShelfPaint nested=shelf_begin_buffer(cache_window,target,90,72);
-    CHECK(nested.skip&&!nested.cache&&cached->busy);
+    CHECK(nested.skip&&!nested.cache&&cached->busy&&cached->stats.skipped==1);
     shelf_release_buffer(&p);
     p=shelf_begin_buffer(cache_window,target,4096,4096);
     CHECK(!p.cache&&p.dc==target);

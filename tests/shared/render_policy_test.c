@@ -1,0 +1,43 @@
+#include <stdio.h>
+#include "../../shared/render/policy.h"
+#ifdef _WIN32
+#include "../../shared/render/probe_win32.h"
+#endif
+#define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);return 1;}}while(0)
+int main(void) {
+    PulseRenderRequest r={0};
+    CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
+    r.ready=PULSE_RENDER_READY_D2D;
+    CHECK(pulse_render_select(r)==PULSE_RENDER_D2D);
+    r.transparent=1;
+    CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
+    r.ready|=PULSE_RENDER_READY_DCOMP;
+    CHECK(pulse_render_select(r)==PULSE_RENDER_DCOMP);
+    r.ready|=PULSE_RENDER_READY_VULKAN;r.advanced_effects=1;
+    CHECK(pulse_render_select(r)==PULSE_RENDER_DCOMP);
+    r.ready|=PULSE_RENDER_READY_VK_INTEROP;
+    CHECK(pulse_render_select(r)==PULSE_RENDER_VULKAN);
+    r.high_contrast=1;CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
+    r.high_contrast=0;r.remote_session=1;CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
+    r.remote_session=0;r.advanced_effects=0;CHECK(pulse_render_select(r)==PULSE_RENDER_DCOMP);
+    CHECK(pulse_render_bitmap_fits(1024,1024,2));
+    CHECK(!pulse_render_bitmap_fits(1025,1024,2));
+    CHECK(!pulse_render_bitmap_fits(4096,4096,1));
+    CHECK(!pulse_render_bitmap_fits(UINT32_MAX,UINT32_MAX,2));
+    CHECK(!pulse_render_bitmap_fits(1,1,0));
+    PulseRenderStats s={0};
+    pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
+    CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);
+    pulse_render_note_bytes(&s,1000);pulse_render_note_bytes(&s,500);
+    CHECK(s.bytes==500&&s.peak_bytes==1000);
+    s.total_us=UINT64_MAX-1;pulse_render_note_time(&s,10);
+    CHECK(s.total_us==UINT64_MAX);
+#ifdef _WIN32
+    PulseRenderProbe p=pulse_render_probe();
+    printf("render loaders: d2d=%u dwrite=%u d3d11=%u dcomp=%u vulkan=%u api=%u.%u.%u; device and interop not tested\n",
+        p.d2d_loader,p.dwrite_loader,p.d3d11_loader,p.dcomp_loader,p.vulkan_loader,
+        (p.vulkan_api_version>>22)&127u,(p.vulkan_api_version>>12)&1023u,p.vulkan_api_version&4095u);
+    CHECK(p.vulkan_loader||!p.vulkan_api_version);
+#endif
+    return 0;
+}

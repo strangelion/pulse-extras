@@ -1,0 +1,52 @@
+/* Portable, renderer-independent admission and budget policy.
+ * Loader presence is diagnostic only; selection requires a tested ready backend. */
+#ifndef PULSE_RENDER_POLICY_H
+#define PULSE_RENDER_POLICY_H
+#include <stdint.h>
+#define PULSE_RENDER_BITMAP_BUDGET (20u*1024u*1024u)
+#define PULSE_RENDER_MAX_DIMENSION 4096u
+typedef enum {
+    PULSE_RENDER_GDI=0,PULSE_RENDER_D2D=1,PULSE_RENDER_DCOMP=2,PULSE_RENDER_VULKAN=3
+} PulseRenderBackend;
+enum {
+    PULSE_RENDER_READY_D2D=1u,
+    PULSE_RENDER_READY_DCOMP=2u,
+    PULSE_RENDER_READY_VULKAN=4u,
+    PULSE_RENDER_READY_VK_INTEROP=8u
+};
+typedef struct {
+    uint32_t ready;
+    uint32_t advanced_effects;
+    uint32_t high_contrast;
+    uint32_t remote_session;
+    uint32_t transparent;
+} PulseRenderRequest;
+static inline PulseRenderBackend pulse_render_select(PulseRenderRequest r) {
+    if(r.high_contrast||r.remote_session)return PULSE_RENDER_GDI;
+    if(r.advanced_effects&&(r.ready&PULSE_RENDER_READY_VULKAN)&&
+       (!r.transparent||(r.ready&PULSE_RENDER_READY_VK_INTEROP)))return PULSE_RENDER_VULKAN;
+    if(r.transparent&&(r.ready&PULSE_RENDER_READY_DCOMP))return PULSE_RENDER_DCOMP;
+    if(!r.transparent&&(r.ready&PULSE_RENDER_READY_D2D))return PULSE_RENDER_D2D;
+    return PULSE_RENDER_GDI;
+}
+static inline int pulse_render_bitmap_fits(uint32_t w,uint32_t h,uint32_t scale) {
+    if(!w||!h||w>PULSE_RENDER_MAX_DIMENSION||h>PULSE_RENDER_MAX_DIMENSION||
+       (scale!=1&&scale!=2))return 0;
+    return (uint64_t)w*h*4u*(scale*scale+1u)<=PULSE_RENDER_BITMAP_BUDGET;
+}
+/* Monotonic, bounded per-surface telemetry. No logging or frame allocation. */
+typedef struct {
+    uint64_t frames,presented,fallback,skipped,allocations,allocation_failures;
+    uint64_t total_us,max_us;
+    uint32_t bytes,peak_bytes;
+} PulseRenderStats;
+static inline void pulse_render_inc(uint64_t *v) {if(*v<UINT64_MAX)++*v;}
+static inline void pulse_render_note_time(PulseRenderStats *s,uint64_t us) {
+    pulse_render_inc(&s->frames);
+    s->total_us=us>UINT64_MAX-s->total_us?UINT64_MAX:s->total_us+us;
+    if(us>s->max_us)s->max_us=us;
+}
+static inline void pulse_render_note_bytes(PulseRenderStats *s,uint32_t bytes) {
+    s->bytes=bytes;if(bytes>s->peak_bytes)s->peak_bytes=bytes;
+}
+#endif

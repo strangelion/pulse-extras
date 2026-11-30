@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <math.h>
 #include <stddef.h>
+#include "../../shared/render/policy.h"
 
 typedef struct {
     uint64_t start_ms;
@@ -131,7 +132,6 @@ static inline COLORREF shelf_blend(COLORREF a,COLORREF b,float factor) {
  * Capacity grows in small buckets; a failed allocation leaves direct
  * painting available. The cache is removed at WM_NCDESTROY. */
 #define SHELF_CACHE_PROP L"PulseExtras.SmartShelf.PaintCache.v1"
-#define SHELF_CACHE_PIXELS 5242880u
 typedef struct {
     HDC dc;
     HBITMAP bitmap;
@@ -144,12 +144,14 @@ typedef struct {
     HFONT font;
     int font_height;
     uint32_t busy,retired;
+    PulseRenderStats stats;
 } ShelfCache;
 typedef struct {
     HDC target,dc;
     int width,height,scale;
     ShelfCache *cache;
     int saved,skip;
+    LARGE_INTEGER started;
 } ShelfPaint;
 static inline void shelf_bitmap_dispose(ShelfBitmap *b) {
     if(b->dc&&b->old)SelectObject(b->dc,b->old);
@@ -162,6 +164,7 @@ static inline void shelf_cache_reset(ShelfCache *c) {
     shelf_bitmap_dispose(&c->color);shelf_bitmap_dispose(&c->alpha);
     if(c->font)DeleteObject(c->font);
     c->font=NULL;c->font_height=0;
+    pulse_render_note_bytes(&c->stats,0);
 }
 static inline void shelf_cache_free(ShelfCache *c) {
     shelf_cache_reset(c);HeapFree(GetProcessHeap(),0,c);
@@ -190,7 +193,7 @@ static inline int shelf_bitmap_allocate(ShelfBitmap *b,HDC target,int width,int 
     return 1;
 }
 static inline int shelf_cache_fits(int w,int h,int scale) {
-    return w>0&&h>0&&(uint64_t)w*(uint64_t)h*(uint64_t)(scale*scale+1)<=SHELF_CACHE_PIXELS;
+    return w>0&&h>0&&pulse_render_bitmap_fits((uint32_t)w,(uint32_t)h,(uint32_t)scale);
 }
 static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int height) {
     ShelfPaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
@@ -204,7 +207,7 @@ static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int heig
         if(!c)return b;
         if(!SetPropW(w,SHELF_CACHE_PROP,c)){HeapFree(GetProcessHeap(),0,c);return b;}
     }
-    if(c->busy){b.skip=1;return b;}
+    if(c->busy){pulse_render_inc(&c->stats.skipped);b.skip=1;return b;}
     if(c->color.width<cw*scale||c->color.height<ch*scale||
        c->alpha.width<cw||c->alpha.height<ch||
        c->color.width!=c->alpha.width*scale||
@@ -213,12 +216,16 @@ static inline ShelfPaint shelf_begin_buffer(HWND w,HDC target,int width,int heig
         shelf_cache_reset(c);
         if(!shelf_bitmap_allocate(&c->color,target,cw*scale,ch*scale)||
            !shelf_bitmap_allocate(&c->alpha,target,cw,ch)){
+            pulse_render_inc(&c->stats.allocation_failures);
             shelf_cache_reset(c);return b;
         }
+        pulse_render_inc(&c->stats.allocations);
+        pulse_render_note_bytes(&c->stats,(uint32_t)((uint64_t)cw*ch*4u*(scale*scale+1u)));
     }
     int saved=SaveDC(c->color.dc);
     if(!saved)return b;
     c->busy=1;b.dc=c->color.dc;b.cache=c;b.scale=scale;b.saved=saved;
+    QueryPerformanceCounter(&b.started);
     IntersectClipRect(b.dc,0,0,width*scale,height*scale);
     return b;
 }
@@ -293,6 +300,13 @@ static inline int shelf_layered_present(ShelfPaint *b,HWND w,int roundness,BYTE 
 static inline void shelf_release_buffer(ShelfPaint *b) {
     if(!b->cache)return;
     ShelfCache *c=b->cache;
+    LARGE_INTEGER end={0},freq={0};
+    uint64_t us=0;
+    if(b->started.QuadPart>0&&QueryPerformanceCounter(&end)&&QueryPerformanceFrequency(&freq)&&freq.QuadPart>0&&end.QuadPart>=b->started.QuadPart){
+        double elapsed=(double)(end.QuadPart-b->started.QuadPart)*1000000.0/(double)freq.QuadPart;
+        if(elapsed<1000000000000.0)us=(uint64_t)elapsed;
+    }
+    pulse_render_note_time(&c->stats,us);
     RestoreDC(b->dc,b->saved);c->busy=0;b->cache=NULL;b->dc=b->target;
     if(c->retired)shelf_cache_free(c);
 }
@@ -314,10 +328,12 @@ static inline void shelf_present(ShelfPaint *b,HWND w,int roundness,int circle,B
     int presented=*mode!=2&&shelf_layered_present(b,w,roundness,alpha);
     if((b->cache&&b->cache->retired)||!IsWindow(w)){shelf_release_buffer(b);return;}
     if(presented){
+        if(b->cache)pulse_render_inc(&b->cache->stats.presented);
         if(*mode!=1)SetWindowRgn(w,NULL,FALSE);
         if(!b->cache||!b->cache->retired)*mode=1;
         shelf_release_buffer(b);return;
     }
+    if(b->cache)pulse_render_inc(&b->cache->stats.fallback);
     if(*mode!=2){
         if(*mode==1){
             LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
