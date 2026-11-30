@@ -8,7 +8,7 @@
  */
 #ifndef PULSE_RENDER_VULKAN_LENS_H
 #define PULSE_RENDER_VULKAN_LENS_H
-#include <vulkan/vulkan.h>
+#include "compute.h"
 #include "../policy.h"
 #include <stddef.h>
 
@@ -21,52 +21,7 @@ typedef struct {
 typedef struct {float shape[4],crop[4],sampling[4],effects[4];} PulseVkLensConstants;
 _Static_assert(sizeof(PulseVkLensConstants)==64,"Vulkan lens push constant ABI");
 
-#define PULSE_VK_LENS_FUNCTIONS(X) \
-    X(DestroyFence) \
-    X(DestroyCommandPool) \
-    X(DestroyDescriptorPool) \
-    X(DestroyPipeline) \
-    X(DestroyPipelineLayout) \
-    X(DestroyDescriptorSetLayout) \
-    X(CreateDescriptorSetLayout) \
-    X(CreatePipelineLayout) \
-    X(CreateShaderModule) \
-    X(CreateComputePipelines) \
-    X(DestroyShaderModule) \
-    X(CreateDescriptorPool) \
-    X(AllocateDescriptorSets) \
-    X(CreateCommandPool) \
-    X(AllocateCommandBuffers) \
-    X(CreateFence) \
-    X(GetFenceStatus) \
-    X(ResetCommandPool) \
-    X(ResetFences) \
-    X(UpdateDescriptorSets) \
-    X(BeginCommandBuffer) \
-    X(CmdPipelineBarrier) \
-    X(CmdBindPipeline) \
-    X(CmdBindDescriptorSets) \
-    X(CmdPushConstants) \
-    X(CmdDispatch) \
-    X(EndCommandBuffer) \
-    X(QueueSubmit)
-
-typedef struct {
-    VkDevice device;
-    VkQueue queue;
-    VkDescriptorSetLayout set_layout;
-    VkPipelineLayout layout;
-    VkPipeline pipeline;
-    VkDescriptorPool descriptors;
-    VkDescriptorSet set;
-    VkCommandPool commands;
-    VkCommandBuffer command;
-    VkFence fence;
-    uint32_t pending,failed;
-#define PULSE_VK_LENS_DECL(name) PFN_vk##name name;
-    PULSE_VK_LENS_FUNCTIONS(PULSE_VK_LENS_DECL)
-#undef PULSE_VK_LENS_DECL
-} PulseVkLens;
+typedef PulseVkCompute PulseVkLens;
 
 static inline int pulse_vk_lens_config_valid(PulseVkLensConfig c){
     if(!c.source_width||!c.source_height||!c.width||!c.height||

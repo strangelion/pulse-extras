@@ -111,3 +111,5 @@ Require full bidirectional D3D11/Vulkan lens fixture on a physical compatible de
 - Current D3D11/CPU path: real desktop motion, DPI/monitor edges, optics consent, visual quality, frame timing, and teardown.
 - Optional Vulkan: download `windows-vulkan-hardware-fixture` from Vulkan CI, run `dx-interop.exe lens.spv` on a compatible Windows GPU. Require actual PASS (not SKIP), including session submit/poll/copy, two sessions sharing a device, busy/drop, and pending close. Only then wire the session into live presentation with fallback.
 - Other consumers: migrate as a single integration milestone, profile memory/latency and stress under real workloads; no claim of universal frontend renderer yet.
+
+Common 2D batch: require verified ordered premultiplied compositing, clipped atlas sprites, rounded edge and empty clear; reject overflow without GPU submission. Linux fixture exercises 100 visible synthetic sprites in one dispatch, not 100 independently managed desktop pets. Physical profiling, text/path support and actual integration remain within the two existing milestones.

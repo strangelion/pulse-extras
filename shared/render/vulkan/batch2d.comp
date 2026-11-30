@@ -1,0 +1,59 @@
+#version 450
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+struct Item {ivec4 rect;ivec4 clip;uvec4 uv;uvec4 style;};
+layout(set=0,binding=0,std430) readonly buffer Atlas {uint pixels[];} atlas;
+layout(set=0,binding=1,std430) readonly buffer Items {Item items[];} scene;
+layout(set=0,binding=2,std430) readonly buffer Bins {uint words[];} bins;
+layout(set=0,binding=3,std430) writeonly buffer Output {uint pixels[];} dst;
+layout(push_constant) uniform Config {uvec4 size;uvec4 info;} c;
+vec4 premul(uint color){vec4 v=unpackUnorm4x8(color);return vec4(v.rgb*v.a,v.a);}
+vec4 texel(ivec2 p,uvec4 uv){
+    p=clamp(p,ivec2(uv.xy),ivec2(uv.xy+uv.zw)-1);
+    uint index=uint(p.y)*c.size.z+uint(p.x);
+    if(index>=uint(atlas.pixels.length()))return vec4(0);
+    return unpackUnorm4x8(atlas.pixels[index]);
+}
+vec4 sample_atlas(vec2 p,uvec4 uv){
+    vec2 xy=vec2(uv.xy)+p*vec2(uv.zw)-.5;
+    ivec2 ij=ivec2(floor(xy));vec2 f=fract(xy);
+    return mix(mix(texel(ij,uv),texel(ij+ivec2(1,0),uv),f.x),
+               mix(texel(ij+ivec2(0,1),uv),texel(ij+ivec2(1,1),uv),f.x),f.y);
+}
+void main(){
+    uvec2 id=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(id,c.size.xy)))return;
+    vec4 color=premul(c.info.w);
+    uint tile=gl_WorkGroupID.y*c.info.y+gl_WorkGroupID.x;
+    uint head=c.info.y*c.info.z+1;
+    uint bin_length=uint(bins.words.length());
+    if(head<=bin_length&&tile+1<head){
+        uint begin=min(bins.words[tile],bin_length-head);
+        uint end=min(min(bins.words[tile+1],bin_length-head),begin+256);
+        for(uint j=begin;j<end;j++){
+            uint index=bins.words[head+j];
+            if(index>=c.info.x||index>=uint(scene.items.length()))continue;
+            Item item=scene.items[index];
+            ivec2 p=ivec2(id);
+            if(any(lessThan(p,item.clip.xy))||any(greaterThanEqual(p,item.clip.zw)))continue;
+            vec2 local=vec2(p)+.5-vec2(item.rect.xy),extent=vec2(item.rect.zw);
+            if(any(lessThan(local,vec2(0)))||any(greaterThanEqual(local,extent)))continue;
+            float r=min(float(item.style.y),min(extent.x,extent.y)*.5);
+            float coverage=1;
+            if(r>0){
+                vec2 q=abs(local-extent*.5)-(extent*.5-r);
+                float sd=length(max(q,vec2(0)))+min(max(q.x,q.y),0)-r;
+                coverage=clamp(.5-sd,0,1);
+            }
+            vec4 source=premul(item.style.x);
+            if(item.style.z==1&&all(greaterThan(item.uv.zw,uvec2(0)))&&
+               all(lessThanEqual(item.uv.zw,c.size.zw))&&all(lessThanEqual(item.uv.xy,c.size.zw-item.uv.zw))){
+                vec4 sample_color=sample_atlas(local/extent,item.uv);
+                source*=sample_color;
+            }
+            source*=coverage;
+            color=source+color*(1-source.a);
+        }
+    }
+    uint index=id.y*c.size.x+id.x;
+    if(index<uint(dst.pixels.length()))dst.pixels[index]=packUnorm4x8(clamp(color,0,1));
+}

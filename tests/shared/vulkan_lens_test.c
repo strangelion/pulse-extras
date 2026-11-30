@@ -1,6 +1,7 @@
 /* Isolated Vulkan compute fixture. Synthetic pixels only. A watchdog
  * belongs to the calling test process; the production module never waits. */
 #include "../../shared/render/vulkan/lens.h"
+#include "../../shared/render/vulkan/batch2d.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,8 +40,54 @@ static void run(PulseVkLens *l,PulseVkLensConfig c,Buffer src,Buffer dst){
     OK(vkWaitForFences(l->device,1,&l->fence,VK_TRUE,5000000000ull));
     OK(pulse_vk_lens_poll(l));
 }
+static void batch_fixture(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,const char *path){
+    FILE *f=fopen(path,"rb");CHECK(f&&fseek(f,0,SEEK_END)==0);
+    long len=ftell(f);CHECK(len>=20&&len<=65536&&len%4==0&&fseek(f,0,SEEK_SET)==0);
+    uint32_t *code=malloc((size_t)len);CHECK(code&&fread(code,1,(size_t)len,f)==(size_t)len);fclose(f);
+    PulseVkBatch b={0};OK(pulse_vk_batch_create(&b,vkGetDeviceProcAddr,device,queue,family,code,(size_t)len));free(code);
+    PulseBatchAtlas layout={.width=16,.height=16};PulseBatchRegion region,other;
+    CHECK(pulse_batch_atlas_alloc(&layout,4,4,&region)&&region.x==0&&region.y==0);
+    CHECK(pulse_batch_atlas_alloc(&layout,4,4,&other)&&other.x==5&&other.y==0);
+    CHECK(!pulse_batch_atlas_alloc(&layout,16,1,&other));
+    PulseBatchConfig c={.w=103,.h=103,.aw=16,.ah=16,.count=102,.tiles_x=13,.tiles_y=13};
+    Buffer atlas=buffer(physical,device,16u*16u*4u),items=buffer(physical,device,4096u*sizeof(PulseBatchItem)),
+        bins=buffer(physical,device,4096u*4u),out=buffer(physical,device,103u*103u*4u);
+    uint32_t *tex=atlas.mapped;for(unsigned i=0;i<256;i++)tex[i]=0xff00ff00u;
+    for(unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++)tex[y*16+x]=0xff0000ffu;
+    PulseBatchItem *p=items.mapped;memset(p,0,4096u*sizeof(*p));
+    for(unsigned i=0;i<100;i++)p[i]=(PulseBatchItem){.x=(int32_t)(i%10)*10,.y=(int32_t)(i/10)*10,
+        .w=8,.h=8,.clip_right=103,.clip_bottom=103,.color=0xffffffffu,.kind=1,.uw=4,.vh=4};
+    p[100]=(PulseBatchItem){.x=0,.y=0,.w=8,.h=8,.clip_left=4,.clip_right=8,.clip_bottom=8,.color=0x80ff0000u};
+    p[101]=(PulseBatchItem){.x=100,.y=100,.w=3,.h=3,.clip_right=103,.clip_bottom=103,.color=0xffffffffu,.radius=1};
+    uint32_t scratch[169];
+    uint32_t words=pulse_batch_build(c,p,bins.mapped,4096,scratch,169);CHECK(words>170);
+    CHECK(!pulse_batch_build(c,p,bins.mapped,169,scratch,169));
+    p[99].u=16;CHECK(!pulse_batch_build(c,p,bins.mapped,4096,scratch,169));p[99].u=0;
+    words=pulse_batch_build(c,p,bins.mapped,4096,scratch,169);CHECK(words>170);
+    CHECK(pulse_vk_batch_submit(&b,c,words,atlas.buffer,4,items.buffer,4096u*sizeof(*p),bins.buffer,4096u*4u,out.buffer,103u*103u*4u)==VK_ERROR_INITIALIZATION_FAILED);
+    OK(pulse_vk_batch_submit(&b,c,words,atlas.buffer,16u*16u*4u,items.buffer,4096u*sizeof(*p),bins.buffer,4096u*4u,out.buffer,103u*103u*4u));
+    CHECK(pulse_vk_compute_destroy(&b)==VK_NOT_READY);
+    OK(vkWaitForFences(device,1,&b.fence,VK_TRUE,5000000000ull));OK(pulse_vk_compute_poll(&b));
+    uint32_t *pixels=out.mapped;
+    for(unsigned i=1;i<100;i++)CHECK(pixels[((i/10)*10+4)*103+(i%10)*10+4]==0xff0000ffu);
+    CHECK(pixels[2*103+2]==0xff0000ffu);
+    CHECK(pixels[2*103+6]==0xff80007fu);
+    CHECK(pixels[9*103+9]==0&&pixels[101*103+101]==0xffffffffu);
+    CHECK((pixels[100*103+100]>>24)>0&&(pixels[100*103+100]>>24)<255);
+    c.count=257;
+    for(unsigned i=0;i<c.count;i++)p[i]=p[0];
+    CHECK(!pulse_batch_build(c,p,bins.mapped,4096,scratch,169));
+    c.count=0;c.clear=0x80402010u;
+    words=pulse_batch_build(c,NULL,bins.mapped,4096,scratch,169);CHECK(words==170);
+    OK(pulse_vk_batch_submit(&b,c,words,atlas.buffer,16u*16u*4u,items.buffer,4096u*sizeof(*p),bins.buffer,4096u*4u,out.buffer,103u*103u*4u));
+    OK(vkWaitForFences(device,1,&b.fence,VK_TRUE,5000000000ull));OK(pulse_vk_compute_poll(&b));
+    CHECK(pixels[0]==0x80201008u&&pixels[103u*103u-1]==0x80201008u);
+    OK(pulse_vk_compute_destroy(&b));
+    free_buffer(device,out);free_buffer(device,bins);free_buffer(device,items);free_buffer(device,atlas);
+    puts("Vulkan batch2d: 100 atlas sprites, ordered blending, clipping, rounded edge, empty clear and tile budget verified");
+}
 int main(int argc,char **argv){
-    CHECK(argc==2);
+    CHECK(argc==3);
     FILE *f=fopen(argv[1],"rb");CHECK(f);
     CHECK(fseek(f,0,SEEK_END)==0);
     long len=ftell(f);CHECK(len>=20&&len<=65536&&len%4==0);
@@ -93,5 +140,6 @@ int main(int argc,char **argv){
     printf("Vulkan lens: baseline=%u warped=%u moved center=144; 4 dispatches; edge and bounds passed\n",baseline,warped);
     OK(pulse_vk_lens_destroy(&l));CHECK(!l.device);
     free_buffer(device,dst);free_buffer(device,src);
+    batch_fixture(physical,device,queue,family,argv[2]);
     vkDestroyDevice(device,NULL);vkDestroyInstance(instance,NULL);return 0;
 }
