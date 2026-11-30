@@ -656,7 +656,8 @@ pub fn build(b: *std.Build) void {
         const list = if (std.mem.endsWith(u8, path, ".cpp")) &shelf_cpp else &shelf_c;
         list.append(b.allocator, path) catch @panic("OOM");
     }
-    shelf_build.add(b, target, optimize, dll_modules.imports(), shelf_c.items, shelf_cpp.items);
+    const shelf_vulkan = b.option(bool, "shelf-vulkan", "Build opt-in experimental Smart Shelf Vulkan lens (requires prepared headers/SPIR-V)") orelse false;
+    shelf_build.add(b, target, optimize, dll_modules.imports(), shelf_c.items, shelf_cpp.items, shelf_vulkan);
     vcs_build.add(b, target, optimize, dll_modules.imports());
 
     const pet_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });

@@ -10,6 +10,9 @@
 #include <string.h>
 #include "d2d_win32.h"
 #include "policy.h"
+#ifdef PULSE_ENABLE_VULKAN
+#include "vulkan/live_win32.h"
+#endif
 #define PULSE_LIQUID_PROP L"PulseExtras.Render.LiquidConsent.v1"
 #define PULSE_LIQUID_EXTRA_PAD 8u
 #define PULSE_LIQUID_AFFINITY 0x11u
@@ -33,6 +36,12 @@ typedef struct {
     ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start;
     uint32_t valid,ready,failed,visible,idle_polls,poll_interval;
     PulseLiquidParams last_params;
+#ifdef PULSE_ENABLE_VULKAN
+    PulseVkLive *vk_live;
+    uint64_t vk_generation,vk_stable_since;
+    UINT vk_sw,vk_sh,vk_w,vk_h;
+    uint32_t vk_checked,vk_disabled,vk_ready;
+#endif
 } PulseLiquid;
 static const char pulse_liquid_hlsl[]=
     "cbuffer Lens : register(b0) { float4 shape; float4 crop; float4 sampling; float4 effects; };\n"
@@ -59,6 +68,9 @@ static inline void pulse_liquid_bitmap_release(PulseLiquid *l) {
     l->bitmap=NULL;l->bitmap_target=NULL;
 }
 static inline void pulse_liquid_images_release(PulseLiquid *l) {
+#ifdef PULSE_ENABLE_VULKAN
+    pulse_vk_live_release(&l->vk_live);l->vk_ready=0;l->vk_stable_since=0;
+#endif
     pulse_liquid_bitmap_release(l);
     if(l->srv)l->srv->lpVtbl->Release(l->srv);
     if(l->rtv)l->rtv->lpVtbl->Release(l->rtv);
@@ -136,6 +148,9 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
         if(l->srv)l->srv->lpVtbl->Release(l->srv);
         if(l->input)l->input->lpVtbl->Release(l->input);
         l->srv=NULL;l->input=NULL;l->valid=0;l->ready=0;
+#ifdef PULSE_ENABLE_VULKAN
+        l->vk_ready=0;
+#endif
         desc.Width=in.width;desc.Height=in.height;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->input))||
            FAILED(device->lpVtbl->CreateShaderResourceView(device,(ID3D11Resource *)l->input,NULL,&l->srv)))goto failed;
@@ -146,6 +161,9 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
         if(l->rtv)l->rtv->lpVtbl->Release(l->rtv);
         if(l->output)l->output->lpVtbl->Release(l->output);
         l->rtv=NULL;l->output=NULL;l->ready=0;
+#ifdef PULSE_ENABLE_VULKAN
+        l->vk_ready=0;
+#endif
         desc.Width=out.width;desc.Height=out.height;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->output))||
            FAILED(device->lpVtbl->CreateRenderTargetView(device,(ID3D11Resource *)l->output,NULL,&l->rtv)))goto failed;
@@ -268,6 +286,9 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                    pulse_liquid_shaders(l,device)&&pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)){
                     ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)l->input,0,0,0,0,(ID3D11Resource *)desktop,0,&box);
                     l->crop=(RECT){wanted.left,wanted.top,wanted.right,wanted.bottom};l->valid=1;covered=1;
+#ifdef PULSE_ENABLE_VULKAN
+                    ++l->vk_generation;l->vk_ready=0;
+#endif
                 }
                 desktop->lpVtbl->Release(desktop);
             }
@@ -277,7 +298,12 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             was_ready=0;
         }
     }
-    if(!covered||!l->valid){l->visible=0;return 0;}
+    if(!covered||!l->valid){l->visible=0;
+#ifdef PULSE_ENABLE_VULKAN
+        pulse_vk_live_release(&l->vk_live);l->vk_ready=0;l->vk_stable_since=0;
+#endif
+        return 0;
+    }
     l->miss_since=0;
     UINT cw=(UINT)(l->crop.right-l->crop.left),ch=(UINT)(l->crop.bottom-l->crop.top);
     if(!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)||!l->valid){l->visible=0;return 0;}
@@ -285,7 +311,28 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         {(float)(r.left-l->crop.left),(float)(r.top-l->crop.top),(float)cw,(float)ch},
         {(float)l->iw,(float)l->ih,(float)optics.blur,(float)optics.dispersion},{(float)optics.highlight/100.0f,0,0,0}};
     l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
-    l->ready=was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0?1u:(uint32_t)pulse_liquid_render(l,device,ctx,&params);
+    int unchanged=was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0;
+    l->ready=0;
+#ifdef PULSE_ENABLE_VULKAN
+    if(!l->vk_checked){l->vk_checked=1;l->vk_disabled=!pulse_vk_live_requested();}
+    if(!unchanged)l->vk_ready=0;
+    if(!l->vk_disabled){
+        if(l->vk_sw!=cw||l->vk_sh!=ch||l->vk_w!=(UINT)width||l->vk_h!=(UINT)height){
+            pulse_vk_live_release(&l->vk_live);l->vk_stable_since=now;l->vk_ready=0;
+            l->vk_sw=cw;l->vk_sh=ch;l->vk_w=(UINT)width;l->vk_h=(UINT)height;
+        }
+        if(!l->vk_stable_since)l->vk_stable_since=now;
+        if(l->vk_ready&&unchanged)l->ready=1;
+        else if(now-l->vk_stable_since>=250u){
+            PulseVkLiveFrame frame={cw,ch,(uint32_t)params.crop[0],(uint32_t)params.crop[1],
+                (uint32_t)width,(uint32_t)height,(uint32_t)(diameter/2),optics,l->vk_generation};
+            int result=pulse_vk_live_try(&l->vk_live,device,l->input,l->output,&frame);
+            if(result>0){l->vk_ready=1;l->ready=1;}
+            else if(result<0)l->vk_disabled=1;
+        }
+    }
+#endif
+    if(!l->ready)l->ready=unchanged?1u:(uint32_t)pulse_liquid_render(l,device,ctx,&params);
     if(l->ready){
         l->last_params=params;l->window=r;
         if(!l->visible){l->visible=1;l->fade_start=now;}

@@ -74,5 +74,6 @@ VkResult pulse_vk_session_copy(PulseVkDxSession *s,ID3D11Texture2D *dest,
  * work is still in flight returns VK_NOT_READY; caller must keep the
  * group alive and call again. Ambiguous mutex ownership must remain
  * retained rather than destroying live resources. */
+VkResult pulse_vk_session_discard(PulseVkDxSession *s);
 VkResult pulse_vk_session_close(PulseVkDxSession *s);
 #endif

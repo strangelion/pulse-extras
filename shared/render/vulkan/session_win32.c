@@ -177,6 +177,14 @@ VkResult pulse_vk_session_copy(PulseVkDxSession *s,ID3D11Texture2D *dest,uint32_
     if(pulse_vk_dx_release(&s->output)!=S_OK)return fail(s,VK_ERROR_DEVICE_LOST);
     s->state=PULSE_VK_SESSION_IDLE;pulse_render_inc(&s->completed);return VK_SUCCESS;
 }
+VkResult pulse_vk_session_discard(PulseVkDxSession *s){
+    if(!session_owner(s))return VK_ERROR_INITIALIZATION_FAILED;
+    if(s->state!=PULSE_VK_SESSION_OUTPUT)return VK_NOT_READY;
+    ID3D11Texture2D *unused=NULL;HRESULT hr=pulse_vk_dx_acquire(&s->output,&unused);
+    if(hr==WAIT_TIMEOUT)return VK_NOT_READY;
+    if(hr!=S_OK||!unused||pulse_vk_dx_release(&s->output)!=S_OK)return fail(s,VK_ERROR_DEVICE_LOST);
+    s->state=PULSE_VK_SESSION_IDLE;pulse_render_inc(&s->dropped);return VK_SUCCESS;
+}
 VkResult pulse_vk_session_close(PulseVkDxSession *s){
     if(!s)return VK_ERROR_INITIALIZATION_FAILED;
     if(!s->group)return VK_SUCCESS;
