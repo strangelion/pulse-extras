@@ -5,8 +5,14 @@
 #ifndef PULSE_RENDER_D2D_WIN32_H
 #define PULSE_RENDER_D2D_WIN32_H
 #include <windows.h>
-#include <d2d1.h>
+#include <unknwn.h>
 #include <dwrite.h>
+/* MinGW d2d1.h replaces DECLARE_INTERFACE for its forward declarations.
+ * Keep that workaround local to the Direct2D header, otherwise downstream
+ * shell COM declarations lose their C typedefs (Zig 0.17.1). */
+#pragma push_macro("DECLARE_INTERFACE")
+#include <d2d1.h>
+#pragma pop_macro("DECLARE_INTERFACE")
 #include <stdint.h>
 #include <math.h>
 typedef HRESULT (WINAPI *PulseD2DCreate)(D2D1_FACTORY_TYPE,REFIID,const D2D1_FACTORY_OPTIONS *,void **);
@@ -25,10 +31,10 @@ typedef struct {
 static inline void pulse_d2d_dispose(PulseD2D *d) {
     if(d->active&&d->target)ID2D1DCRenderTarget_EndDraw(d->target,NULL,NULL);
     for(unsigned i=0;i<64;i++)if(d->sectors[i].path)ID2D1PathGeometry_Release(d->sectors[i].path);
-    if(d->format)IDWriteTextFormat_Release(d->format);
+    if(d->format)d->format->lpVtbl->Release(d->format);
     if(d->brush)ID2D1SolidColorBrush_Release(d->brush);
     if(d->target)ID2D1DCRenderTarget_Release(d->target);
-    if(d->writer)IDWriteFactory_Release(d->writer);
+    if(d->writer)d->writer->lpVtbl->Release(d->writer);
     if(d->factory)ID2D1Factory_Release(d->factory);
     if(d->dwrite)FreeLibrary(d->dwrite);
     if(d->d2d)FreeLibrary(d->d2d);
@@ -68,17 +74,17 @@ static inline int pulse_d2d_begin(PulseD2D *d,HDC dc,int w,int h,int font_height
     /* Extra internal DC target allocation is bounded to four MiB of pixels. */
     if(w<=0||h<=0||(uint64_t)w*h>1048576u||font_height<=0||!pulse_d2d_init(d))return 0;
     if(!d->format||d->height!=font_height){
-        if(d->format){IDWriteTextFormat_Release(d->format);d->format=NULL;}
-        if(FAILED(IDWriteFactory_CreateTextFormat(d->writer,L"Segoe UI",NULL,DWRITE_FONT_WEIGHT_NORMAL,
+        if(d->format){d->format->lpVtbl->Release(d->format);d->format=NULL;}
+        if(FAILED(d->writer->lpVtbl->CreateTextFormat(d->writer,L"Segoe UI",NULL,DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)font_height,L"en-US",&d->format)))goto failed;
-        if(FAILED(IDWriteTextFormat_SetTextAlignment(d->format,DWRITE_TEXT_ALIGNMENT_CENTER))||
-           FAILED(IDWriteTextFormat_SetParagraphAlignment(d->format,DWRITE_PARAGRAPH_ALIGNMENT_CENTER))||
-           FAILED(IDWriteTextFormat_SetWordWrapping(d->format,DWRITE_WORD_WRAPPING_NO_WRAP)))goto failed;
+        if(FAILED(d->format->lpVtbl->SetTextAlignment(d->format,DWRITE_TEXT_ALIGNMENT_CENTER))||
+           FAILED(d->format->lpVtbl->SetParagraphAlignment(d->format,DWRITE_PARAGRAPH_ALIGNMENT_CENTER))||
+           FAILED(d->format->lpVtbl->SetWordWrapping(d->format,DWRITE_WORD_WRAPPING_NO_WRAP)))goto failed;
         IDWriteInlineObject *ellipsis=NULL;
         DWRITE_TRIMMING trim={DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
-        if(SUCCEEDED(IDWriteFactory_CreateEllipsisTrimmingSign(d->writer,d->format,&ellipsis))){
-            (void)IDWriteTextFormat_SetTrimming(d->format,&trim,ellipsis);
-            IDWriteInlineObject_Release(ellipsis);
+        if(SUCCEEDED(d->writer->lpVtbl->CreateEllipsisTrimmingSign(d->writer,d->format,&ellipsis))){
+            (void)d->format->lpVtbl->SetTrimming(d->format,&trim,ellipsis);
+            ellipsis->lpVtbl->Release(ellipsis);
         }
         d->height=font_height;
     }
