@@ -18,7 +18,7 @@ typedef struct {
     uint32_t vk_instance_attempted,vk_enumerate_attempted,vk_device_attempted;
     uint32_t vk_instance,vk_physical,vk_graphics_queue,vk_device,vk_queue;
     uint32_t dcomp_hwnd,dcomp_update,dcomp_resize,dcomp_reattach;
-    uint32_t liquid_compiler,liquid_shader,liquid_distortion;
+    uint32_t liquid_compiler,liquid_shader,liquid_distortion,liquid_moving;
     uint32_t vk_external_memory_win32,vk_external_semaphore_win32;
 } PulseGpuSmoke;
 typedef HRESULT (WINAPI *PulseD3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
@@ -55,6 +55,18 @@ static inline void pulse_liquid_smoke(PulseGpuSmoke *out,ID3D11Device *device,ID
         if(!ok)goto done;
     }
     out->liquid_shader=1;out->liquid_distortion=warped>baseline+4;
+    /* Shift the lens over the same cached desktop crop. Output center
+     * must move in desktop coordinates, not stretch the old lens image. */
+    p.shape[3]=0;p.crop[0]=20;
+    if(pulse_liquid_render(&l,device,ctx,&p)){
+        ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)read,(ID3D11Resource *)l.output);
+        D3D11_MAPPED_SUBRESOURCE map={0};
+        if(SUCCEEDED(ctx->lpVtbl->Map(ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&map))){
+            const unsigned char *center=(const unsigned char *)map.pData+16*map.RowPitch+16*4;
+            out->liquid_moving=center[0]>=140&&center[0]<=152&&center[3]==255;
+            ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
+        }
+    }
 done:
     if(read)read->lpVtbl->Release(read);
     pulse_liquid_dispose(&l);

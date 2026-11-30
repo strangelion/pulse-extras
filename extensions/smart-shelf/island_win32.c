@@ -242,7 +242,7 @@ static void island_round(PulseD2D *d,HDC dc,RECT box,int diameter,COLORREF color
     RoundRect(dc,box.left,box.top,box.right,box.bottom,diameter,diameter);
     SelectObject(dc,brush);SelectObject(dc,pen);DeleteObject(shape);
 }
-static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,int refracted) {
+static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseLiquid *liquid) {
     rc.right*=q;rc.bottom*=q;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
@@ -257,14 +257,13 @@ static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,int r
         background=shelf_blend(background,accent,glow);
     }
     COLORREF base=high?GetSysColor(COLOR_WINDOW):background;
-    if(refracted&&!high)pulse_d2d_fill_alpha(d,rc,base,.22f);
-    else if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.56f);
+    if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.56f);
     else if(d)pulse_d2d_clear(d,base);
     else island_fill(dc,rc,base);
     if(!high&&style>=PULSE_MATERIAL_GRADIENT){
         COLORREF top=shelf_blend(background,RGB(255,255,255),style==PULSE_MATERIAL_GLASS?.32f:style==PULSE_MATERIAL_ACRYLIC?.15f:.10f);
         COLORREF bottom=shelf_blend(background,accent,style==PULSE_MATERIAL_GLASS?.28f:.16f);
-        if(backdrop||refracted){(void)pulse_d2d_gradient_alpha(d,rc,top,bottom,refracted?.08f:.19f);}
+        if(backdrop){(void)pulse_d2d_gradient_alpha(d,rc,top,bottom,.19f);}
         else if(!d||!pulse_d2d_gradient(d,rc,top,bottom)){
             /* Bounded native fallback; no desktop capture, no CPU blur. */
             for(int n=0;n<24;n++){
@@ -274,10 +273,17 @@ static void island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,int r
             }
         }
     }
+    if(liquid&&d&&!high&&liquid->ready){
+        /* Cross-fade newly available pixels over the normal material, not
+         * over a stale capture. Text and hit geometry never interpolate. */
+        float mix=pulse_render_transition(GetTickCount64(),liquid->fade_start,shelf_visual_motion(s->visual)?180u:0u);
+        if(mix>0&&pulse_liquid_draw(liquid,d,rc.right/q,rc.bottom/q,q,mix))
+            pulse_d2d_fill_alpha(d,rc,base,.22f*mix);
+    }
     if(!high&&style>=PULSE_MATERIAL_OUTLINE){
         int inset=scaled(w,2)*q;
         RECT edge={inset,inset,rc.right-inset,rc.bottom-inset};
-        int radius=scaled(w,(int)s->visual.island_radius)*q;
+        int radius=diameter(s,w,rc.right/q,rc.bottom/q)*q;
         island_round(d,dc,edge,radius,shelf_blend(background,accent,style==PULSE_MATERIAL_OUTLINE?.82f:.52f),q);
         if(style==PULSE_MATERIAL_GLASS){
             RECT highlight={scaled(w,12)*q,scaled(w,3)*q,rc.right-scaled(w,12)*q,scaled(w,5)*q};
@@ -360,8 +366,7 @@ static void paint(Island *s,HWND w) {
         int gpu=shelf_begin_gpu(w,rc.right,rc.bottom,roundness,(BYTE)s->layer_alpha,scaled(w,14),s->visual.render_quality,&cache);
         if(gpu>0){
             ShelfGpu *g=cache->gpu;
-            int refracted=pulse_liquid_enabled(w)&&pulse_liquid_draw(&g->liquid,&g->vector,rc.right,rc.bottom,(int)g->scale);
-            island_scene(s,w,dc,rc,(int)g->scale,&g->vector,refracted);
+            island_scene(s,w,dc,rc,(int)g->scale,&g->vector,pulse_liquid_enabled(w)?&g->liquid:NULL);
             gpu=shelf_end_gpu(cache,rc.right,rc.bottom);
         }
         if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
@@ -561,10 +566,15 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                 RECT r;MONITORINFO mi={.cbSize=sizeof(mi)};
                 if(!GetWindowRect(w,&r)||!GetMonitorInfoW(s->visual.island_monitor?pulse_window_monitor(s->visual.island_monitor,w):MonitorFromPoint(cursor,MONITOR_DEFAULTTONEAREST),&mi))return 0;
                 int width=r.right-r.left,height=r.bottom-r.top;
-                s->visual.island_x=pulse_window_fraction(cursor.x-s->move_start.x,mi.rcWork.left,mi.rcWork.right-mi.rcWork.left-width);
-                s->visual.island_y=pulse_window_fraction(cursor.y-s->move_start.y,mi.rcWork.top,mi.rcWork.bottom-mi.rcWork.top-height);
-                POINT p=pulse_window_free_anchor(mi.rcWork,width,height,s->visual.island_x,s->visual.island_y);
-                s->moving=2;SetWindowPos(w,NULL,p.x,p.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);publish_access(s,w);return 0;
+                POINT p=pulse_window_clamp_origin(mi.rcWork,width,height,(POINT){cursor.x-s->move_start.x,cursor.y-s->move_start.y});
+                s->visual.island_x=pulse_window_fraction(p.x,mi.rcWork.left,mi.rcWork.right-mi.rcWork.left-width);
+                s->visual.island_y=pulse_window_fraction(p.y,mi.rcWork.top,mi.rcWork.bottom-mi.rcWork.top-height);
+                s->moving=2;
+                if(r.left!=p.x||r.top!=p.y){
+                    SetWindowPos(w,NULL,p.x,p.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+                    InvalidateRect(w,NULL,FALSE);publish_access(s,w);
+                }
+                return 0;
             }
             if(!s->hovered){
                 TRACKMOUSEEVENT tracking={sizeof(tracking),TME_LEAVE,w,0};TrackMouseEvent(&tracking);

@@ -30,8 +30,8 @@ typedef struct {
     ID2D1Bitmap *bitmap;
     ID2D1RenderTarget *bitmap_target;
     UINT iw,ih,ow,oh;
-    ULONGLONG retry_at,last_poll;
-    uint32_t valid,ready,failed;
+    ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start;
+    uint32_t valid,ready,failed,visible;
     PulseLiquidParams last_params;
 } PulseLiquid;
 static const char pulse_liquid_hlsl[]=
@@ -44,10 +44,14 @@ static const char pulse_liquid_hlsl[]=
     " float r=min(shape.z,min(halfSize.x,halfSize.y)); float2 q=abs(local)-max(halfSize-r,0);\n"
     " float2 outside=max(q,0); float len=length(outside); float sd=len+min(max(q.x,q.y),0)-r;\n"
     " float2 n=len>.001?outside/len:((q.x>q.y)?float2(1,0):float2(0,1)); n*=sign(local);\n"
-    " float edge=saturate(1+sd/max(3,r*.65+4)); float bevel=edge*edge;\n"
-    " float2 warped=crop.xy+p-n*shape.w*bevel; float blur=sampling.z*(.35+.65*edge);\n"
+    " float edge=saturate(1+sd/max(3,r*.65+4)); float bevel=edge*edge*(3-2*edge);\n"
+    " float2 origin=crop.xy+p; float2 delta=-n*shape.w*bevel;\n"
+    " float2 room=lerp(origin-.5,crop.zw-.5-origin,step(0,delta));\n"
+    " float2 gain=saturate(room/(abs(delta)+sampling.z+sampling.w+1)); gain=gain*gain*(3-2*gain);\n"
+    " float2 warped=origin+delta*gain; float2 border=min(warped-.5,crop.zw-.5-warped);\n"
+    " float blur=min(sampling.z*(.35+.65*edge),max(0,min(border.x,border.y)));\n"
     " float3 c=readAt(warped)*.40+(readAt(warped+float2(blur,0))+readAt(warped-float2(blur,0))+readAt(warped+float2(0,blur))+readAt(warped-float2(0,blur)))*.15;\n"
-    " float2 dispersion=n*sampling.w*bevel; c.r=lerp(c.r,readAt(warped+dispersion).r,.55); c.b=lerp(c.b,readAt(warped-dispersion).b,.55);\n"
+    " float2 dispersion=n*sampling.w*bevel*saturate(border/(sampling.w+1)); c.r=lerp(c.r,readAt(warped+dispersion).r,.55); c.b=lerp(c.b,readAt(warped-dispersion).b,.55);\n"
     " float fresnel=pow(edge,3)*(.06+.18*saturate(dot(n,normalize(float2(-.5,-1)))));\n"
     " c=lerp(c,float3(1,1,1),fresnel*effects.x); return float4(saturate(c),1); }\n";
 static inline void pulse_liquid_bitmap_release(PulseLiquid *l) {
@@ -61,11 +65,11 @@ static inline void pulse_liquid_images_release(PulseLiquid *l) {
     if(l->input)l->input->lpVtbl->Release(l->input);
     if(l->output)l->output->lpVtbl->Release(l->output);
     l->srv=NULL;l->rtv=NULL;l->input=NULL;l->output=NULL;
-    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;
+    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;l->visible=0;
 }
 static inline void pulse_liquid_capture_release(PulseLiquid *l) {
     if(l->dup)l->dup->lpVtbl->Release(l->dup);
-    l->dup=NULL;l->monitor=NULL;
+    l->dup=NULL;l->monitor=NULL;l->miss_since=0;l->visible=0;
     pulse_liquid_images_release(l);
 }
 static inline void pulse_liquid_dispose(PulseLiquid *l) {
@@ -125,18 +129,29 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
     PulseRenderCapacity in=pulse_render_gpu_capacity(iw,ih,l->iw,l->ih);
     PulseRenderCapacity out=pulse_render_gpu_capacity(ow,oh,l->ow,l->oh);
     if(!in.width||!out.width)return 0;
-    if(l->input&&l->output&&in.width==l->iw&&in.height==l->ih&&out.width==l->ow&&out.height==l->oh)return 1;
-    pulse_liquid_images_release(l);
     D3D11_TEXTURE2D_DESC desc={0};
-    desc.Width=in.width;desc.Height=in.height;desc.MipLevels=1;desc.ArraySize=1;
-    desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
-    desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-    if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->input))||
-       FAILED(device->lpVtbl->CreateShaderResourceView(device,(ID3D11Resource *)l->input,NULL,&l->srv)))goto failed;
-    desc.Width=out.width;desc.Height=out.height;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-    if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->output))||
-       FAILED(device->lpVtbl->CreateRenderTargetView(device,(ID3D11Resource *)l->output,NULL,&l->rtv)))goto failed;
-    l->iw=in.width;l->ih=in.height;l->ow=out.width;l->oh=out.height;return 1;
+    desc.MipLevels=1;desc.ArraySize=1;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count=1;desc.Usage=D3D11_USAGE_DEFAULT;
+    if(!l->input||in.width!=l->iw||in.height!=l->ih){
+        if(l->srv)l->srv->lpVtbl->Release(l->srv);
+        if(l->input)l->input->lpVtbl->Release(l->input);
+        l->srv=NULL;l->input=NULL;l->valid=0;l->ready=0;
+        desc.Width=in.width;desc.Height=in.height;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->input))||
+           FAILED(device->lpVtbl->CreateShaderResourceView(device,(ID3D11Resource *)l->input,NULL,&l->srv)))goto failed;
+        l->iw=in.width;l->ih=in.height;
+    }
+    if(!l->output||out.width!=l->ow||out.height!=l->oh){
+        pulse_liquid_bitmap_release(l);
+        if(l->rtv)l->rtv->lpVtbl->Release(l->rtv);
+        if(l->output)l->output->lpVtbl->Release(l->output);
+        l->rtv=NULL;l->output=NULL;l->ready=0;
+        desc.Width=out.width;desc.Height=out.height;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->output))||
+           FAILED(device->lpVtbl->CreateRenderTargetView(device,(ID3D11Resource *)l->output,NULL,&l->rtv)))goto failed;
+        l->ow=out.width;l->oh=out.height;
+    }
+    return 1;
 failed:
     pulse_liquid_images_release(l);return 0;
 }
@@ -201,53 +216,73 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     HMONITOR monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
     RECT r={0};if(!GetWindowRect(w,&r))return 0;
     if(l->dup&&monitor!=l->monitor)pulse_liquid_capture_release(l);
+    if(!pulse_liquid_shaders(l,device))return 0;
     if(!l->dup&&!pulse_liquid_connect(l,device,monitor)){l->retry_at=now+2000;return 0;}
     /* Single-output, unrotated capture only. Do not use partially valid
      * pixels when a window crosses an output or is beyond its desktop. */
     if(r.left<l->desktop.left||r.top<l->desktop.top||r.right>l->desktop.right||r.bottom>l->desktop.bottom||
-       r.right-r.left!=width||r.bottom-r.top!=height){l->valid=0;return 0;}
-    RECT crop={r.left-PULSE_LIQUID_PAD,r.top-PULSE_LIQUID_PAD,r.right+PULSE_LIQUID_PAD,r.bottom+PULSE_LIQUID_PAD};
-    if(crop.left<l->desktop.left)crop.left=l->desktop.left;
-    if(crop.top<l->desktop.top)crop.top=l->desktop.top;
-    if(crop.right>l->desktop.right)crop.right=l->desktop.right;
-    if(crop.bottom>l->desktop.bottom)crop.bottom=l->desktop.bottom;
-    UINT cw=(UINT)(crop.right-crop.left),ch=(UINT)(crop.bottom-crop.top);
-    if(!pulse_liquid_shaders(l,device)||!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height))return 0;
-    if(!EqualRect(&l->crop,&crop)||!EqualRect(&l->window,&r))l->valid=0;
-    PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,quality==1?6.0f:11.0f},
-        {(float)(r.left-crop.left),(float)(r.top-crop.top),(float)cw,(float)ch},
-        {(float)l->iw,(float)l->ih,quality==1?1.0f:2.5f,quality==1?.5f:1.5f},{1,0,0,0}};
-    int reuse=l->valid&&was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0;
+       r.right-r.left!=width||r.bottom-r.top!=height){pulse_liquid_capture_release(l);return 0;}
+    PulseRenderRect display={l->desktop.left,l->desktop.top,l->desktop.right,l->desktop.bottom};
+    PulseRenderRect window={r.left,r.top,r.right,r.bottom};
+    PulseRenderRect wanted=pulse_render_crop(display,window,PULSE_LIQUID_PAD);
+    PulseRenderRect required=pulse_render_crop(display,window,16);
+    PulseRenderRect cached={l->crop.left,l->crop.top,l->crop.right,l->crop.bottom};
+    int covered=l->valid&&pulse_render_contains(cached,required);
+    /* Do not allocate a replacement input on a timeout. Sample the
+     * existing crop at new desktop coordinates when it covers the lens. */
     DXGI_OUTDUPL_FRAME_INFO info={0};IDXGIResource *resource=NULL;
-    /* Additional animation frames reuse a recent lens result. A changed
-     * position or shape always invalidates that shortcut. */
-    if(reuse&&l->last_poll&&now-l->last_poll<(quality==1?66u:33u)){l->ready=1;return 1;}
-    l->last_poll=now;
-    HRESULT hr=l->dup->lpVtbl->AcquireNextFrame(l->dup,0,&info,&resource);
-    if(hr==DXGI_ERROR_WAIT_TIMEOUT){if(!l->valid)return 0;if(reuse){l->ready=1;return 1;}}
-    else if(FAILED(hr)){pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
-    else{
-        static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
-        ID3D11Texture2D *desktop=NULL;l->valid=0;
-        if(!info.ProtectedContentMaskedOut&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
-            D3D11_TEXTURE2D_DESC desc={0};desktop->lpVtbl->GetDesc(desktop,&desc);
-            D3D11_BOX box={(UINT)(crop.left-l->desktop.left),(UINT)(crop.top-l->desktop.top),0,
-                           (UINT)(crop.right-l->desktop.left),(UINT)(crop.bottom-l->desktop.top),1};
-            if(desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM&&desc.SampleDesc.Count==1&&box.right<=desc.Width&&box.bottom<=desc.Height){
-                ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)l->input,0,0,0,0,(ID3D11Resource *)desktop,0,&box);
-                l->crop=crop;l->window=r;l->valid=1;
+    int poll=!covered||!l->last_poll||now-l->last_poll>=(quality==1?66u:33u);
+    if(poll){
+        l->last_poll=now;
+        HRESULT hr=l->dup->lpVtbl->AcquireNextFrame(l->dup,0,&info,&resource);
+        if(hr==DXGI_ERROR_WAIT_TIMEOUT){
+            if(!covered){
+                if(!l->miss_since)l->miss_since=now;
+                /* A static desktop can produce no new frame after a crop
+                 * miss. Reconnect at a bounded rate to request fresh input. */
+                if(now-l->miss_since>=120&&(!l->last_reconnect||now-l->last_reconnect>=500)){
+                    pulse_liquid_capture_release(l);l->last_reconnect=now;
+                }
+                l->visible=0;return 0;
             }
-            desktop->lpVtbl->Release(desktop);
+        }else if(FAILED(hr)){
+            pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;
+        }else{
+            static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
+            ID3D11Texture2D *desktop=NULL;l->valid=0;
+            UINT cw=(UINT)(wanted.right-wanted.left),ch=(UINT)(wanted.bottom-wanted.top);
+            if(!info.ProtectedContentMaskedOut&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
+                D3D11_TEXTURE2D_DESC desc={0};desktop->lpVtbl->GetDesc(desktop,&desc);
+                D3D11_BOX box={(UINT)(wanted.left-l->desktop.left),(UINT)(wanted.top-l->desktop.top),0,
+                               (UINT)(wanted.right-l->desktop.left),(UINT)(wanted.bottom-l->desktop.top),1};
+                if(desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM&&desc.SampleDesc.Count==1&&box.right<=desc.Width&&box.bottom<=desc.Height&&
+                   pulse_liquid_shaders(l,device)&&pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)){
+                    ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)l->input,0,0,0,0,(ID3D11Resource *)desktop,0,&box);
+                    l->crop=(RECT){wanted.left,wanted.top,wanted.right,wanted.bottom};l->valid=1;covered=1;
+                }
+                desktop->lpVtbl->Release(desktop);
+            }
+            if(resource)resource->lpVtbl->Release(resource);
+            if(FAILED(l->dup->lpVtbl->ReleaseFrame(l->dup))){pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
+            if(!l->valid){pulse_liquid_images_release(l);return 0;}
+            was_ready=0;
         }
-        if(resource)resource->lpVtbl->Release(resource);
-        if(FAILED(l->dup->lpVtbl->ReleaseFrame(l->dup))){pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
-        if(!l->valid){pulse_liquid_images_release(l);return 0;}
     }
-    l->ready=(uint32_t)pulse_liquid_render(l,device,ctx,&params);
-    if(l->ready)l->last_params=params;
+    if(!covered||!l->valid){l->visible=0;return 0;}
+    l->miss_since=0;
+    UINT cw=(UINT)(l->crop.right-l->crop.left),ch=(UINT)(l->crop.bottom-l->crop.top);
+    if(!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)||!l->valid){l->visible=0;return 0;}
+    PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,quality==1?6.0f:11.0f},
+        {(float)(r.left-l->crop.left),(float)(r.top-l->crop.top),(float)cw,(float)ch},
+        {(float)l->iw,(float)l->ih,quality==1?1.0f:2.5f,quality==1?.5f:1.5f},{1,0,0,0}};
+    l->ready=was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0?1u:(uint32_t)pulse_liquid_render(l,device,ctx,&params);
+    if(l->ready){
+        l->last_params=params;l->window=r;
+        if(!l->visible){l->visible=1;l->fade_start=now;}
+    }else l->visible=0;
     return l->ready!=0;
 }
-static inline int pulse_liquid_draw(PulseLiquid *l,PulseD2D *d,int width,int height,int scale) {
+static inline int pulse_liquid_draw(PulseLiquid *l,PulseD2D *d,int width,int height,int scale,float opacity) {
     if(!l->ready||!l->output||!d->active||!d->gpu)return 0;
     if(l->bitmap_target!=d->target)pulse_liquid_bitmap_release(l);
     if(!l->bitmap){
@@ -263,7 +298,7 @@ static inline int pulse_liquid_draw(PulseLiquid *l,PulseD2D *d,int width,int hei
         l->bitmap_target=d->target;
     }
     D2D1_RECT_F src={0,0,(float)width,(float)height},dst={0,0,(float)(width*scale),(float)(height*scale)};
-    d->target->lpVtbl->DrawBitmap(d->target,l->bitmap,&dst,1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,&src);
+    d->target->lpVtbl->DrawBitmap(d->target,l->bitmap,&dst,opacity,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,&src);
     return 1;
 }
 #endif

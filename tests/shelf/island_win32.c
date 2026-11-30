@@ -176,6 +176,12 @@ int main(void) {
         POINT pos=shelf_island_anchor(work,300,100,6,anchor);
         CHECK(pos.x>=work.left&&pos.y>=work.top&&pos.x+300<=work.right&&pos.y+100<=work.bottom);
     }
+    POINT clamped=pulse_window_clamp_origin(work,300,100,(POINT){50,1000});
+    CHECK(clamped.x==-300&&clamped.y==840);
+    clamped=pulse_window_clamp_origin(work,300,100,(POINT){-3000,-300});
+    CHECK(clamped.x==-1920&&clamped.y==-100);
+    clamped=pulse_window_clamp_origin(work,300,100,(POINT){-1234,345});
+    CHECK(clamped.x==-1234&&clamped.y==345);
     POINT tight=shelf_island_anchor((RECT){0,0,32,20},32,20,6,8);
     CHECK(tight.x==0&&tight.y==0);
     Island positioned={0};positioned.visual=(ShelfVisual){.opacity=255};

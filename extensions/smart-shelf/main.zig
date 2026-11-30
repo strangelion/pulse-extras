@@ -1053,7 +1053,13 @@ pub const Instance = struct {
         self.island.task_active = @intFromBool(self.fileBusy());
         self.island.drag_ready = @intFromBool(self.evaluateAction(action_copy_path).enabled and self.selection.count == 1);
         if (self.visual.island_style != 8) self.island.liquid_allowed = 0;
+        const drag_x = self.island.visual.island_x;
+        const drag_y = self.island.visual.island_y;
         self.island.visual = self.visual;
+        if (self.island.moving != 0) {
+            self.island.visual.island_x = drag_x;
+            self.island.visual.island_y = drag_y;
+        }
         self.island.count = @intCast(self.tray_view.items.len);
         self.island.selected = @intCast(self.selection.count);
         self.island.drop_ready = @intFromBool(self.active and self.tray != null and self.tray.?.collect != null);

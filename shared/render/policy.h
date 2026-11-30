@@ -69,6 +69,29 @@ static inline uint32_t pulse_render_gpu_samples(uint32_t w,uint32_t h,uint32_t q
     while(q>1&&(w*q>2048||h*q>2048||(uint64_t)w*h*q*q>PULSE_RENDER_GPU_PIXELS))q/=2;
     return (uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS?q:0;
 }
+/* Desktop-space integer rectangles; negative monitor origins are valid.
+ * The optical margin is clipped to the actual display, not padded with
+ * invented desktop pixels. Use int64 intermediate bounds. */
+typedef struct {int32_t left,top,right,bottom;} PulseRenderRect;
+static inline int pulse_render_contains(PulseRenderRect a,PulseRenderRect b) {
+    return a.left<=b.left&&a.top<=b.top&&a.right>=b.right&&a.bottom>=b.bottom&&
+        b.right>b.left&&b.bottom>b.top;
+}
+static inline PulseRenderRect pulse_render_crop(PulseRenderRect display,PulseRenderRect window,uint32_t margin) {
+    if(!pulse_render_contains(display,window))return (PulseRenderRect){0};
+    int64_t l=(int64_t)window.left-margin,t=(int64_t)window.top-margin;
+    int64_t r=(int64_t)window.right+margin,b=(int64_t)window.bottom+margin;
+    return (PulseRenderRect){l<display.left?display.left:(int32_t)l,t<display.top?display.top:(int32_t)t,
+        r>display.right?display.right:(int32_t)r,b>display.bottom?display.bottom:(int32_t)b};
+}
+/* Reversible smoothstep with monotonic time; no frame-dependent lerp. */
+static inline float pulse_render_transition(uint64_t now,uint64_t start,uint32_t ms) {
+    if(!ms)return 1.0f;
+    if(now<=start)return 0.0f;
+    if(now-start>=ms)return 1.0f;
+    float p=(float)(now-start)/(float)ms;
+    return p*p*(3.0f-2.0f*p);
+}
 /* Backend-neutral appearance and placement contract. Palette values use
  * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.
  * A material describes appearance, not access to the desktop backdrop. */

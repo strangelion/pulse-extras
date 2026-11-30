@@ -8,6 +8,13 @@ static inline POINT pulse_window_free_anchor(RECT work,int w,int h,uint32_t x,ui
     return (POINT){work.left+(LONG)pulse_render_travel(dx>0?(uint32_t)dx:0,x),
                    work.top+(LONG)pulse_render_travel(dy>0?(uint32_t)dy:0,y)};
 }
+static inline POINT pulse_window_clamp_origin(RECT work,int w,int h,POINT desired) {
+    LONG right=work.right-w,bottom=work.bottom-h;
+    if(right<work.left)right=work.left;
+    if(bottom<work.top)bottom=work.top;
+    return (POINT){desired.x<work.left?work.left:desired.x>right?right:desired.x,
+                   desired.y<work.top?work.top:desired.y>bottom?bottom:desired.y};
+}
 static inline uint32_t pulse_window_fraction(LONG position,LONG start,LONG travel) {
     if(travel<=0||position<=start)return 0;
     int64_t offset=(int64_t)position-start;

@@ -48,6 +48,16 @@ int main(void) {
     CHECK(pulse_render_scale(0)==100&&pulse_render_scale(150)==150);
     CHECK(pulse_render_radius(80,220,42)==21);
     CHECK(pulse_render_palette(7,0).ink==0x252a32);
+    PulseRenderRect display={-1920,-100,0,980},window={-1920,0,-1700,42};
+    PulseRenderRect crop=pulse_render_crop(display,window,24);
+    CHECK(crop.left==-1920&&crop.top==-24&&crop.right==-1676&&crop.bottom==66);
+    CHECK(pulse_render_contains(crop,pulse_render_crop(display,(PulseRenderRect){-1915,0,-1695,42},16)));
+    CHECK(!pulse_render_contains(crop,pulse_render_crop(display,(PulseRenderRect){-1900,0,-1680,42},16)));
+    CHECK(!pulse_render_contains(crop,pulse_render_crop(display,(PulseRenderRect){-2000,0,-1700,42},16)));
+    CHECK(pulse_render_transition(100,100,180)==0);
+    CHECK(pulse_render_transition(190,100,180)==.5f);
+    CHECK(pulse_render_transition(280,100,180)==1);
+    CHECK(pulse_render_transition(100,100,0)==1);
     CHECK(pulse_render_cpu_samples(220,42,4)==3);
     CHECK(pulse_render_cpu_samples(1024,1024,4)==2);
     CHECK(pulse_render_cpu_samples(220,42,1)==1);
@@ -82,7 +92,8 @@ int main(void) {
     printf("Vulkan device extensions: external_memory_win32=%u external_semaphore_win32=%u (advertised, not enabled)\n",
         gpu.vk_external_memory_win32,gpu.vk_external_semaphore_win32);
     printf("Liquid glass synthetic fixture: compiler=%u shader=%u distortion=%u (no desktop capture)\n",gpu.liquid_compiler,gpu.liquid_shader,gpu.liquid_distortion);
-    CHECK(!gpu.liquid_compiler||(gpu.liquid_shader&&gpu.liquid_distortion));
+    printf("Liquid moving crop: %u (synthetic)\n",gpu.liquid_moving);
+    CHECK(!gpu.liquid_compiler||(gpu.liquid_shader&&gpu.liquid_distortion&&gpu.liquid_moving));
     CHECK(!gpu.dcomp_hwnd||gpu.dcomp_commit);
     CHECK(!gpu.dcomp_update||gpu.dcomp_hwnd);
     CHECK(!gpu.dcomp_resize||gpu.dcomp_hwnd);
