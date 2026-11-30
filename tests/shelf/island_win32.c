@@ -26,6 +26,8 @@ typedef struct {
     ShelfTrack hover_track,drop_track,count_track,wheel_track;
     uint32_t hovered,shown_count,shown_selected,previous_count,previous_selected;
     uint32_t layer_mode,layer_alpha;
+    uint32_t moving,region_diameter,resizing;
+    POINT move_start;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -185,6 +187,19 @@ int main(void) {
         POINT expected=shelf_island_anchor(monitor.rcWork,window.right-window.left,window.bottom-window.top,shelf_dpi_scale(positioned.window,6),anchor);
         CHECK(window.left==expected.x&&window.top==expected.y);
     }
+    positioned.visual.island_position=9;positioned.visual.island_monitor=1;
+    positioned.visual.island_x=1000;positioned.visual.island_y=500;
+    positioned.visual.island_width=125;positioned.visual.island_height=125;
+    positioned.visual.island_radius=0;positioned.visual.island_palette=7;
+    for(uint32_t style=0;style<=5;style++){
+        positioned.visual.island_style=style;shelf_island_update(&positioned);
+        InvalidateRect(positioned.window,NULL,FALSE);UpdateWindow(positioned.window);
+        CHECK(positioned.window&&IsWindow(positioned.window));
+    }
+    RECT free_window={0};MONITORINFO primary={.cbSize=sizeof(primary)};
+    CHECK(GetWindowRect(positioned.window,&free_window)&&GetMonitorInfoW(pulse_window_monitor(1,positioned.window),&primary));
+    POINT expected_free=pulse_window_free_anchor(primary.rcWork,free_window.right-free_window.left,free_window.bottom-free_window.top,1000,500);
+    CHECK(free_window.left==expected_free.x&&free_window.top==expected_free.y);
     CHECK(shelf_island_close(&positioned));
     /* Explicit opt-in exercises the real island paint and fallback on the
      * isolated desktop; default fixture below still tests the CPU path. */

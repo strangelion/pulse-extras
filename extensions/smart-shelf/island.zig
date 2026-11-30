@@ -48,6 +48,10 @@ pub const Island = extern struct {
     previous_selected: u32 = 0,
     layer_mode: u32 = 0,
     layer_alpha: u32 = 0,
+    moving: u32 = 0,
+    region_diameter: u32 = 0,
+    resizing: u32 = 0,
+    move_start: [2]i32 = @splat(0),
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

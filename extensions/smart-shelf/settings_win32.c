@@ -5,8 +5,14 @@
 #include <commctrl.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <wchar.h>
 #include "native_visuals.h"
-#define SETTINGS_COUNT 27
+#define SETTINGS_COUNT 40
+#define SETTINGS_MONITOR 27
+#define SETTINGS_PALETTE 28
+#define SETTINGS_STYLE 29
+#define SETTINGS_SLIDER 30
+#define SETTINGS_SLIDER_LABEL 35
 #define SETTINGS_POSITION 26
 #define SETTINGS_POSITION_FIRST 100
 #define SETTINGS_GROUPS 5
@@ -18,9 +24,13 @@ typedef struct {
     HWND navigation,heading,status;HFONT font;
     HWND controls[SETTINGS_COUNT];uint32_t group,closing;
 } Settings;
-static const unsigned starts[]={0,8,13,19,26,27};
+static const unsigned starts[]={0,8,13,19,26,40};
 static const WCHAR *const groups[]={L"轮盘布局 / Wheel",L"交互方式 / Input",L"外观动画 / Appearance",L"配置管理 / Profiles",L"高级设置 / Advanced"};
-static const WCHAR *const positions[]={L"灵动岛位置：顶部居中",L"灵动岛位置：左上",L"灵动岛位置：右上",L"灵动岛位置：左侧居中",L"灵动岛位置：屏幕中央",L"灵动岛位置：右侧居中",L"灵动岛位置：左下",L"灵动岛位置：底部居中",L"灵动岛位置：右下"};
+static const WCHAR *const positions[]={L"灵动岛位置：顶部居中",L"灵动岛位置：左上",L"灵动岛位置：右上",L"灵动岛位置：左侧居中",L"灵动岛位置：屏幕中央",L"灵动岛位置：右侧居中",L"灵动岛位置：左下",L"灵动岛位置：底部居中",L"灵动岛位置：右下",L"灵动岛位置：自由拖动"};
+static const WCHAR *const palettes[]={L"配色：跟随轮盘",L"配色：石墨",L"配色：海蓝",L"配色：靛紫",L"配色：青绿",L"配色：玫瑰",L"配色：琥珀",L"配色：象牙白"};
+static const WCHAR *const styles[]={L"风格：经典",L"风格：极简",L"风格：描边",L"风格：渐变",L"风格：液态玻璃（拟态）",L"风格：亚克力（拟态）"};
+static const WCHAR *const slider_names[]={L"水平位置",L"垂直位置",L"宽度",L"高度",L"圆角半径"};
+static const unsigned slider_min[]={0,0,75,75,0},slider_max[]={1000,1000,150,150,80};
 static LRESULT CALLBACK settings_proc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 /* Standard controls borrow a process-independent stock GUI font.
  * No per-window font allocation or deletion, including DPI changes.
@@ -33,6 +43,49 @@ static void set_font(Settings *s){
         if(fixed[k])SendMessageW(fixed[k],WM_SETFONT,font,TRUE);
     for(unsigned k=0;k<SETTINGS_COUNT;k++)
         if(s->controls[k])SendMessageW(s->controls[k],WM_SETFONT,font,TRUE);
+}
+static void combo_select(HWND combo,uint32_t value){
+    LRESULT n=SendMessageW(combo,CB_GETCOUNT,0,0);
+    for(LRESULT i=0;i<n;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)value){
+        if(SendMessageW(combo,CB_GETCURSEL,0,0)!=i)SendMessageW(combo,CB_SETCURSEL,i,0);
+        return;
+    }
+}
+static int combo_add(HWND combo,const WCHAR *label,uint32_t value){
+    LRESULT index=SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)label);
+    return index>=0&&SendMessageW(combo,CB_SETITEMDATA,index,value)!=CB_ERR;
+}
+static BOOL CALLBACK monitor_option(HMONITOR monitor,HDC dc,LPRECT rect,LPARAM data){
+    (void)dc;(void)rect;
+    MONITORINFOEXW info={0};info.cbSize=sizeof(info);
+    if(GetMonitorInfoW(monitor,(MONITORINFO *)&info)){
+        uint32_t key=pulse_window_monitor_key(info.szDevice);
+        if(key){
+            WCHAR label[96];
+            swprintf(label,96,L"显示器 %u · %ld × %ld",key-1,info.rcMonitor.right-info.rcMonitor.left,info.rcMonitor.bottom-info.rcMonitor.top);
+            (void)combo_add((HWND)data,label,key);
+        }
+    }
+    return TRUE;
+}
+static void refresh_monitors(Settings *s,uint32_t selected){
+    HWND combo=s->controls[SETTINGS_MONITOR];if(!combo)return;
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    combo_add(combo,L"显示器：打开时光标所在屏幕",0);
+    combo_add(combo,L"显示器：主屏幕",1);
+    EnumDisplayMonitors(NULL,NULL,monitor_option,(LPARAM)combo);
+    LRESULT count=SendMessageW(combo,CB_GETCOUNT,0,0);int found=0;
+    for(LRESULT i=0;i<count;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)selected)found=1;
+    if(!found&&selected>1&&selected<=257){
+        WCHAR label[96];swprintf(label,96,L"显示器 %u（未连接，暂用主屏）",selected-1);combo_add(combo,label,selected);
+    }
+    combo_select(combo,selected);
+}
+static void slider_label(Settings *s,unsigned n,uint32_t value){
+    WCHAR text[80];
+    if(n<2)swprintf(text,80,L"%ls：%u.%u%%",slider_names[n],value/10,value%10);
+    else swprintf(text,80,n==4?L"%ls：%u DIP":L"%ls：%u%%",slider_names[n],value);
+    SetWindowTextW(s->controls[SETTINGS_SLIDER_LABEL+n],text);
 }
 static void layout(Settings *s){
     HWND w=s->window;RECT rc;
@@ -47,6 +100,26 @@ static void layout(Settings *s){
     MoveWindow(s->status,x,bottom+gap,width,status_h,TRUE);
     unsigned group=s->group<SETTINGS_GROUPS?s->group:0;
     SetWindowTextW(s->heading,groups[group]);
+    if(group==4){
+        int col=(width-gap)/2,step=(bottom-top-4*gap)/5;
+        if(step<1)return;
+        int label_h=shelf_dpi_scale(w,17),track_h=step-label_h;
+        if(track_h<1)track_h=1;
+        for(unsigned k=0;k<SETTINGS_COUNT;k++){
+            HWND ctrl=s->controls[k];if(!ctrl)continue;
+            if(k<SETTINGS_POSITION){ShowWindow(ctrl,SW_HIDE);continue;}
+            if(k<SETTINGS_SLIDER){
+                unsigned n=k-SETTINGS_POSITION;
+                MoveWindow(ctrl,x+(int)(n%2)*(col+gap),top+(int)(n/2)*(step+gap),col,shelf_dpi_scale(w,270),TRUE);
+            }else{
+                unsigned n=k>=SETTINGS_SLIDER_LABEL?k-SETTINGS_SLIDER_LABEL:k-SETTINGS_SLIDER;
+                int y=top+(int)(2+n/2)*(step+gap),left=x+(int)(n%2)*(col+gap);
+                MoveWindow(ctrl,left,y+(k<SETTINGS_SLIDER_LABEL?label_h:0),col,k<SETTINGS_SLIDER_LABEL?track_h:label_h,TRUE);
+            }
+            ShowWindow(ctrl,SW_SHOWNA);
+        }
+        return;
+    }
     unsigned start=starts[group],end=starts[group+1],rows=(end-start+1)/2;
     int row_h=(bottom-top-(int)(rows-1)*gap)/(int)rows;
     int max_h=shelf_dpi_scale(w,68);if(row_h>max_h)row_h=max_h;
@@ -83,13 +156,33 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         case WM_GETMINMAXINFO:{
             MINMAXINFO *info=(MINMAXINFO *)lp;
             info->ptMinTrackSize.x=shelf_dpi_scale(w,650);
-            info->ptMinTrackSize.y=shelf_dpi_scale(w,410);
+            info->ptMinTrackSize.y=shelf_dpi_scale(w,520);
             return 0;
         }
         case WM_DPICHANGED:{
             const RECT *r=(const RECT *)lp;
             SetWindowPos(w,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
             set_font(s);layout(s);return 0;
+        }
+        case WM_DISPLAYCHANGE:{
+            HWND combo=s->controls[SETTINGS_MONITOR];
+            LRESULT row=SendMessageW(combo,CB_GETCURSEL,0,0);
+            LRESULT key=row>=0?SendMessageW(combo,CB_GETITEMDATA,row,0):0;
+            refresh_monitors(s,key>=0&&key<=257?(uint32_t)key:0);return 0;
+        }
+        case WM_HSCROLL:{
+            HWND ctrl=(HWND)lp;
+            if(!s->closing&&ctrl&&IsWindowVisible(ctrl)&&IsWindowEnabled(ctrl)){
+                for(unsigned n=0;n<5;n++)if(ctrl==s->controls[SETTINGS_SLIDER+n]){
+                    LRESULT value=SendMessageW(ctrl,TBM_GETPOS,0,0);
+                    if(value>=(LRESULT)slider_min[n]&&value<=(LRESULT)slider_max[n]){
+                        slider_label(s,n,(uint32_t)value);
+                        if(s->callback)s->callback(s->user,1000+n*1024+(uint32_t)value);
+                    }
+                    return 0;
+                }
+            }
+            break;
         }
         case WM_COMMAND:{
             unsigned code=LOWORD(wp);
@@ -100,7 +193,17 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_POSITION&&HIWORD(wp)==CBN_SELCHANGE&&
                (HWND)lp==s->controls[SETTINGS_POSITION]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT selected=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
-                if(selected>=0&&selected<9&&s->callback)s->callback(s->user,SETTINGS_POSITION_FIRST+(uint32_t)selected);
+                if(selected>=0&&selected<10&&s->callback)s->callback(s->user,SETTINGS_POSITION_FIRST+(uint32_t)selected);
+                return 0;
+            }
+            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_MONITOR&&code<=SETTINGS_FIRST+SETTINGS_STYLE&&
+               HIWORD(wp)==CBN_SELCHANGE&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&
+               IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
+                LRESULT value=row>=0?SendMessageW((HWND)lp,CB_GETITEMDATA,row,0):-1;
+                uint32_t first=code==SETTINGS_FIRST+SETTINGS_MONITOR?200:code==SETTINGS_FIRST+SETTINGS_PALETTE?500:520;
+                int limit=code==SETTINGS_FIRST+SETTINGS_MONITOR?257:code==SETTINGS_FIRST+SETTINGS_PALETTE?7:5;
+                if(value>=0&&value<=limit&&s->callback)s->callback(s->user,first+(uint32_t)value);
                 return 0;
             }
             if(!s->closing&&code>SETTINGS_FIRST&&code<SETTINGS_FIRST+SETTINGS_POSITION&&HIWORD(wp)==BN_CLICKED&&
@@ -126,6 +229,8 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
 int shelf_settings_open(Settings *s){
     if(s->window){if(s->closing)return 0;ShowWindow(s->window,SW_RESTORE);SetForegroundWindow(s->window);return 1;}
     if(!s->callback)return 0;
+    INITCOMMONCONTROLSEX common={sizeof(common),ICC_BAR_CLASSES};
+    if(!InitCommonControlsEx(&common))return 0;
     POINT cursor={0};GetCursorPos(&cursor);
     MONITORINFO mi={.cbSize=sizeof(mi)};
     int x=CW_USEDEFAULT,y=CW_USEDEFAULT,width=850,height=560;
@@ -148,14 +253,29 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,0,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        s->controls[k]=k==SETTINGS_POSITION
-            ?control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k)
-            :control(w,k?L"BUTTON":L"STATIC",L"",k?WS_TABSTOP|BS_PUSHBUTTON|BS_MULTILINE:SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
+        if(k>=SETTINGS_SLIDER_LABEL)
+            s->controls[k]=control(w,L"STATIC",L"",SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
+        else if(k>=SETTINGS_SLIDER)
+            s->controls[k]=control(w,TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,SETTINGS_FIRST+(int)k);
+        else if(k>=SETTINGS_POSITION)
+            s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
+        else s->controls[k]=control(w,k?L"BUTTON":L"STATIC",L"",k?WS_TABSTOP|BS_PUSHBUTTON|BS_MULTILINE:SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
         if(!s->controls[k])goto fail;
-        if(k&&!SetWindowSubclass(s->controls[k],settings_child,1,(DWORD_PTR)s))goto fail;
+        if(k&&k<SETTINGS_SLIDER_LABEL&&!SetWindowSubclass(s->controls[k],settings_child,1,(DWORD_PTR)s))goto fail;
     }
-    for(unsigned k=0;k<9;k++)if(SendMessageW(s->controls[SETTINGS_POSITION],CB_ADDSTRING,0,(LPARAM)positions[k])<0)goto fail;
-    SendMessageW(s->controls[SETTINGS_POSITION],CB_SETCURSEL,0,0);
+    for(unsigned k=0;k<10;k++)if(!combo_add(s->controls[SETTINGS_POSITION],positions[k],k))goto fail;
+    for(unsigned k=0;k<8;k++)if(!combo_add(s->controls[SETTINGS_PALETTE],palettes[k],k))goto fail;
+    for(unsigned k=0;k<6;k++)if(!combo_add(s->controls[SETTINGS_STYLE],styles[k],k))goto fail;
+    refresh_monitors(s,0);
+    for(unsigned k=0;k<5;k++){
+        SendMessageW(s->controls[SETTINGS_SLIDER+k],TBM_SETRANGE,TRUE,MAKELPARAM(slider_min[k],slider_max[k]));
+        SendMessageW(s->controls[SETTINGS_SLIDER+k],TBM_SETLINESIZE,0,k<2?10:1);
+        SendMessageW(s->controls[SETTINGS_SLIDER+k],TBM_SETPAGESIZE,0,k<2?100:5);
+        slider_label(s,k,slider_min[k]);
+    }
+    combo_select(s->controls[SETTINGS_POSITION],0);
+    combo_select(s->controls[SETTINGS_PALETTE],0);
+    combo_select(s->controls[SETTINGS_STYLE],0);
     set_font(s);layout(s);ShowWindow(w,SW_SHOW);SetForegroundWindow(w);SetFocus(s->navigation);return 1;
 fail:
     DestroyWindow(w);return 0;
@@ -181,9 +301,20 @@ void shelf_settings_label(Settings *s,uint32_t index,const unsigned char *bytes,
     if(index>0&&index<SETTINGS_COUNT)EnableWindow(ctrl,enabled!=0);
 }
 
-void shelf_settings_position(Settings *s,uint32_t anchor){
-    if(!s->window||s->closing||anchor>8||!s->controls[SETTINGS_POSITION])return;
-    HWND combo=s->controls[SETTINGS_POSITION];
-    if(SendMessageW(combo,CB_GETCURSEL,0,0)!=(LRESULT)anchor)
-        SendMessageW(combo,CB_SETCURSEL,anchor,0);
+void shelf_settings_appearance(Settings *s,const ShelfVisual *v){
+    if(!s->window||s->closing||!v)return;
+    combo_select(s->controls[SETTINGS_POSITION],v->island_position);
+    combo_select(s->controls[SETTINGS_PALETTE],v->island_palette);
+    combo_select(s->controls[SETTINGS_STYLE],v->island_style);
+    HWND combo=s->controls[SETTINGS_MONITOR];
+    LRESULT count=SendMessageW(combo,CB_GETCOUNT,0,0);int found=0;
+    for(LRESULT i=0;i<count;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)v->island_monitor)found=1;
+    if(!found)refresh_monitors(s,v->island_monitor);else combo_select(combo,v->island_monitor);
+    uint32_t values[]={v->island_x,v->island_y,v->island_width,v->island_height,v->island_radius};
+    for(unsigned n=0;n<5;n++){
+        HWND track=s->controls[SETTINGS_SLIDER+n];
+        if(SendMessageW(track,TBM_GETPOS,0,0)!=(LRESULT)values[n])SendMessageW(track,TBM_SETPOS,TRUE,values[n]);
+        slider_label(s,n,values[n]);
+        EnableWindow(track,n>=2||v->island_position==9);
+    }
 }

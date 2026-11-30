@@ -1897,7 +1897,7 @@ pub const Instance = struct {
         }
         const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
         self.settings_window.label(settings_mod.status_index, status, true);
-        self.settings_window.position(self.visual.island_position);
+        self.settings_window.appearance(&self.visual);
     }
 
     fn openSettingsWindow(self: *Instance) void {
@@ -2551,6 +2551,12 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (event == 6) self.openWheelFrom(false, 2);
     if (event == 2) self.island.signal(4);
     if (event == 4) self.dragSelected();
+    if (event == 7) {
+        self.visual.island_x = self.island.visual.island_x;
+        self.visual.island_y = self.island.visual.island_y;
+        self.setStatus("灵动岛位置已调整，保存配置后持久化");
+        self.refreshPanel();
+    }
     if (event == 3) {
         const previous = self.visual;
         self.visual.hotkey_key = self.island.visual.hotkey_key;
@@ -2664,8 +2670,47 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     self.callback_depth += 1;
     defer self.leaveCallback(false);
     if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing or self.panel == null) return;
-    if (index >= settings_mod.position_first and index < settings_mod.position_first + 9) {
+    if (index >= settings_mod.position_first and index < settings_mod.position_first + 10) {
         self.visual.island_position = index - settings_mod.position_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.monitor_first and index <= settings_mod.monitor_first + 257) {
+        self.visual.island_monitor = index - settings_mod.monitor_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.palette_first and index < settings_mod.palette_first + 8) {
+        self.visual.island_palette = index - settings_mod.palette_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.style_first and index < settings_mod.style_first + 6) {
+        self.visual.island_style = index - settings_mod.style_first;
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.slider_first and index < settings_mod.slider_first + 5 * settings_mod.slider_stride) {
+        const encoded = index - settings_mod.slider_first;
+        const value = encoded % settings_mod.slider_stride;
+        switch (encoded / settings_mod.slider_stride) {
+            0 => if (value <= 1000 and self.visual.island_position == 9) {
+                self.visual.island_x = value;
+            },
+            1 => if (value <= 1000 and self.visual.island_position == 9) {
+                self.visual.island_y = value;
+            },
+            2 => if (value >= 75 and value <= 150) {
+                self.visual.island_width = value;
+            },
+            3 => if (value >= 75 and value <= 150) {
+                self.visual.island_height = value;
+            },
+            4 => if (value <= 80) {
+                self.visual.island_radius = value;
+            },
+            else => return,
+        }
         self.refreshPanel();
         return;
     }

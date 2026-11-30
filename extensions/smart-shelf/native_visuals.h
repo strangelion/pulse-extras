@@ -8,7 +8,8 @@
 #include <stddef.h>
 #include "../../shared/render/policy.h"
 #include "../../shared/render/d2d_win32.h"
-#include "../../shared/shelf/gpu_win32.h"
+#include "../../shared/render/gpu_win32.h"
+#include "../../shared/render/window_win32.h"
 
 typedef struct {
     uint64_t start_ms;
@@ -19,8 +20,8 @@ typedef struct {
 } ShelfTrack;
 _Static_assert(sizeof(ShelfTrack)==40 && offsetof(ShelfTrack,velocity)==24,"motion ABI");
 
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position; } ShelfVisual;
-_Static_assert(sizeof(ShelfVisual)==48,"visual ABI");
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==80,"visual ABI");
 /* Anchors refer to the monitor work area, not the full monitor. Preserve
  * the chosen anchor during morphs and keep the entire window in bounds. */
 static inline POINT shelf_island_anchor(RECT work,int width,int height,int margin,uint32_t anchor) {

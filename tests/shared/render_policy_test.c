@@ -41,6 +41,13 @@ int main(void) {
     CHECK(cap.width==2048&&cap.height==512);
     cap=pulse_render_gpu_capacity(2048,513,0,0);CHECK(!cap.width&&!cap.height);
     cap=pulse_render_gpu_capacity(UINT32_MAX,1,0,0);CHECK(!cap.width);
+    CHECK(pulse_render_travel(1000,750)==750);
+    CHECK(pulse_render_fraction(750,1000)==750);
+    CHECK(pulse_render_fraction(100,0)==0);
+    CHECK(pulse_render_travel(100,2000)==100);
+    CHECK(pulse_render_scale(0)==100&&pulse_render_scale(150)==150);
+    CHECK(pulse_render_radius(80,220,42)==21);
+    CHECK(pulse_render_palette(7,0).ink==0x252a32);
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);

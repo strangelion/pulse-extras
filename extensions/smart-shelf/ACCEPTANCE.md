@@ -81,3 +81,5 @@ GPU recovery recreates a layered HWND instead of changing its redirection flags.
 GPU morph regression checks same-bucket surface identity and allocation counters, logical backing estimate, CPU-side submit statistics and forced layered-window recovery. Native timer requests are coalesced per HWND and refreshed on display/DPI changes. Physical GPU performance/VRAM, visible Pulse host and Vulkan shared handles remain real-machine acceptance items.
 
 Island placement: check Advanced dropdown all nine anchors and live repositioning on a negative-coordinate secondary monitor, DPI and taskbar work area changes, and anchor stability during expand/collapse. Save profile and reload V5; V1–V4 default to top center. No monitor picker or arbitrary coordinates in this revision.
+
+V6: verify every advanced control, free drag click-vs-drag, disconnected monitor fallback, normalization after screen changes, scaled hit and accessibility bounds, radius zero/full, all six styles and all palettes on CPU and opt-in GPU. Glass and acrylic are simulated, not backdrop blur. Vulkan material rendering remains pending. Explicit Save persists changes.

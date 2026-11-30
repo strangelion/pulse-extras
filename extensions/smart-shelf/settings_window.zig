@@ -1,7 +1,12 @@
 //! One explicitly opened native settings HWND; no separate profile or task owner.
 const builtin = @import("builtin");
 
-pub const status_index: u32 = 27;
+pub const status_index: u32 = 40;
+pub const monitor_first: u32 = 200;
+pub const palette_first: u32 = 500;
+pub const style_first: u32 = 520;
+pub const slider_first: u32 = 1000;
+pub const slider_stride: u32 = 1024;
 pub const position_first: u32 = 100;
 pub const Callback = *const fn (?*anyopaque, u32) callconv(.c) void;
 
@@ -13,7 +18,7 @@ pub const Window = extern struct {
     heading: ?*anyopaque = null,
     status: ?*anyopaque = null,
     font: ?*anyopaque = null,
-    controls: [27]?*anyopaque = @splat(null),
+    controls: [40]?*anyopaque = @splat(null),
     group: u32 = 0,
     closing: u32 = 0,
 
@@ -27,9 +32,9 @@ pub const Window = extern struct {
         return shelf_settings_close(self) != 0;
     }
 
-    pub fn position(self: *Window, anchor: u32) void {
+    pub fn appearance(self: *Window, visual: *const @import("profile.zig").Visual) void {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return;
-        shelf_settings_position(self, anchor);
+        shelf_settings_appearance(self, visual);
     }
 
     pub fn label(self: *Window, index: u32, value: []const u8, enabled: bool) void {
@@ -42,4 +47,4 @@ extern fn shelf_settings_open(*Window) c_int;
 extern fn shelf_settings_close(*Window) c_int;
 extern fn shelf_settings_label(*Window, u32, [*]const u8, usize, c_int) void;
 
-extern fn shelf_settings_position(*Window, u32) void;
+extern fn shelf_settings_appearance(*Window, *const @import("profile.zig").Visual) void;

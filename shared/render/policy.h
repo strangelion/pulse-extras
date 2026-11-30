@@ -56,6 +56,39 @@ static inline PulseRenderCapacity pulse_render_gpu_capacity(uint32_t w,uint32_t 
         return (PulseRenderCapacity){previous_w,previous_h};
     return (PulseRenderCapacity){cw,ch};
 }
+/* Backend-neutral appearance and placement contract. Palette values use
+ * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.
+ * A material describes appearance, not access to the desktop backdrop. */
+typedef enum {
+    PULSE_MATERIAL_CLASSIC=0,PULSE_MATERIAL_MINIMAL=1,PULSE_MATERIAL_OUTLINE=2,
+    PULSE_MATERIAL_GRADIENT=3,PULSE_MATERIAL_GLASS=4,PULSE_MATERIAL_ACRYLIC=5
+} PulseMaterial;
+typedef struct {uint32_t base,accent,ink;} PulsePalette;
+static inline PulsePalette pulse_render_palette(uint32_t palette,uint32_t inherited) {
+    static const PulsePalette colors[]={
+        {0x1c232d,0x5c8cba,0xf0f4fa},{0x202126,0x9199a8,0xf5f5f5},
+        {0x172d49,0x5dbeff,0xeef7ff},{0x231d36,0x8471d2,0xf0f4fa},
+        {0x182d2b,0x33a689,0xeafcf6},{0x402333,0xf18eb2,0xffeff6},
+        {0x3d2b1b,0xe8ae58,0xfff4df},{0xf2eee6,0x416eaa,0x252a32}};
+    if(!palette)palette=inherited==1?3:inherited==2?4:0;
+    return colors[palette<=7?palette:0];
+}
+static inline uint32_t pulse_render_travel(uint32_t available,uint32_t fraction) {
+    if(fraction>1000)fraction=1000;
+    return (uint32_t)(((uint64_t)available*fraction+500u)/1000u);
+}
+static inline uint32_t pulse_render_fraction(uint32_t offset,uint32_t available) {
+    if(!available)return 0;
+    if(offset>=available)return 1000;
+    return (uint32_t)(((uint64_t)offset*1000u+available/2u)/available);
+}
+static inline uint32_t pulse_render_scale(uint32_t percent) {
+    return percent>=75&&percent<=150?percent:100;
+}
+static inline uint32_t pulse_render_radius(uint32_t radius,uint32_t w,uint32_t h) {
+    uint32_t limit=(w<h?w:h)/2u;
+    return radius<limit?radius:limit;
+}
 /* Monotonic, bounded per-surface telemetry. No logging or frame allocation. */
 typedef struct {
     uint64_t frames,presented,fallback,skipped,allocations,allocation_failures;
