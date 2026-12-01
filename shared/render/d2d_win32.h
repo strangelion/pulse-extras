@@ -100,6 +100,21 @@ static inline int pulse_d2d_factories(PulseD2D *d) {
 failed:
     pulse_d2d_dispose(d);d->failed=1;return 0;
 }
+static inline void pulse_d2d_apply_text_params(PulseD2D *d) {
+    if(!d->target||!d->writer)return;
+    ID2D1RenderTarget_SetTextAntialiasMode(d->target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    IDWriteRenderingParams *base=NULL,*custom=NULL;
+    if(SUCCEEDED(d->writer->lpVtbl->CreateRenderingParams(d->writer,&base))&&base){
+        float gamma=base->lpVtbl->GetGamma(base);
+        float contrast=base->lpVtbl->GetEnhancedContrast(base);
+        if(SUCCEEDED(d->writer->lpVtbl->CreateCustomRenderingParams(d->writer,gamma,contrast,0.0f,
+            DWRITE_PIXEL_GEOMETRY_FLAT,DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&custom))&&custom){
+            ID2D1RenderTarget_SetTextRenderingParams(d->target,custom);
+            custom->lpVtbl->Release(custom);
+        }
+        base->lpVtbl->Release(base);
+    }
+}
 static inline int pulse_d2d_init(PulseD2D *d) {
     if(d->target)return !d->gpu;
     if(!pulse_d2d_factories(d))return 0;
@@ -111,7 +126,7 @@ static inline int pulse_d2d_init(PulseD2D *d) {
     if(FAILED(ID2D1Factory_CreateDCRenderTarget(d->factory,&props,(ID2D1DCRenderTarget **)&d->target)))goto failed;
     D2D1_COLOR_F color=pulse_d2d_color(RGB(0,0,0));
     if(FAILED(ID2D1RenderTarget_CreateSolidColorBrush(d->target,&color,NULL,&d->brush)))goto failed;
-    ID2D1RenderTarget_SetTextAntialiasMode(d->target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    pulse_d2d_apply_text_params(d);
     return 1;
 failed:
     pulse_d2d_dispose(d);d->failed=1;return 0;
@@ -315,7 +330,7 @@ static inline int pulse_d2d_gpu_target(PulseD2D *d,IDXGISurface *surface) {
     D2D1_COLOR_F color={0,0,0,1};
     if(FAILED(ID2D1RenderTarget_CreateSolidColorBrush(d->target,&color,NULL,&d->brush)))goto failed;
     if(FAILED(ID2D1RenderTarget_CreateLayer(d->target,NULL,&d->layer)))goto failed;
-    ID2D1RenderTarget_SetTextAntialiasMode(d->target,D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    pulse_d2d_apply_text_params(d);
     d->gpu=1;return 1;
 failed:
     pulse_d2d_dispose(d);d->failed=1;return 0;

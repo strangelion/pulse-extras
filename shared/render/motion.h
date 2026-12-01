@@ -18,6 +18,10 @@ static inline float pulse_motion_unit(float x) { return x<0?0:x>1?1:x; }
 static inline float pulse_motion_smooth(float p) {
     p=pulse_motion_unit(p);return p*p*(3.0f-2.0f*p);
 }
+/* Quintic C2 smootherstep (zero velocity and acceleration at both endpoints). */
+static inline float pulse_motion_smoother(float p) {
+    p=pulse_motion_unit(p);return p*p*p*(p*(p*6.0f-15.0f)+10.0f);
+}
 /* A periodic indicator must return to its initial position before restarting,
  * rather than jumping across the island at the end of every cycle. */
 static inline float pulse_motion_pulse(float p) {

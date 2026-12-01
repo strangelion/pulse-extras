@@ -31,8 +31,16 @@ static inline void pulse_liquid_note(HWND w,HRESULT hr) {
     if(hr)(void)SetPropW(w,PULSE_LIQUID_ERROR_PROP,status);
     else RemovePropW(w,PULSE_LIQUID_ERROR_PROP);
 }
-#define PULSE_LIQUID_EXTRA_PAD 8u
+#define PULSE_LIQUID_EXTRA_PAD 64u
 #define PULSE_LIQUID_AFFINITY 0x11u
+static inline uint64_t pulse_liquid_now_ms(void) {
+    LARGE_INTEGER freq={0},now={0};
+    if(QueryPerformanceFrequency(&freq)&&freq.QuadPart>0&&QueryPerformanceCounter(&now)&&now.QuadPart>=0){
+        uint64_t c=(uint64_t)now.QuadPart,f=(uint64_t)freq.QuadPart;
+        return (c/f)*1000u+((c%f)*1000u)/f;
+    }
+    return (uint64_t)GetTickCount64();
+}
 typedef HRESULT (WINAPI *PulseShaderCompile)(const void *,SIZE_T,LPCSTR,const void *,void *,LPCSTR,LPCSTR,UINT,UINT,ID3D10Blob **,ID3D10Blob **);
 typedef struct {float shape[4],crop[4],sampling[4],effects[4];} PulseLiquidParams;
 _Static_assert(sizeof(PulseLiquidParams)==64,"liquid constant buffer ABI");
@@ -50,7 +58,7 @@ typedef struct {
     ID2D1Bitmap *bitmap;
     ID2D1RenderTarget *bitmap_target;
     UINT iw,ih,ow,oh;
-    ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start;
+    ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start,last_change;
     uint32_t valid,ready,failed,idle_polls,poll_interval,masked_input;
     PulseLiquidParams last_params;
 #ifdef PULSE_ENABLE_VULKAN
@@ -198,20 +206,29 @@ static inline int pulse_liquid_render(PulseLiquid *l,ID3D11Device *device,ID3D11
     if(!l->srv||!l->rtv||!pulse_liquid_shaders(l,device))return 0;
     if(params->shape[0]<=0||params->shape[1]<=0||params->shape[0]>l->ow||params->shape[1]>l->oh)return 0;
     D3D11_VIEWPORT viewport={0,0,params->shape[0],params->shape[1],0,1};
-    /* This context belongs to the presenter, not the host. D2D drawing
-     * starts after the pass. Remove all bindings before sharing the image. */
-    ctx->lpVtbl->ClearState(ctx);
+    ID3D11ShaderResourceView *null_srv=NULL;
+    ID3D11RenderTargetView *null_rtv=NULL;
+    /* Avoid ClearState(), which invalidates Direct2D's cached D3D11 state
+     * and causes pipeline rebuild stutters on rapid motion. Bind only our
+     * lens stage and cleanly unbind SRV/RTV afterward before D2D resumes. */
+    ctx->lpVtbl->OMSetRenderTargets(ctx,1,&null_rtv,NULL);
+    ctx->lpVtbl->PSSetShaderResources(ctx,0,1,&null_srv);
     ctx->lpVtbl->UpdateSubresource(ctx,(ID3D11Resource *)l->constants,0,NULL,params,0,0);
+    ctx->lpVtbl->IASetInputLayout(ctx,NULL);
     ctx->lpVtbl->IASetPrimitiveTopology(ctx,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->lpVtbl->VSSetShader(ctx,l->vs,NULL,0);
     ctx->lpVtbl->PSSetShader(ctx,l->ps,NULL,0);
     ctx->lpVtbl->PSSetShaderResources(ctx,0,1,&l->srv);
     ctx->lpVtbl->PSSetSamplers(ctx,0,1,&l->sampler);
     ctx->lpVtbl->PSSetConstantBuffers(ctx,0,1,&l->constants);
+    ctx->lpVtbl->RSSetState(ctx,NULL);
     ctx->lpVtbl->RSSetViewports(ctx,1,&viewport);
+    ctx->lpVtbl->OMSetBlendState(ctx,NULL,NULL,0xffffffffu);
+    ctx->lpVtbl->OMSetDepthStencilState(ctx,NULL,0);
     ctx->lpVtbl->OMSetRenderTargets(ctx,1,&l->rtv,NULL);
     ctx->lpVtbl->Draw(ctx,3,0);
-    ctx->lpVtbl->ClearState(ctx);
+    ctx->lpVtbl->PSSetShaderResources(ctx,0,1,&null_srv);
+    ctx->lpVtbl->OMSetRenderTargets(ctx,1,&null_rtv,NULL);
     return SUCCEEDED(device->lpVtbl->GetDeviceRemovedReason(device));
 }
 static inline HRESULT pulse_liquid_connect(PulseLiquid *l,ID3D11Device *device,HMONITOR monitor) {
@@ -257,8 +274,8 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         pulse_liquid_note_mask(w,0);
         pulse_liquid_capture_release(l);return 0;
     }
-    ULONGLONG now=GetTickCount64();
-    if(l->failed||now<l->retry_at){l->poll_interval=132;return 0;}
+    ULONGLONG now=pulse_liquid_now_ms();
+    if(l->failed||now<l->retry_at){l->poll_interval=66;return 0;}
     HMONITOR monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
     RECT r={0};
     if(!GetWindowRect(w,&r)){pulse_liquid_note(w,E_HANDLE);return 0;}
@@ -266,7 +283,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     if(!pulse_liquid_shaders(l,device)){pulse_liquid_note(w,E_FAIL);return 0;}
     if(!l->dup){
         HRESULT hr=pulse_liquid_connect(l,device,monitor);
-        if(FAILED(hr)){pulse_liquid_note(w,hr);l->retry_at=now+2000;l->poll_interval=132;return 0;}
+        if(FAILED(hr)){pulse_liquid_note(w,hr);l->retry_at=now+2000;l->poll_interval=66;return 0;}
     }
     /* Single-output, unrotated capture only. Do not use partially valid
      * pixels when a window crosses an output or is beyond its desktop. */
@@ -286,12 +303,13 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
      * existing crop at new desktop coordinates when it covers the lens. */
     DXGI_OUTDUPL_FRAME_INFO info={0};IDXGIResource *resource=NULL;
     int moving=!EqualRect(&l->window,&r);
+    int recent_change=l->last_change&&now>=l->last_change&&now-l->last_change<=350u;
     if(moving)l->idle_polls=0;
-    const int fast_motion=moving&&!optics.refresh&&quality!=1&&!pressured;
-    l->poll_interval=fast_motion?16u:pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
+    const int active_motion=moving||recent_change;
+    l->poll_interval=pulse_render_lens_interval_active(optics.refresh,quality,l->idle_polls,pressured,active_motion);
     /* A moving crop miss needs a chance to pick up each desktop present.
      * Bound nonblocking acquire attempts even when input repaints faster. */
-    uint32_t minimum_poll=covered?l->poll_interval:(fast_motion?8u:16u);
+    uint32_t minimum_poll=covered?l->poll_interval:(active_motion?8u:16u);
     int poll=!l->last_poll||now-l->last_poll>=minimum_poll;
     if(poll){
         l->last_poll=now;
@@ -317,7 +335,8 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             const int fresh=pulse_render_lens_copy(l->masked_input,masked,desktop_changed);
             const int reuse=pulse_render_lens_reuse(covered,masked,desktop_changed);
             if(!reuse)l->valid=0;
-            if(desktop_changed)l->idle_polls=0;else if(l->idle_polls<32u)++l->idle_polls;
+            if(desktop_changed){l->idle_polls=0;l->last_change=now;}
+            else if(l->idle_polls<32u)++l->idle_polls;
             if(masked){l->masked_input=1;pulse_liquid_note_mask(w,1);}
 #ifdef PULSE_ENABLE_VULKAN
             if(masked){
@@ -353,7 +372,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                 if(fresh){
                     pulse_liquid_images_release(l);
                     l->last_poll=now;
-                    l->poll_interval=fast_motion?16u:pulse_render_lens_interval(optics.refresh,quality,0,pressured);
+                    l->poll_interval=pulse_render_lens_interval_active(optics.refresh,quality,0,pressured,1);
                 }
                 return 0;
             }
@@ -372,7 +391,8 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,(float)optics.refraction},
         {(float)(r.left-l->crop.left),(float)(r.top-l->crop.top),(float)cw,(float)ch},
         {(float)l->iw,(float)l->ih,(float)optics.blur,(float)optics.dispersion},{(float)optics.highlight/100.0f,0,0,0}};
-    l->poll_interval=fast_motion?16u:pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
+    recent_change=l->last_change&&now>=l->last_change&&now-l->last_change<=350u;
+    l->poll_interval=pulse_render_lens_interval_active(optics.refresh,quality,l->idle_polls,pressured,moving||recent_change);
     int unchanged=was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0;
     l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN

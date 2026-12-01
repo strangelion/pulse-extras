@@ -245,6 +245,27 @@ static inline uint32_t pulse_render_cpu_samples_adaptive(uint32_t w,uint32_t h,u
     while(q>1&&!pulse_render_bitmap_fits(w,h,q))--q;
     return pulse_render_bitmap_fits(w,h,q)?q:0;
 }
+/* Motion-adaptive CPU supersampling: during active spring/morph transitions
+ * under Auto quality, render at 1x for high-refresh responsiveness and snap
+ * back to 2x crisp supersampling on the settled frame. */
+static inline uint32_t pulse_render_cpu_samples_motion(uint32_t w,uint32_t h,uint32_t quality,uint32_t dpi,PulseFrameBudget budget,int animating) {
+    uint32_t q=pulse_render_cpu_samples_adaptive(w,h,quality,dpi,budget);
+    if(animating&&quality==0&&q>1)q=1;
+    return q;
+}
+/* Structured diagnostic reasons for Vulkan/D3D11 adapter probe fallback. */
+typedef enum {
+    PULSE_VK_DX_REASON_OK=0,
+    PULSE_VK_DX_REASON_INVALID_ARG=1,
+    PULSE_VK_DX_REASON_NO_LUID=2,
+    PULSE_VK_DX_REASON_NO_PROCS=3,
+    PULSE_VK_DX_REASON_NO_DEVICES=4,
+    PULSE_VK_DX_REASON_LUID_MISMATCH=5,
+    PULSE_VK_DX_REASON_LIMITS=6,
+    PULSE_VK_DX_REASON_MISSING_EXT=7,
+    PULSE_VK_DX_REASON_FORMAT=8,
+    PULSE_VK_DX_REASON_NO_QUEUE=9
+} PulseVkDxReason;
 #define PULSE_GPU_IDLE_BUDGET (8u*1024u*1024u)
 #define PULSE_GPU_IDLE_SLOTS 4u
 #define PULSE_GPU_IDLE_MS 1500u
@@ -290,6 +311,20 @@ static inline uint32_t pulse_render_lens_interval(uint32_t refresh,uint32_t qual
     if(!refresh&&idle>=8u&&base<132u)base*=2u;
     if(!refresh&&idle>=32u)base=132u;
     return base>132u?132u:base;
+}
+/* Low-latency adaptive lens interval: runs at 16ms (~60Hz) while desktop or
+ * window motion is active, and caps idle backoff at 66ms so sudden movement
+ * near the glass never suffers a 132ms cold-wakeup stall. */
+static inline uint32_t pulse_render_lens_interval_active(uint32_t refresh,uint32_t quality,uint32_t idle,int pressured,int active){
+    if(refresh==1)return 66u;
+    if(refresh==2)return pressured?66u:33u;
+    if(refresh==3)return pressured?32u:16u;
+    if(quality==1)return 66u;
+    uint32_t base=active?16u:24u;
+    if(pressured)base=33u;
+    if(!active&&idle>=12u&&base<48u)base=48u;
+    if(!active&&idle>=32u)base=66u;
+    return base;
 }
 /* Backend-neutral appearance and placement contract. Palette values use
  * 0xRRGGBB, not COLORREF. Coordinates use 0..1000 normalized travel.

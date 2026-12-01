@@ -3,6 +3,7 @@
 #include "../../shared/render/policy.h"
 #include "../../shared/render/sprite.h"
 #include "../../shared/render/hit_mask.h"
+#include "../../shared/render/style_config.h"
 #include <string.h>
 #ifdef _WIN32
 #include "../../shared/render/probe_win32.h"
@@ -177,6 +178,10 @@ int main(void) {
     CHECK(pulse_render_lens_interval(0,0,32,0)==132);
     CHECK(pulse_render_lens_interval(3,0,0,1)==32);
     CHECK(pulse_render_lens_interval(1,4,32,0)==66);
+    CHECK(pulse_render_lens_interval_active(0,0,0,0,1)==16);
+    CHECK(pulse_render_lens_interval_active(0,0,0,0,0)==24);
+    CHECK(pulse_render_lens_interval_active(0,0,32,0,0)==66);
+    CHECK(pulse_render_lens_interval_active(0,1,0,0,1)==66);
     PulseRenderStats s={0};
     pulse_render_note_time(&s,100);pulse_render_note_time(&s,50);
     CHECK(s.frames==2&&s.total_us==150&&s.max_us==100);
@@ -184,6 +189,24 @@ int main(void) {
     CHECK(s.bytes==500&&s.peak_bytes==1000);
     s.total_us=UINT64_MAX-1;pulse_render_note_time(&s,10);
     CHECK(s.total_us==UINT64_MAX);
+    /* Shared reusable StyleConfig presets, clamp, and text codec */
+    for(uint32_t pid=0;pid<PULSE_STYLE_PRESET_COUNT;pid++){
+        PulseStyleConfig cfg=pulse_style_preset(pid);
+        CHECK(pulse_style_valid(cfg));
+        char buf[128]={0};
+        size_t len=pulse_style_format(cfg,buf,sizeof(buf));
+        CHECK(len>16);
+        PulseStyleConfig decoded={0};
+        CHECK(pulse_style_parse(buf,len,&decoded));
+        CHECK(decoded.palette==cfg.palette&&decoded.material==cfg.material&&decoded.opacity==cfg.opacity&&
+              decoded.radius==cfg.radius&&decoded.lens_refraction==cfg.lens_refraction&&decoded.lens_refresh==cfg.lens_refresh);
+    }
+    PulseStyleConfig clamped=pulse_style_clamp((PulseStyleConfig){99,4,10,999,9,99,99,99,999,9});
+    CHECK(pulse_style_valid(clamped)&&clamped.opacity==180&&clamped.radius==80&&clamped.lens_refraction==20);
+    {
+        PulseStyleConfig bad={0};
+        CHECK(!pulse_style_parse("PULSE-STYLE/1 0,4,255,18,0,11,3,2,100,0",39,&bad));
+    }
     /* Adaptive CPU supersampling for HiDPI, large surfaces, and CPU budget pressure */
     PulseFrameBudget cpu_ok={0};pulse_render_budget_reset(&cpu_ok);
     CHECK(pulse_render_cpu_samples_adaptive(220,42,0,96,cpu_ok)==2);
@@ -192,6 +215,9 @@ int main(void) {
     CHECK(pulse_render_cpu_samples_adaptive(600,600,0,96,cpu_ok)==1);
     PulseFrameBudget cpu_slow={.cap=1};
     CHECK(pulse_render_cpu_samples_adaptive(220,42,4,96,cpu_slow)==1);
+    CHECK(pulse_render_cpu_samples_motion(220,42,0,96,cpu_ok,0)==2);
+    CHECK(pulse_render_cpu_samples_motion(220,42,0,96,cpu_ok,1)==1);
+    CHECK(pulse_render_cpu_samples_motion(220,42,4,96,cpu_ok,1)==3);
     /* D3D feature level capability checks */
     CHECK(!pulse_render_d3d_supports_lens(0x9300u)&&pulse_render_d3d_supports_lens(0xa000u)&&pulse_render_d3d_supports_lens(0xb000u));
     CHECK(!pulse_render_d3d_supports_timing(0x9300u)&&pulse_render_d3d_supports_timing(0xa000u));

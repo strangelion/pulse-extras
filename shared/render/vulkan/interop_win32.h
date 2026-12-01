@@ -57,6 +57,8 @@ typedef struct {
  * VK_ERROR_FEATURE_NOT_PRESENT/FORMAT_NOT_SUPPORTED means do not admit. */
 VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D11Device *d3d,
                           uint32_t w,uint32_t h,PulseVkDxAdapter *out);
+VkResult pulse_vk_dx_find_diag(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D11Device *d3d,
+                               uint32_t w,uint32_t h,PulseVkDxAdapter *out,PulseVkDxReason *out_reason);
 /* Caller owns device/queue until destroy; use the adapter returned by find.
  * Buffer submissions require same queue family, TRANSFER_SRC usage,
  * offset zero, tightly packed BGRA8, and prior writes on that queue (or

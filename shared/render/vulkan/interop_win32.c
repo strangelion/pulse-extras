@@ -27,23 +27,25 @@ static int adapter_luid(ID3D11Device *d3d,LUID *luid){
     if(dxgi)dxgi->lpVtbl->Release(dxgi);
     return ok;
 }
-VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D11Device *d3d,
-                          uint32_t w,uint32_t h,PulseVkDxAdapter *out){
+VkResult pulse_vk_dx_find_diag(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D11Device *d3d,
+                               uint32_t w,uint32_t h,PulseVkDxAdapter *out,PulseVkDxReason *out_reason){
+    if(out_reason)*out_reason=PULSE_VK_DX_REASON_INVALID_ARG;
     if(!out)return VK_ERROR_INITIALIZATION_FAILED;
     *out=(PulseVkDxAdapter){0};
     if(!get||!instance||!d3d||!dimensions(w,h))return VK_ERROR_INITIALIZATION_FAILED;
     LUID luid;
-    if(!adapter_luid(d3d,&luid))return VK_ERROR_INITIALIZATION_FAILED;
+    if(!adapter_luid(d3d,&luid)){if(out_reason)*out_reason=PULSE_VK_DX_REASON_NO_LUID;return VK_ERROR_INITIALIZATION_FAILED;}
     PFN_vkEnumeratePhysicalDevices enumerate=(PFN_vkEnumeratePhysicalDevices)get(instance,"vkEnumeratePhysicalDevices");
     PFN_vkGetPhysicalDeviceProperties2 properties=(PFN_vkGetPhysicalDeviceProperties2)get(instance,"vkGetPhysicalDeviceProperties2");
     PFN_vkGetPhysicalDeviceImageFormatProperties2 format=(PFN_vkGetPhysicalDeviceImageFormatProperties2)get(instance,"vkGetPhysicalDeviceImageFormatProperties2");
     PFN_vkGetPhysicalDeviceQueueFamilyProperties families=(PFN_vkGetPhysicalDeviceQueueFamilyProperties)get(instance,"vkGetPhysicalDeviceQueueFamilyProperties");
     PFN_vkEnumerateDeviceExtensionProperties extensions=(PFN_vkEnumerateDeviceExtensionProperties)get(instance,"vkEnumerateDeviceExtensionProperties");
-    if(!enumerate||!properties||!format||!families||!extensions)return VK_ERROR_INCOMPATIBLE_DRIVER;
+    if(!enumerate||!properties||!format||!families||!extensions){if(out_reason)*out_reason=PULSE_VK_DX_REASON_NO_PROCS;return VK_ERROR_INCOMPATIBLE_DRIVER;}
     uint32_t n=0;VkResult r=enumerate(instance,&n,NULL);
-    if(r!=VK_SUCCESS)return r;
-    if(!n||n>32)return VK_ERROR_FEATURE_NOT_PRESENT;
-    VkPhysicalDevice devices[32];r=enumerate(instance,&n,devices);if(r!=VK_SUCCESS)return r;
+    if(r!=VK_SUCCESS){if(out_reason)*out_reason=PULSE_VK_DX_REASON_NO_DEVICES;return r;}
+    if(!n||n>32){if(out_reason)*out_reason=PULSE_VK_DX_REASON_NO_DEVICES;return VK_ERROR_FEATURE_NOT_PRESENT;}
+    VkPhysicalDevice devices[32];r=enumerate(instance,&n,devices);if(r!=VK_SUCCESS){if(out_reason)*out_reason=PULSE_VK_DX_REASON_NO_DEVICES;return r;}
+    PulseVkDxReason best_reason=PULSE_VK_DX_REASON_LUID_MISMATCH;
     for(uint32_t i=0;i<n;i++){
         VkPhysicalDeviceIDProperties id={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
         VkPhysicalDeviceProperties2 p={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&id};
@@ -54,32 +56,45 @@ VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D
            memcmp(id.deviceLUID,&luid,VK_LUID_SIZE))continue;
         if(lim->maxComputeWorkGroupInvocations<64u||lim->maxComputeWorkGroupSize[0]<8u||
            lim->maxComputeWorkGroupSize[1]<8u||lim->maxPushConstantsSize<64u||
-           lim->maxComputeWorkGroupCount[0]<256u||lim->maxComputeWorkGroupCount[1]<256u)continue;
+           lim->maxComputeWorkGroupCount[0]<256u||lim->maxComputeWorkGroupCount[1]<256u){
+            if(best_reason<PULSE_VK_DX_REASON_LIMITS)best_reason=PULSE_VK_DX_REASON_LIMITS;
+            continue;
+        }
         uint32_t ne=0;r=extensions(devices[i],NULL,&ne,NULL);
-        if(r!=VK_SUCCESS)return r;
-        if(!ne||ne>4096)continue;
+        if(r!=VK_SUCCESS||!ne||ne>4096){
+            if(best_reason<PULSE_VK_DX_REASON_MISSING_EXT)best_reason=PULSE_VK_DX_REASON_MISSING_EXT;
+            continue;
+        }
         VkExtensionProperties *list=calloc(ne,sizeof(*list));if(!list)return VK_ERROR_OUT_OF_HOST_MEMORY;
         r=extensions(devices[i],NULL,&ne,list);
         int memory=0,mutex=0;
-        if(r==VK_SUCCESS)for(uint32_t k=0;k<ne;k++){
+        if(r==VK_SUCCESS||r==VK_INCOMPLETE)for(uint32_t k=0;k<ne;k++){
             if(!strcmp(list[k].extensionName,VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME))memory=1;
             if(!strcmp(list[k].extensionName,VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME))mutex=1;
         }
-        free(list);if(r!=VK_SUCCESS)return r;
-        if(!memory||!mutex)continue;
+        free(list);
+        if(!memory||!mutex){
+            if(best_reason<PULSE_VK_DX_REASON_MISSING_EXT)best_reason=PULSE_VK_DX_REASON_MISSING_EXT;
+            continue;
+        }
         VkPhysicalDeviceExternalImageFormatInfo external={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,.handleType=PULSE_VK_DX_HANDLE};
         VkPhysicalDeviceImageFormatInfo2 query={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,.pNext=&external,
             .format=VK_FORMAT_B8G8R8A8_UNORM,.type=VK_IMAGE_TYPE_2D,.tiling=VK_IMAGE_TILING_OPTIMAL,.usage=PULSE_VK_DX_USAGE};
         VkExternalImageFormatProperties ext={.sType=VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
         VkImageFormatProperties2 result={.sType=VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,.pNext=&ext};
         r=format(devices[i],&query,&result);
-        if(r==VK_ERROR_FORMAT_NOT_SUPPORTED)continue;
-        if(r!=VK_SUCCESS)return r;
+        if(r!=VK_SUCCESS){
+            if(best_reason<PULSE_VK_DX_REASON_FORMAT)best_reason=PULSE_VK_DX_REASON_FORMAT;
+            continue;
+        }
         if(!(ext.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)||
            !(ext.externalMemoryProperties.compatibleHandleTypes&PULSE_VK_DX_HANDLE)||
            !(result.imageFormatProperties.sampleCounts&VK_SAMPLE_COUNT_1_BIT)||
-           result.imageFormatProperties.maxExtent.width<w||result.imageFormatProperties.maxExtent.height<h)continue;
-        uint32_t count=0;families(devices[i],&count,NULL);if(!count||count>128)continue;
+           result.imageFormatProperties.maxExtent.width<w||result.imageFormatProperties.maxExtent.height<h){
+            if(best_reason<PULSE_VK_DX_REASON_FORMAT)best_reason=PULSE_VK_DX_REASON_FORMAT;
+            continue;
+        }
+        uint32_t count=0;families(devices[i],&count,NULL);if(!count||count>128){best_reason=PULSE_VK_DX_REASON_NO_QUEUE;continue;}
         VkQueueFamilyProperties q[128];families(devices[i],&count,q);
         uint32_t best_family=UINT32_MAX,best_score=0;
         for(uint32_t j=0;j<count;j++){
@@ -87,10 +102,18 @@ VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D
             if(score>best_score){best_score=score;best_family=j;}
         }
         if(best_family!=UINT32_MAX){
-            *out=(PulseVkDxAdapter){devices[i],best_family};return VK_SUCCESS;
+            *out=(PulseVkDxAdapter){devices[i],best_family};
+            if(out_reason)*out_reason=PULSE_VK_DX_REASON_OK;
+            return VK_SUCCESS;
         }
+        best_reason=PULSE_VK_DX_REASON_NO_QUEUE;
     }
+    if(out_reason)*out_reason=best_reason;
     return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D11Device *d3d,
+                          uint32_t w,uint32_t h,PulseVkDxAdapter *out){
+    return pulse_vk_dx_find_diag(get,instance,d3d,w,h,out,NULL);
 }
 static int owner(PulseVkDxBridge *b){return b&&b->owner==GetCurrentThreadId()&&b->device;}
 VkResult pulse_vk_dx_destroy(PulseVkDxBridge *b){
@@ -137,7 +160,8 @@ static VkResult create_bridge(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkD
     r=b->GetMemoryWin32HandlePropertiesKHR(device,PULSE_VK_DX_HANDLE,shared,&props);if(r!=VK_SUCCESS)goto failed;
     uint32_t bits=props.memoryTypeBits&req.memoryTypeBits,type=0;
     if(!bits){r=VK_ERROR_INVALID_EXTERNAL_HANDLE;goto failed;}
-    while(!(bits&(1u<<type)))++type;
+    while(type<32u&&!(bits&(1u<<type)))++type;
+    if(type>=32u){r=VK_ERROR_INVALID_EXTERNAL_HANDLE;goto failed;}
     VkMemoryDedicatedAllocateInfo dedicated={.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,.image=b->image};
     VkImportMemoryWin32HandleInfoKHR import={.sType=VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
         .pNext=&dedicated,.handleType=PULSE_VK_DX_HANDLE,.handle=shared};

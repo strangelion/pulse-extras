@@ -190,7 +190,7 @@ static inline HWND pulse_surface_create_cpu_replacement(HWND old,const WCHAR *ti
         WS_POPUP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
         NULL,NULL,NULL,NULL);
 }
-static inline PulseSurfacePaint pulse_surface_begin_buffer_quality(HWND w,HDC target,int width,int height,uint32_t quality) {
+static inline PulseSurfacePaint pulse_surface_begin_buffer_motion(HWND w,HDC target,int width,int height,uint32_t quality,int animating) {
     PulseSurfacePaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
     if(width<=0||height<=0||width>4096||height>4096||!pulse_surface_cache_fits(width,height,1))return b;
     PulseSurfaceCache *c=pulse_surface_cache_get(w);
@@ -200,7 +200,7 @@ static inline PulseSurfacePaint pulse_surface_begin_buffer_quality(HWND w,HDC ta
         c->cpu_quality_seen=quality+1u;
         pulse_render_budget_reset(&c->cpu_budget);
     }
-    int scale=(int)pulse_render_cpu_samples_adaptive((uint32_t)width,(uint32_t)height,quality,GetDpiForWindow(w),c->cpu_budget);
+    int scale=(int)pulse_render_cpu_samples_motion((uint32_t)width,(uint32_t)height,quality,GetDpiForWindow(w),c->cpu_budget,animating);
     if(!scale)return b;
     int cw=(width+63)&~63,ch=(height+63)&~63;
     if(!pulse_surface_cache_fits(cw,ch,scale)){cw=width;ch=height;}
@@ -226,8 +226,11 @@ static inline PulseSurfacePaint pulse_surface_begin_buffer_quality(HWND w,HDC ta
     IntersectClipRect(b.dc,0,0,width*scale,height*scale);
     return b;
 }
+static inline PulseSurfacePaint pulse_surface_begin_buffer_quality(HWND w,HDC target,int width,int height,uint32_t quality) {
+    return pulse_surface_begin_buffer_motion(w,target,width,height,quality,0);
+}
 static inline PulseSurfacePaint pulse_surface_begin_buffer(HWND w,HDC target,int width,int height) {
-    return pulse_surface_begin_buffer_quality(w,target,width,height,0);
+    return pulse_surface_begin_buffer_motion(w,target,width,height,0,0);
 }
 static inline HFONT pulse_surface_paint_font(PulseSurfacePaint *b,HWND w,int dip) {
     if(!b->cache)return (HFONT)GetStockObject(DEFAULT_GUI_FONT);

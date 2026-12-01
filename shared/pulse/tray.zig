@@ -81,6 +81,12 @@ pub fn collectCopy(table: Table, paths: []const abi.StringView) host_mod.Error!v
     try host_mod.mapStatus(f(table.context, paths.ptr, @intCast(paths.len), 0));
 }
 
+pub fn removeItem(table: Table, item_id: u64) host_mod.Error!void {
+    if (item_id == 0) return error.Argument;
+    const f = table.remove_item orelse return error.Unavailable;
+    try host_mod.mapStatus(f(table.context, item_id));
+}
+
 test "tray rejects malformed and over-budget snapshots" {
     try std.testing.expectError(error.InvalidSnapshot, entries(null));
     var snap: raw.PulseTraySnapshot = .{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 1 };
@@ -99,4 +105,10 @@ test "tray usable entries exclude missing and in-flight" {
     };
     const snap: raw.PulseTraySnapshot = .{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = items.len, .entries = &items };
     try std.testing.expectEqual(@as(u32, 1), try countUsable(&snap));
+}
+
+test "tray removeItem validates zero ID and optional method availability" {
+    const empty: Table = .{};
+    try std.testing.expectError(error.Argument, removeItem(empty, 0));
+    try std.testing.expectError(error.Unavailable, removeItem(empty, 42));
 }

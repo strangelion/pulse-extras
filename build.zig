@@ -26,7 +26,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [56]std.Build.Module.Import = undefined,
+    all: [57]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -517,8 +517,10 @@ const Modules = struct {
             },
         });
         const sdk_peer_endpoint = b.createModule(.{ .root_source_file = b.path("shared/process/sdk_peer_endpoint.zig"), .target = target, .optimize = optimize });
+        const render_style = b.createModule(.{ .root_source_file = b.path("shared/render/style_config.zig"), .target = target, .optimize = optimize });
         var modules = Modules{ .raw = raw, .abi = abi, .host = host, .commands = commands, .context = context_mod, .ui_model = ui_model, .ui_mount = ui_mount, .diagnostics = diagnostics, .process = process_mod, .text = text_mod, .vcs_capabilities = vcs_capabilities, .vcs_identity = vcs_identity, .vcs_risk = vcs_risk, .vcs_detect = vcs_detect, .vcs_provider = vcs_provider, .vcs_cli = vcs_cli, .vcs_snapshot = vcs_snapshot, .vcs_git = vcs_git, .vcs_jj = vcs_jj, .vcs_svn = vcs_svn, .vcs_hg = vcs_hg };
         modules.all = .{
+            .{ .name = "render_style", .module = render_style },
             .{ .name = "companion_library", .module = companion_library },
             .{ .name = "secret_protection", .module = secret_protection },
             .{ .name = "companion_config", .module = companion_config },
@@ -705,6 +707,7 @@ pub fn build(b: *std.Build) void {
         "shared/pulse/dialogs_v2_compat.zig",
         "shared/pulse/ui_model.zig",
         "shared/pulse/ui_mount.zig",
+        "shared/render/style_config.zig",
     } ++ share_build.test_sources ++ shelf_build.test_sources ++ vcs_build.test_sources ++ companion_build.test_sources;
     var test_sources: std.ArrayList([]const u8) = .empty;
     test_sources.appendSlice(b.allocator, &registered_test_sources) catch @panic("OOM");
@@ -742,7 +745,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
         if (std.mem.startsWith(u8, source, "tests/share/") or std.mem.startsWith(u8, source, "shared/share/") or std.mem.startsWith(u8, source, "extensions/share/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig") or std.mem.eql(u8, source, "shared/pulse/tray.zig"))
             share_tests.dependOn(&run.step);
-        if (std.mem.startsWith(u8, source, "tests/shelf/") or std.mem.startsWith(u8, source, "shared/shelf/") or std.mem.startsWith(u8, source, "extensions/smart-shelf/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/tray.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig"))
+        if (std.mem.startsWith(u8, source, "tests/shelf/") or std.mem.startsWith(u8, source, "shared/shelf/") or std.mem.startsWith(u8, source, "extensions/smart-shelf/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.startsWith(u8, source, "shared/render/") or std.mem.eql(u8, source, "shared/pulse/tray.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig"))
             shelf_tests.dependOn(&run.step);
         const runtime = std.mem.startsWith(u8, source, "shared/runtime/") or std.mem.startsWith(u8, source, "shared/process/") or std.mem.startsWith(u8, source, "shared/security/") or std.mem.startsWith(u8, source, "shared/fs/") or std.mem.eql(u8, source, "shared/pulse/async_host.zig") or std.mem.eql(u8, source, "shared/pulse/owner_timer.zig") or std.mem.eql(u8, source, "shared/pulse/context.zig");
         if (runtime or std.mem.startsWith(u8, source, "tests/companion/") or std.mem.startsWith(u8, source, "shared/companion/") or std.mem.eql(u8, source, "extensions/companion/main.zig") or std.mem.eql(u8, source, "shared/companion_extension.zig"))

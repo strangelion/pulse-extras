@@ -94,6 +94,14 @@ static inline void pulse_window_stop_animation_timer(HWND w,UINT_PTR id) {
     RemovePropW(w,PULSE_WINDOW_TIMER_PROP);
     KillTimer(w,id);
 }
+static inline uint64_t pulse_window_now_ms(void) {
+    LARGE_INTEGER freq={0},now={0};
+    if(QueryPerformanceFrequency(&freq)&&freq.QuadPart>0&&QueryPerformanceCounter(&now)&&now.QuadPart>=0){
+        uint64_t c=(uint64_t)now.QuadPart,f=(uint64_t)freq.QuadPart;
+        return (c/f)*1000u+((c%f)*1000u)/f;
+    }
+    return (uint64_t)GetTickCount64();
+}
 static inline int pulse_window_dpi_scale(HWND w,int dip) {
     UINT dpi=GetDpiForWindow(w);
     return MulDiv(dip,(int)(dpi?dpi:96),96);
