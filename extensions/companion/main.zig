@@ -1336,6 +1336,10 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                             const input_text: []const u8 = if ((r.status & 0x20000) == 0) "未确认" else if ((r.status & 0x10000) != 0) "开启" else "关闭";
                             const input_detail = std.fmt.bufPrint(row[length..], " · 鼠标穿透：{s}", .{input_text}) catch unreachable;
                             length += input_detail.len;
+                            if ((r.status & 0x80000) != 0) {
+                                const gaze_detail = std.fmt.bufPrint(row[length..], " · 注视静态帧", .{}) catch unreachable;
+                                length += gaze_detail.len;
+                            }
                         }
                         if (report) |r| {
                             if (r.failure != 0) {

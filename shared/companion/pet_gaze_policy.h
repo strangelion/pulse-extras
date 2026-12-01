@@ -53,6 +53,17 @@ static inline int pet_gaze_observe(pet_gaze *g, uint64_t now,
     return g->direction;
 }
 
+/* When there is no recent cursor movement, no anchor calculation can
+ * affect the neutral pose. Keep the exact polling cadence and movement
+ * history; active gaze still queries real bounds, including after moves. */
+static inline int pet_gaze_stationary(pet_gaze *g,uint64_t now,int32_t x,int32_t y){
+    if(!g->seeded||now<g->suspended_until||x!=g->x||y!=g->y)return 0;
+    if(g->moved&&(now<g->moved_at||now-g->moved_at<PET_GAZE_IDLE_RESET))return 0;
+    g->direction=PET_GAZE_NONE;
+    g->next=now+PET_GAZE_INTERVAL;
+    return 1;
+}
+
 /* Screen-space bounds may have a negative origin on secondary monitors. */
 static inline int pet_gaze_observe_bounds(pet_gaze *g, uint64_t now,
     int32_t x, int32_t y, int32_t left, int32_t top, int32_t right, int32_t bottom,

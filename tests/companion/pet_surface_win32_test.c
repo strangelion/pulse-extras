@@ -5,6 +5,7 @@
 #include "../../shared/companion/pet_idle_policy.h"
 #include "../../shared/companion/pet_wardrobe_clock.h"
 #include "../../shared/companion/pet_gaze_policy.h"
+#include "../../shared/companion/pet_frame_deadline.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +109,27 @@ static int alpha_fixture(void){
 }
 
 int main(void) {
+    CHECK(pet_deadline_wait(1080,pet_frame_deadline(1000,100))==20);
+    CHECK(pet_deadline_wait(1100,pet_frame_deadline(1000,100))==0);
+    CHECK(pet_deadline_wait(1500,pet_frame_deadline(1000,100))==0);
+    CHECK(pet_deadline_wait(0,UINT64_MAX)==UINT32_MAX-1u);
+    CHECK(pet_frame_deadline(UINT64_MAX-1u,10)==UINT64_MAX);
+    pet_gaze stationary;pet_gaze_reset(&stationary);
+    CHECK(!pet_gaze_stationary(&stationary,100,0,0));
+    CHECK(pet_gaze_observe(&stationary,100,0,0,0,0)==PET_GAZE_NONE);
+    CHECK(pet_gaze_stationary(&stationary,200,0,0)&&stationary.next==300);
+    CHECK(!pet_gaze_stationary(&stationary,300,100,0));
+    CHECK(pet_gaze_observe(&stationary,300,100,0,0,0)==4);
+    CHECK(!pet_gaze_stationary(&stationary,1499,100,0));
+    CHECK(pet_gaze_stationary(&stationary,1500,100,0)&&stationary.direction==PET_GAZE_NONE);
+    CHECK(!pet_gaze_stationary(&stationary,1600,101,0));
+    pet_render_diag pose={.magic=PET_RENDER_DIAG_MAGIC};
+    pet_render_gaze_note(&pose,TRUE);
+    pet_render_note(&pose,PET_RENDER_CPU,0);
+    pet_render_input_note(&pose,FALSE);
+    CHECK((pose.status&PET_RENDER_GAZE_STATIC_FLAG)!=0);
+    pet_render_gaze_note(&pose,FALSE);
+    CHECK((pose.status&PET_RENDER_GAZE_STATIC_FLAG)==0);
     int rc = 1;
     const size_t bytes = (size_t)1536 * 2288 * 4;
     uint8_t *atlas = calloc(1, bytes);

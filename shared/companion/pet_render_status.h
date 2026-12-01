@@ -26,6 +26,7 @@ static inline LONG64 pet_gpu_error(unsigned stage,uint32_t code){
 #define PET_RENDER_INPUT_PASS_FLAG UINT32_C(0x10000)
 #define PET_RENDER_INPUT_KNOWN_FLAG UINT32_C(0x20000)
 #define PET_RENDER_BUILTIN_SHARED_FLAG UINT32_C(0x40000)
+#define PET_RENDER_GAZE_STATIC_FLAG UINT32_C(0x80000)
 static inline BOOL pet_render_shared_builtin_light(unsigned status){
     return (status&PET_RENDER_BUILTIN_SHARED_FLAG)&&(status&255u)==PET_RENDER_SHARED_LIGHT;
 }
@@ -65,13 +66,19 @@ static inline void pet_render_failure(pet_render_diag *d,unsigned stage,uint32_t
 static inline void pet_render_note(pet_render_diag *d,unsigned mode,unsigned reason){
     if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
     InterlockedIncrement64(&d->frames);
-    LONG flags=InterlockedCompareExchange(&d->status,0,0)&(PET_RENDER_INPUT_PASS_FLAG|PET_RENDER_BUILTIN_SHARED_FLAG);
+    LONG flags=InterlockedCompareExchange(&d->status,0,0)&(PET_RENDER_INPUT_PASS_FLAG|PET_RENDER_BUILTIN_SHARED_FLAG|PET_RENDER_GAZE_STATIC_FLAG);
     InterlockedExchange(&d->status,(LONG)(mode|(reason<<8)|flags|PET_RENDER_INPUT_KNOWN_FLAG));
+}
+static inline void pet_render_gaze_note(pet_render_diag *d,BOOL active){
+    if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
+    LONG status=InterlockedCompareExchange(&d->status,0,0);
+    if(active&&!(status&PET_RENDER_GAZE_STATIC_FLAG))InterlockedOr(&d->status,PET_RENDER_GAZE_STATIC_FLAG);
+    else if(!active&&(status&PET_RENDER_GAZE_STATIC_FLAG))InterlockedAnd(&d->status,~(LONG)PET_RENDER_GAZE_STATIC_FLAG);
 }
 static inline void pet_render_input_note(pet_render_diag *d,BOOL pass){
     if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
     LONG status=InterlockedCompareExchange(&d->status,0,0);
-    InterlockedExchange(&d->status,(status&(0xffff|PET_RENDER_BUILTIN_SHARED_FLAG))|PET_RENDER_INPUT_KNOWN_FLAG|
+    InterlockedExchange(&d->status,(status&(0xffff|PET_RENDER_BUILTIN_SHARED_FLAG|PET_RENDER_GAZE_STATIC_FLAG))|PET_RENDER_INPUT_KNOWN_FLAG|
         (pass?PET_RENDER_INPUT_PASS_FLAG:0));
 }
 #endif

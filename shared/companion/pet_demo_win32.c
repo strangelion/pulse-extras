@@ -7,6 +7,7 @@
 #include "pet_idle_policy.h"
 #include "pet_wardrobe_clock.h"
 #include "pet_gaze_policy.h"
+#include "pet_frame_deadline.h"
 #include "pet_crash_watch_win32.h"
 #ifdef PULSE_PET_VULKAN
 #include "pet_render_ipc.h"
@@ -1148,6 +1149,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         }
         if ((smoke && now >= smoke_end) || (stress_seconds && now >= stress_end)) break;
         if (policy_hidden) {
+            pet_render_gaze_note(render_diag,FALSE);
             /* Retire already submitted work without sampling new frames. */
             BOOL hidden_gpu_busy=FALSE;
             if(pet_surface_tick(&surface,&hidden_gpu_busy)!=PET_SURFACE_OK)goto cleanup;
@@ -1230,6 +1232,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             now = GetTickCount64();
         }
         pet_demo_sample point = {0};
+        BOOL static_gaze=FALSE;
         /* Admission follows the actual Classic presentation, not a stale
          * finite reaction code. No new opportunity during capture, reduced
          * motion or an outstanding optional animation. */
@@ -1294,7 +1297,9 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                         GetThreadDpiAwarenessContext());
                     BOOL cursor_ok = awareness == DPI_AWARENESS_PER_MONITOR_AWARE ?
                         GetPhysicalCursorPos(&mouse) : GetCursorPos(&mouse);
-                    if (cursor_ok && GetWindowRect(surface.window, &bounds))
+                    if (cursor_ok && pet_gaze_stationary(&gaze,now,mouse.x,mouse.y)) {
+                        /* Neutral stationary gaze needs no window bounds. */
+                    } else if (cursor_ok && GetWindowRect(surface.window, &bounds))
                         (void)pet_gaze_observe_bounds(&gaze, now, mouse.x, mouse.y,
                             bounds.left, bounds.top, bounds.right, bounds.bottom, gaze_x, gaze_y);
                     else {
@@ -1306,6 +1311,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                     point.row = 9u + (unsigned)gaze.direction / 8u;
                     point.column = (unsigned)gaze.direction % 8u;
                     point.wait_ms = 0; /* static cell until cursor deadline */
+                    static_gaze=TRUE;
                 }
             } else if (gaze.seeded || gaze.moved) pet_gaze_reset(&gaze);
             if (activity_displayed || point.row != last_row || point.column != last_column) {
@@ -1317,6 +1323,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 ++frames;
             }
         }
+        pet_render_gaze_note(render_diag,static_gaze);
         BOOL gpu_busy=FALSE;
         if(pet_surface_tick(&surface,&gpu_busy)!=PET_SURFACE_OK)goto cleanup;
         if (!smoke && !stress_hidden && !shown && surface.primed) {
@@ -1337,23 +1344,32 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             fflush(stderr);
             stress_ready = 1;
         }
-        DWORD wait = point.wait_ms ? point.wait_ms : INFINITE;
+        /* The sample is relative to 'now', not to the end of rendering.
+         * Subtract work already spent; expired boundaries wake immediately. */
+        const uint64_t wait_now=GetTickCount64();
+        DWORD wait = point.wait_ms ? pet_deadline_wait(wait_now,pet_frame_deadline(now,point.wait_ms)) : INFINITE;
         if(gpu_busy&&wait>8u)wait=8u;
         if (pet_gaze_eligible(version, gaze_supported && gaze_enabled, shown, reduced,
             pressed, activity != NULL, base_point.row)) {
-            uint64_t delay = gaze.next > now ? gaze.next - now : 0;
-            if (delay < wait) wait = (DWORD)delay;
+            DWORD delay = pet_deadline_wait(wait_now,gaze.next);
+            if (delay < wait) wait = delay;
         }
         if (auto_outfit) {
-            uint64_t delay = schedule_due > now ? schedule_due - now : 0;
-            if (delay < wait) wait = (DWORD)delay;
+            DWORD delay = pet_deadline_wait(wait_now,schedule_due);
+            if (delay < wait) wait = delay;
         }
         if (idle.opportunity) {
-            uint64_t delay = idle.opportunity > now ? idle.opportunity - now : 0;
-            if (delay < wait) wait = (DWORD)delay;
+            DWORD delay = pet_deadline_wait(wait_now,idle.opportunity);
+            if (delay < wait) wait = delay;
         }
-        if (smoke && (uint64_t)wait > smoke_end - now) wait = (DWORD)(smoke_end - now);
-        if (stress_seconds && (uint64_t)wait > stress_end - now) wait = (DWORD)(stress_end - now);
+        if (smoke) {
+            DWORD delay=pet_deadline_wait(wait_now,smoke_end);
+            if(delay<wait)wait=delay;
+        }
+        if (stress_seconds) {
+            DWORD delay=pet_deadline_wait(wait_now,stress_end);
+            if(delay<wait)wait=delay;
+        }
         HANDLE waits[3];
         DWORD count = 0;
         if (stop) waits[count++] = stop;
