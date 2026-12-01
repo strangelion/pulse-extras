@@ -633,6 +633,8 @@ test "import request copies bounded local path and valid metadata identity" {
 // Experimental UI admission ceiling, independent of native storage capacity.
 pub const session_limit: usize = model.max_instances;
 pub const commit_per_instance_mib: usize = model.child_commit_ceiling / (1024 * 1024);
+pub const admission_floor_mib: usize = 32;
+pub const admission_unknown: u64 = std.math.maxInt(u64);
 
 pub const RuntimeLimits = struct {
     instances: usize = 8,
@@ -715,8 +717,17 @@ pub const RuntimePolicy = struct {
         return self.effectiveWithBroker(limits, 0);
     }
 
-    /// The broker is optional; charge it only when its job is reserved.
+    /// Optimistic planning bound, not authorization: even the last
+    /// new child needs its full startup allowance. Native peaks decide.
     pub fn effectiveWithBroker(self: *const RuntimePolicy, limits: RuntimeLimits, reserved_mib: usize) usize {
+        var remaining = limits;
+        remaining.commit_mib -|= reserved_mib;
+        if (self.capture_crashes) return self.conservativeWithBroker(limits, reserved_mib);
+        if (remaining.commit_mib < commit_per_instance_mib) return 0;
+        return @min(remaining.instances, 1 + (remaining.commit_mib - commit_per_instance_mib) / admission_floor_mib);
+    }
+
+    pub fn conservativeWithBroker(self: *const RuntimePolicy, limits: RuntimeLimits, reserved_mib: usize) usize {
         var remaining = limits;
         remaining.commit_mib -|= reserved_mib;
         if (!self.capture_crashes) return remaining.effective();
@@ -980,14 +991,24 @@ pub const Session = struct {
     render_report: RenderReport = .{},
     render_sampled: u64 = 0,
     render_reserved_mib: std.atomic.Value(usize) = .init(0),
+    adaptive_admission: std.atomic.Value(bool) = .init(false),
+    admission_used: std.atomic.Value(u64) = .init(admission_unknown),
 
     pub fn set(self: *Session, phase: Phase) void {
         self.phase.store(@backingInt(phase), .release);
     }
 
     pub fn canStart(self: *const Session) bool {
-        return self.phase.load(.acquire) == @backingInt(Phase.running) and
-            self.owned.load(.acquire) < self.policy.effectiveWithBroker(self.limits, self.render_reserved_mib.load(.acquire)) and !self.plan_active.load(.acquire) and !self.pending_start.load(.acquire) and
+        const owned = self.owned.load(.acquire);
+        const used = self.admission_used.load(.acquire);
+        const adaptive = self.adaptive_admission.load(.acquire) and used != admission_unknown;
+        const budget: u64 = @as(u64, self.limits.commit_mib) * 1024 * 1024;
+        const enough = if (adaptive)
+            owned < self.limits.instances and used <= budget and model.child_commit_ceiling <= budget - used
+        else
+            owned < self.policy.conservativeWithBroker(self.limits, self.render_reserved_mib.load(.acquire));
+        return self.phase.load(.acquire) == @backingInt(Phase.running) and enough and
+            !self.plan_active.load(.acquire) and !self.pending_start.load(.acquire) and
             self.pending_stop.load(.acquire) == 0 and self.stopping_id.load(.acquire) == 0;
     }
 
@@ -1118,6 +1139,8 @@ pub const Session = struct {
         }
         self.render_sampled = 0;
         self.render_reserved_mib.store(0, .release);
+        self.adaptive_admission.store(false, .release);
+        self.admission_used.store(admission_unknown, .release);
         self.host_window_state.store(@backingInt(HostWindowState.unknown), .release);
         self.plan_active.store(false, .release);
         self.visibility_busy.store(false, .release);
@@ -1291,6 +1314,8 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
     if (session.policy.capture_crashes) {
         try owner.configureCrash();
         session.dump_stats_available.store(true, .release);
+    } else {
+        session.adaptive_admission.store(try owner.configureAdaptive(), .release);
     }
     if (canceled(context) != 0) return;
     const Buffers = struct {
@@ -1336,7 +1361,8 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
         }
         if (session.plan_cancel.load(.acquire)) session.plan_active.store(false, .release);
         const at_batch_boundary = plan_index % session.policy.batch_size == 0;
-        if (session.plan_active.load(.acquire) and (!at_batch_boundary or (all_ready and GetTickCount64() >= next_batch)) and session.pending_stop.load(.acquire) == 0 and session.stopping_id.load(.acquire) == 0 and !session.visibility_busy.load(.acquire) and session.visibility_id.load(.acquire) == 0) {
+        const admission_ready = !session.adaptive_admission.load(.acquire) or all_ready;
+        if (session.plan_active.load(.acquire) and admission_ready and (!at_batch_boundary or (all_ready and GetTickCount64() >= next_batch)) and session.pending_stop.load(.acquire) == 0 and session.stopping_id.load(.acquire) == 0 and !session.visibility_busy.load(.acquire) and session.visibility_id.load(.acquire) == 0) {
             if (session.policy.at(plan_index)) |entry| {
                 session.plan_attempted.store(plan_index + 1, .release);
                 if (launchAsset(owner, helper, helper_digest, entry.asset_id, entry.profile, sources)) |next| {
@@ -1522,6 +1548,9 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
         session.private_bytes.store(private_bytes, .release);
         const render_now = GetTickCount64();
         if (session.render_sampled == 0 or render_now - session.render_sampled >= 1000) {
+            if (session.adaptive_admission.load(.acquire)) {
+                session.admission_used.store(owner.admissionUsage() catch admission_unknown, .release);
+            }
             if (!session.render_lock.swap(true, .acquire)) {
                 owner.renderReport(&session.render_report) catch {
                     session.render_report.available = false;
@@ -1835,7 +1864,9 @@ test "minimize fallback respects manual hides and restores only policy hides" {
 test "managed crash capture is opt-in and charges the monitor budget" {
     const defaults: RuntimePolicy = .{};
     try std.testing.expectEqual(@as(usize, 8), defaults.effective(.{}));
-    try std.testing.expectEqual(@as(usize, 7), defaults.effectiveWithBroker(.{}, 128));
+    try std.testing.expectEqual(@as(usize, 8), defaults.effectiveWithBroker(.{}, 128));
+    try std.testing.expectEqual(@as(usize, 7), defaults.conservativeWithBroker(.{}, 128));
+    try std.testing.expectEqual(@as(usize, 16), defaults.effectiveWithBroker(.{ .instances = 16, .commit_mib = 1024 }, 128));
     try std.testing.expectEqual(@as(usize, 16), defaults.effectiveWithBroker(.{ .instances = 16, .commit_mib = 2176 }, 128));
     const policy = try RuntimePolicy.decode("0:4:500:2000:10000:0:0:1");
     try std.testing.expect(policy.capture_crashes and !policy.retain_history);
@@ -1844,4 +1875,23 @@ test "managed crash capture is opt-in and charges the monitor budget" {
     var encoded: [512]u8 = undefined;
     try std.testing.expectEqualStrings("0:4:500:2000:10000:0:0:1", try policy.encode(&encoded));
     try std.testing.expectError(error.InvalidPolicy, RuntimePolicy.decode("0:4:500:2000:10000:0:0:2"));
+}
+
+test "adaptive UI admission preserves startup allowance and instance limit" {
+    const session = try std.testing.allocator.create(Session);
+    defer std.testing.allocator.destroy(session);
+    session.* = .{ .limits = .{ .instances = 16, .commit_mib = 1024 } };
+    session.set(.running);
+    session.owned.store(7, .release);
+    session.render_reserved_mib.store(128, .release);
+    try std.testing.expect(!session.canStart());
+    session.adaptive_admission.store(true, .release);
+    session.admission_used.store(400 * 1024 * 1024, .release);
+    try std.testing.expect(session.canStart());
+    session.admission_used.store(897 * 1024 * 1024, .release);
+    try std.testing.expect(!session.canStart());
+    session.admission_used.store(896 * 1024 * 1024, .release);
+    try std.testing.expect(session.canStart());
+    session.owned.store(16, .release);
+    try std.testing.expect(!session.canStart());
 }

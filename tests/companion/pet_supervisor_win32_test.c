@@ -112,6 +112,19 @@ int main(void) {
     /* Two live children, one group, distinct state channels. Limit by
      * conservative memory ceiling even though count cap permits 1024. */
     options.smoke = TRUE;
+    CHECK(pet_admission_charge(FALSE,1)==PET_CHILD_COMMIT_LIMIT);
+    CHECK(pet_admission_charge(TRUE,0)==PET_CHILD_COMMIT_LIMIT);
+    CHECK(pet_admission_charge(TRUE,1)==PET_ADMISSION_MIN);
+    CHECK(pet_admission_charge(TRUE,32u*1024u*1024u)==48u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,PET_CHILD_COMMIT_LIMIT)==PET_CHILD_COMMIT_LIMIT);
+    CHECK(pet_group_open(&group, 16, PET_CHILD_COMMIT_LIMIT*8u)==PET_CHILD_OK);
+    uint64_t charged=UINT64_MAX;
+    CHECK(pet_group_budget_usage(&group,&charged)==PET_CHILD_INVALID);
+    CHECK(pet_group_enable_adaptive(&group)==PET_CHILD_OK);
+    CHECK(pet_group_budget_usage(&group,&charged)==PET_CHILD_OK&&charged==0);
+    CHECK(pet_group_crash_policy(&group,TRUE)==PET_CHILD_BUDGET_LIMIT);
+    CHECK(pet_group_admission(&group,0,UINT64_MAX)==PET_CHILD_SYSTEM_MEMORY);
+    CHECK(pet_group_close(&group)==PET_CHILD_OK);
     CHECK(pet_group_open(&group, PET_GROUP_CONFIG_MAX + 1u, PET_CHILD_COMMIT_LIMIT) == PET_CHILD_INVALID);
     CHECK(pet_group_open(&group, PET_GROUP_CONFIG_MAX, PET_CHILD_COMMIT_LIMIT) == PET_CHILD_OK);
     CHECK(group.limit == PET_GROUP_CONFIG_MAX && !group.count);
@@ -152,6 +165,33 @@ int main(void) {
     CHECK(WaitForSingleObject(group.slots[1].child.process, 5000) == WAIT_OBJECT_0);
     CHECK(pet_group_reap(&group, b, &code) == PET_CHILD_OK && group.count == 0);
     CHECK(pet_group_close(&group) == PET_CHILD_OK);
+    /* The same 256 MiB admission budget may now admit three lightweight
+       ready jobs, without increasing any individual kernel hard limit. */
+    options.smoke=FALSE;
+    CHECK(pet_group_open(&group,3,PET_CHILD_COMMIT_LIMIT*2u)==PET_CHILD_OK);
+    CHECK(pet_group_enable_adaptive(&group)==PET_CHILD_OK);
+    uint64_t adaptive_ids[3]={0};
+    for(unsigned i=0;i<3;i++){
+        CHECK(pet_group_start(&group,path,&options,&adaptive_ids[i])==PET_CHILD_OK&&adaptive_ids[i]);
+        CHECK(pet_group_publish(&group,adaptive_ids[i],PET_STATE_THINKING)==PET_CHILD_OK);
+        CHECK(pet_group_publish(&group,adaptive_ids[i],PET_STATE_TESTING)==PET_CHILD_OK);
+        CHECK(WaitForSingleObject(group.slots[i].child.ready_event,5000)==WAIT_OBJECT_0);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info={0};
+        CHECK(QueryInformationJobObject(group.slots[i].child.job,JobObjectExtendedLimitInformation,&info,sizeof(info),NULL));
+        CHECK(info.ProcessMemoryLimit==PET_CHILD_COMMIT_LIMIT&&info.JobMemoryLimit==PET_CHILD_COMMIT_LIMIT);
+        CHECK(pet_group_budget_usage(&group,&charged)==PET_CHILD_OK);
+        CHECK(charged>=(uint64_t)(i+1u)*PET_ADMISSION_MIN);
+    }
+    CHECK(pet_group_admission(&group,UINT64_MAX,UINT64_MAX)==PET_CHILD_COUNT_LIMIT);
+    for(unsigned i=0;i<3;i++)CHECK(pet_group_request_stop(&group,adaptive_ids[i])==PET_CHILD_OK);
+    CHECK(pet_group_budget_usage(&group,&charged)==PET_CHILD_OK&&charged==(uint64_t)3u*PET_CHILD_COMMIT_LIMIT);
+    for(unsigned i=0;i<3;i++){
+        CHECK(WaitForSingleObject(group.slots[i].child.process,5000)==WAIT_OBJECT_0);
+        CHECK(pet_group_reap(&group,adaptive_ids[i],&code)==PET_CHILD_OK&&code==0);
+    }
+    CHECK(pet_group_budget_usage(&group,&charged)==PET_CHILD_OK&&charged==0);
+    CHECK(pet_group_close(&group)==PET_CHILD_OK);
+    options.smoke=TRUE;
     if (argc == 3) {
         /* Actual package with static decoder from the mixed preflight. */
         options.smoke = FALSE;

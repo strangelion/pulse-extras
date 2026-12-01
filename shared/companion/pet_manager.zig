@@ -41,6 +41,14 @@ pub const Manager = struct {
         return .{ .budget = Budget.init(commit_budget), .limit = limit };
     }
 
+    /// The native adaptive gate remains responsible for real memory
+    /// admission. This ledger then reserves bounded ID slots, not commit.
+    /// Enable only on an empty manager after the native policy accepts.
+    pub fn enableAdaptiveLedger(self: *Manager) Error!void {
+        if (self.count() != 0) return error.InvalidTransition;
+        self.budget = Budget.init(@min(self.limit, max_instances) * child_commit_ceiling);
+    }
+
     pub fn count(self: *const Manager) usize {
         return self.budget.used / child_commit_ceiling;
     }
@@ -318,4 +326,18 @@ test "native binding and CPU samples distinguish missing and measured data" {
     try std.testing.expect((try m.find(a)).metrics == null);
     try m.confirmGone(a);
     try m.confirmGone(b);
+}
+
+test "adaptive ledger reserves IDs beyond the old fixed commit estimate" {
+    var m = try Manager.init(16, child_commit_ceiling * 2);
+    try m.enableAdaptiveLedger();
+    const a = try m.reserveStart(1);
+    const b = try m.reserveStart(1);
+    const c = try m.reserveStart(1);
+    try std.testing.expectEqual(@as(usize, 3), m.count());
+    try std.testing.expectError(error.InvalidTransition, m.enableAdaptiveLedger());
+    try m.confirmGone(c);
+    try m.confirmGone(b);
+    try m.confirmGone(a);
+    try std.testing.expectEqual(@as(usize, 0), m.count());
 }

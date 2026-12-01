@@ -61,6 +61,15 @@ void pet_child_abandon(pet_supervisor *owner);
 #define PET_GROUP_MAX 1024u /* Current storage capacity, not config range. */
 #define PET_GROUP_CONFIG_MAX 2147483647u
 #define PET_GROUP_MEMORY_HEADROOM (512ull * 1024ull * 1024ull)
+#define PET_ADMISSION_MIN ((SIZE_T)32u * 1024u * 1024u)
+#define PET_ADMISSION_MARGIN ((SIZE_T)16u * 1024u * 1024u)
+/* Peak commit is kernel-owned evidence, not a child-reported estimate.
+ * Unready, stopping or unmeasurable jobs retain their entire hard cap. */
+static inline SIZE_T pet_admission_charge(BOOL ready,SIZE_T peak){
+    if(!ready||!peak||peak>=PET_CHILD_COMMIT_LIMIT-PET_ADMISSION_MARGIN)return PET_CHILD_COMMIT_LIMIT;
+    SIZE_T charge=peak+PET_ADMISSION_MARGIN;
+    return charge<PET_ADMISSION_MIN?PET_ADMISSION_MIN:charge;
+}
 typedef struct {
     uint64_t id;
     pet_supervisor child;
@@ -89,8 +98,10 @@ pet_child_result pet_group_crash_policy(pet_supervisor_group *group, BOOL enable
 pet_child_result pet_group_crash_stats(pet_supervisor_group *group, uint32_t *saved, uint32_t *failed);
 
 pet_child_result pet_group_open(pet_supervisor_group *group, unsigned limit, SIZE_T commit_budget);
-/* Pure policy, using current owned count and caller-supplied system memory
- * measurements. Does not promise successful process creation. */
+pet_child_result pet_group_enable_adaptive(pet_supervisor_group *group);
+pet_child_result pet_group_budget_usage(const pet_supervisor_group *group,uint64_t *used);
+/* Worker-owned admission, using kernel job peaks in adaptive mode and
+ * caller-supplied system memory measurements. Not a hard aggregate cap. */
 pet_child_result pet_group_admission(const pet_supervisor_group *group,
     uint64_t available_physical, uint64_t available_commit);
 /* On an error, nonzero id means a possibly live child remains owned;

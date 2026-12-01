@@ -187,7 +187,7 @@ const Content = struct {
     market_toolbar: [3]ui.Node = undefined,
     visibility_frame: [3]ui.Node = undefined,
     settings_sections: [6]ui.Node = undefined,
-    render_text: [3][768]u8 = undefined,
+    render_text: [3][1024]u8 = undefined,
     render_ids: [3][64]u8 = undefined,
     settings_overview: [2]ui.Node = undefined,
     // The library's fallback can render 16 individual rows alongside
@@ -273,7 +273,7 @@ const Content = struct {
     limits_pairs: [2][2]ui.Node = undefined,
     limits_count: [16]u8 = undefined,
     limits_memory: [16]u8 = undefined,
-    limits_text: [320]u8 = undefined,
+    limits_text: [512]u8 = undefined,
     limits_id: [64]u8 = undefined,
     quarantine_heading: [160]u8 = undefined,
     quarantine_heading_id: [64]u8 = undefined,
@@ -1030,6 +1030,11 @@ fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize)
     if ((metrics.flags & 2) != 0) {
         stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nGPU 逻辑预留 {d} KiB · 呈现槽 {d}（集中 {d}） · 暂停槽 {d}", .{ metrics.gpu_reserved_bytes / 1024, metrics.active_slots, metrics.light_slots, metrics.paused_slots }) catch unreachable).len;
     }
+    const used = instance.session.admission_used.load(.acquire);
+    if (instance.session.adaptive_admission.load(.acquire) and used != library.admission_unknown) {
+        const used_mib = (used +| (1024 * 1024 - 1)) / (1024 * 1024);
+        stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\n动态准入计费 {d}/{d} MiB（含 Broker，非实际占用）· 新实例需 128 MiB；可用预算 {d} MiB", .{ used_mib, instance.runtime_limits.commit_mib, @as(u64, instance.runtime_limits.commit_mib) -| used_mib }) catch unreachable).len;
+    }
     content.children[first + 2] = changingCaption(&content.render_ids[2], "render.broker", content.render_text[2][0..stats_len]);
 }
 
@@ -1381,7 +1386,10 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
             const limits = instance.runtime_limits;
             const plain_limit = instance.runtime_policy.effective(limits);
             const shared_limit = instance.runtime_policy.effectiveWithBroker(limits, 128);
-            const limits_text = std.fmt.bufPrint(&content.limits_text, "实例上限：无共享服务 {d} / 启用共享服务 {d}；服务额外预留 128 MiB，每实例 {d} MiB。受系统可用资源限制，保存后在下次启动生效。", .{ plain_limit, shared_limit, if (instance.runtime_policy.capture_crashes) @as(usize, 256) else @as(usize, 128) }) catch unreachable;
+            const limits_text = if (instance.runtime_policy.capture_crashes)
+                std.fmt.bufPrint(&content.limits_text, "保守准入：无共享服务最多 {d} / 共享服务最多 {d}；每实例含转储监控预留 256 MiB。保存后下次启动生效。", .{ plain_limit, shared_limit }) catch unreachable
+            else
+                std.fmt.bufPrint(&content.limits_text, "动态准入估算上限：无共享服务 {d} / 共享服务 {d}。新实例预留 128 MiB，已就绪实例按内核内存峰值 + 16 MiB（32–128 MiB）计费；Broker 预留 128 MiB。每进程硬上限仍为 128 MiB。实际数量取决于采样及系统资源；保存后下次启动生效。", .{ plain_limit, shared_limit }) catch unreachable;
             content.children[5] = changingCaption(&content.limits_id, "settings.limits", limits_text);
             const editable = instance.loaded and instance.pending == 0 and !runtimeBusy(instance);
             content.limits_inputs[0] = numberField(&content.limits_pairs[0], "settings.instances", "实例上限（1–1024）", editable);
@@ -2746,6 +2754,8 @@ fn runningStateDigest(instance: *const Instance) u64 {
         s.denied.load(.acquire),
         s.working_set.load(.acquire) / 1024,
         s.private_bytes.load(.acquire) / 1024,
+        s.admission_used.load(.acquire),
+        @intFromBool(s.adaptive_admission.load(.acquire)),
         @intFromBool(s.plan_active.load(.acquire)),
         s.plan_launched.load(.acquire),
         s.plan_attempted.load(.acquire),
@@ -2801,6 +2811,8 @@ fn pollRuntime(instance: *Instance) void {
             if (instance.section == .global) {
                 var hasher = std.hash.Wyhash.init(0);
                 hasher.update(std.mem.asBytes(&instance.render_report.available));
+                const charged = instance.session.admission_used.load(.acquire);
+                hasher.update(std.mem.asBytes(&charged));
                 if (instance.render_report.available) {
                     hasher.update(std.mem.asBytes(&instance.render_report.summary));
                     hasher.update(std.mem.asBytes(&instance.render_report.metrics));

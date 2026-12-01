@@ -49,6 +49,19 @@ __declspec(dllexport) pet_child_result pulse_companion_crash_stats_v1(
     return pet_group_crash_stats(group, saved, failed);
 }
 
+/* Optional adaptive launch policy. Legacy callers retain the exact
+ * previous reservation semantics; no v2 table/storage change. */
+__declspec(dllexport) pet_child_result pulse_companion_adaptive_admission_v1(
+    pet_supervisor_group *group,SIZE_T size){
+    if(size!=sizeof(*group))return PET_CHILD_INVALID;
+    return pet_group_enable_adaptive(group);
+}
+__declspec(dllexport) pet_child_result pulse_companion_admission_usage_v1(
+    pet_supervisor_group *group,SIZE_T size,uint64_t *used){
+    if(size!=sizeof(*group))return PET_CHILD_INVALID;
+    return pet_group_budget_usage(group,used);
+}
+
 /* Optional read-only diagnostics; the v2 query table remains unchanged. */
 __declspec(dllexport) pet_child_result pulse_companion_render_summary_v1(
     pet_supervisor_group *group,SIZE_T size,pet_render_summary *out,SIZE_T out_size,

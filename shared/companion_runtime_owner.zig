@@ -155,6 +155,21 @@ pub const Owner = struct {
         self.opened = true;
     }
 
+    pub fn configureAdaptive(self: *Owner) !bool {
+        if (!self.opened) return error.OwnerUnavailable;
+        const proc = GetProcAddress(self.module, "pulse_companion_adaptive_admission_v1") orelse return false;
+        if (GetProcAddress(self.module, "pulse_companion_admission_usage_v1") == null) return false;
+        const callback: runtime.AdaptivePolicy = @ptrCast(proc);
+        try self.group.configureAdaptive(callback);
+        return true;
+    }
+
+    pub fn admissionUsage(self: *Owner) !u64 {
+        if (!self.opened) return error.OwnerUnavailable;
+        const callback: runtime.AdmissionUsage = @ptrCast(GetProcAddress(self.module, "pulse_companion_admission_usage_v1") orelse return error.MissingRenderApi);
+        return self.group.admissionUsage(callback);
+    }
+
     pub fn configureCrash(self: *Owner) !void {
         if (!self.opened) return error.OwnerUnavailable;
         const callback: runtime.CrashPolicy = @ptrCast(GetProcAddress(self.module, "pulse_companion_crash_policy_v1") orelse return error.MissingCrashApi);

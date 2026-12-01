@@ -198,6 +198,8 @@ comptime {
 }
 pub const RenderQuery = *const fn (*Native, usize, *RenderSummary, usize, [*]RenderRow, usize, usize) callconv(.c) c_int;
 pub const RenderMetricsQuery = *const fn (*Native, usize, *RenderMetrics, usize) callconv(.c) c_int;
+pub const AdaptivePolicy = *const fn (*Native, usize) callconv(.c) c_int;
+pub const AdmissionUsage = *const fn (*Native, usize, *u64) callconv(.c) c_int;
 
 pub const Group = struct {
     native: Native = undefined,
@@ -219,6 +221,20 @@ pub const Group = struct {
         self.manager = manager;
         self.cursor = 0;
         self.drain = .normal;
+    }
+
+    pub fn configureAdaptive(self: *Group, callback: AdaptivePolicy) !void {
+        const manager = try self.active();
+        if (manager.count() != 0) return error.Invalid;
+        try check(callback(&self.native, @sizeOf(Native)));
+        try manager.enableAdaptiveLedger();
+    }
+
+    pub fn admissionUsage(self: *Group, callback: AdmissionUsage) !u64 {
+        _ = try self.active();
+        var used: u64 = 0;
+        try check(callback(&self.native, @sizeOf(Native), &used));
+        return used;
     }
 
     pub fn configureCrash(self: *Group, callback: CrashPolicy) !void {

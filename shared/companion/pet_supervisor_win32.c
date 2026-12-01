@@ -17,6 +17,8 @@
 /* 0 = none, 1 = legacy singleton, 2 = group. Group identity is worker-owned. */
 static LONG live_owner = 0;
 static pet_supervisor_group *active_group = NULL;
+static BOOL adaptive_admission=FALSE;
+static uint64_t group_charge(const pet_supervisor_group *group);
 /* Private sidecars, never included in caller-owned ABI v2 storage. */
 static pet_render_diag *render_views[PET_GROUP_MAX];
 static uint64_t render_previous[PET_GROUP_MAX],render_sampled[PET_GROUP_MAX];
@@ -246,7 +248,9 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
 #ifdef PULSE_PET_BROKER
     if(group&&image_sha&&!options->smoke){
         SIZE_T per=group->capture_crashes?2*PET_CHILD_COMMIT_LIMIT:PET_CHILD_COMMIT_LIMIT;
-        if(!render_attempted&&group->count<=(group->commit_budget-PET_CHILD_COMMIT_LIMIT)/per){
+        uint64_t charged=group_charge(group); /* includes current pending child */
+        if(!render_attempted&&charged<=group->commit_budget&&
+           PET_CHILD_COMMIT_LIMIT<=group->commit_budget-charged){
             MEMORYSTATUSEX memory={0};memory.dwLength=sizeof(memory);
             uint64_t need=PET_GROUP_MEMORY_HEADROOM+per+PET_CHILD_COMMIT_LIMIT;
             if(GlobalMemoryStatusEx(&memory)&&memory.ullAvailPhys>=need&&memory.ullAvailPageFile>=need){
@@ -498,6 +502,7 @@ pet_child_result pet_group_open(pet_supervisor_group *group, unsigned limit, SIZ
     if (InterlockedCompareExchange(&live_owner, 2, 0) != 0) return PET_CHILD_BUSY;
     memset(group, 0, sizeof(*group));
     group->limit = limit; group->commit_budget = commit_budget; group->next_id = 1;
+    adaptive_admission=FALSE;
     active_group = group;
     return PET_CHILD_OK;
 }
@@ -505,7 +510,7 @@ pet_child_result pet_group_open(pet_supervisor_group *group, unsigned limit, SIZ
 pet_child_result pet_group_crash_policy(pet_supervisor_group *group, BOOL enabled) {
     if (!group || group != active_group || group->count || (enabled != FALSE && enabled != TRUE))
         return PET_CHILD_INVALID;
-    if (enabled && (group->limit > PET_CRASH_GROUP_MAX ||
+    if (enabled && (adaptive_admission || group->limit > PET_CRASH_GROUP_MAX ||
         group->commit_budget < 2 * PET_CHILD_COMMIT_LIMIT)) return PET_CHILD_BUDGET_LIMIT;
     group->capture_crashes = enabled;
     return PET_CHILD_OK;
@@ -518,17 +523,48 @@ pet_child_result pet_group_crash_stats(pet_supervisor_group *group, uint32_t *sa
     return PET_CHILD_OK;
 }
 
+/* Keep this outside caller-allocated v2 storage. All accesses occur on
+ * the serialized native owner worker. The Zig manager tracks IDs only
+ * in adaptive mode; this native gate is authoritative for launches. */
+pet_child_result pet_group_enable_adaptive(pet_supervisor_group *group){
+    if(!group||group!=active_group||group->count||group->capture_crashes)return PET_CHILD_INVALID;
+    adaptive_admission=TRUE;
+    return PET_CHILD_OK;
+}
+static uint64_t group_charge(const pet_supervisor_group *group){
+    uint64_t used=0;
+#ifdef PULSE_PET_BROKER
+    if(render_host)used+=PET_CHILD_COMMIT_LIMIT;
+#endif
+    if(!adaptive_admission||group->capture_crashes)
+        return used+(uint64_t)group->count*PET_CHILD_COMMIT_LIMIT*(group->capture_crashes?2u:1u);
+    for(unsigned i=0;i<group->limit&&i<PET_GROUP_MAX;i++){
+        const pet_group_slot *slot=&group->slots[i];
+        if(!slot->id)continue;
+        const pet_supervisor *child=&slot->child;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info={0};
+        BOOL ready=!slot->stopping&&child->job&&child->process&&child->ready_event&&
+            WaitForSingleObject(child->process,0)==WAIT_TIMEOUT&&
+            WaitForSingleObject(child->ready_event,0)==WAIT_OBJECT_0&&
+            QueryInformationJobObject(child->job,JobObjectExtendedLimitInformation,&info,sizeof(info),NULL);
+        SIZE_T peak=info.PeakProcessMemoryUsed>info.PeakJobMemoryUsed?
+            info.PeakProcessMemoryUsed:info.PeakJobMemoryUsed;
+        used+=pet_admission_charge(ready,peak);
+    }
+    return used;
+}
+pet_child_result pet_group_budget_usage(const pet_supervisor_group *group,uint64_t *used){
+    if(!group||group!=active_group||!used||!adaptive_admission)return PET_CHILD_INVALID;
+    *used=group_charge(group);return PET_CHILD_OK;
+}
 pet_child_result pet_group_admission(const pet_supervisor_group *group,
     uint64_t available_physical, uint64_t available_commit) {
     if (!group || group != active_group) return PET_CHILD_INVALID;
     if (group->count >= group->limit) return PET_CHILD_COUNT_LIMIT;
     if (group->count >= PET_GROUP_MAX) return PET_CHILD_STORAGE_LIMIT;
     SIZE_T per_instance = group->capture_crashes ? 2 * PET_CHILD_COMMIT_LIMIT : PET_CHILD_COMMIT_LIMIT;
-    SIZE_T available=group->commit_budget;
-#ifdef PULSE_PET_BROKER
-    if(render_host)available-=PET_CHILD_COMMIT_LIMIT;
-#endif
-    if (group->count >= available / per_instance) return PET_CHILD_BUDGET_LIMIT;
+    uint64_t used=group_charge(group);
+    if(used>group->commit_budget||per_instance>group->commit_budget-used)return PET_CHILD_BUDGET_LIMIT;
     /* This is a conservative launch guard, not a reservation or guarantee.
      * Other processes can change available memory immediately afterward. */
     const uint64_t need = PET_GROUP_MEMORY_HEADROOM + per_instance;
@@ -543,12 +579,10 @@ static pet_child_result group_start(pet_supervisor_group *group, const wchar_t *
     if (!group || group != active_group || !options || options->remember || (group->capture_crashes && !image_sha))
         return PET_CHILD_INVALID;
     /* Until per-instance persistence exists, reject shared registry writes. */
-    pet_child_result admission = pet_group_admission(group, UINT64_MAX, UINT64_MAX);
-    if (admission != PET_CHILD_OK) return admission;
     MEMORYSTATUSEX memory = {0};
     memory.dwLength = sizeof(memory);
     if (!GlobalMemoryStatusEx(&memory)) return PET_CHILD_OS_ERROR;
-    admission = pet_group_admission(group, memory.ullAvailPhys, memory.ullAvailPageFile);
+    pet_child_result admission = pet_group_admission(group, memory.ullAvailPhys, memory.ullAvailPageFile);
     if (admission != PET_CHILD_OK) return admission;
     if (group->next_id == UINT64_MAX) return PET_CHILD_INVALID;
     for (unsigned i = 0; i < group->limit && i < PET_GROUP_MAX; ++i) {
@@ -719,6 +753,7 @@ pet_child_result pet_group_close(pet_supervisor_group *group) {
     pet_render_host_close(&render_host);
     render_attempted=FALSE;
 #endif
+    adaptive_admission=FALSE;
     active_group = NULL;
     memset(group, 0, sizeof(*group));
     InterlockedExchange(&live_owner, 0);
