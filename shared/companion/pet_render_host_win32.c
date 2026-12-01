@@ -1,5 +1,6 @@
 #include "pet_render_host_win32.h"
 #include "../process/job_win32.h"
+#include "../process/metrics_win32.h"
 #include <stdlib.h>
 #include <wchar.h>
 struct pet_render_host {
@@ -136,4 +137,20 @@ void pet_render_host_summary(pet_render_host *h,pet_render_summary *out){
 int pet_render_host_availability(pet_render_host *h){
     if(!h||!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return -1;
     return (int)pet_render_read(&h->control->availability);
+}
+
+void pet_render_host_metrics(pet_render_host *h,pet_render_metrics *out){
+    if(!h||!out||!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return;
+    pulse_process_metrics sample={0};
+    if(pulse_process_sample(h->process,&sample)){
+        out->private_bytes=sample.private_bytes;out->working_set_bytes=sample.working_set_bytes;
+        out->flags|=PET_RENDER_METRICS_MEMORY;
+    }
+    if(pet_render_read(&h->control->metrics_ready)){
+        out->gpu_reserved_bytes=(uint64_t)InterlockedCompareExchange64(&h->control->gpu_reserved_bytes,0,0);
+        out->active_slots=(uint32_t)pet_render_read(&h->control->active_slots);
+        out->paused_slots=(uint32_t)pet_render_read(&h->control->paused_slots);
+        out->light_slots=(uint32_t)pet_render_read(&h->control->light_slots);
+        out->flags|=PET_RENDER_METRICS_GPU;
+    }
 }

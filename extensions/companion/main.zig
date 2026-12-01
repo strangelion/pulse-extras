@@ -187,7 +187,7 @@ const Content = struct {
     market_toolbar: [3]ui.Node = undefined,
     visibility_frame: [3]ui.Node = undefined,
     settings_sections: [6]ui.Node = undefined,
-    render_text: [3][384]u8 = undefined,
+    render_text: [3][768]u8 = undefined,
     render_ids: [3][64]u8 = undefined,
     settings_overview: [2]ui.Node = undefined,
     // The library's fallback can render 16 individual rows alongside
@@ -1018,8 +1018,16 @@ fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize)
         std.fmt.bufPrint(&content.render_text[1], "呈现速率：待采样 · 当前实例累计 {d} 帧；CPU 原因：禁用 {d} / 初始化 {d} / 运行 {d} / 重建 {d} / 穿透 {d}", .{ s.frames, s.forced, s.init_failed, s.runtime_failed, s.rebuild, s.input }) catch unreachable;
     content.children[first + 1] = changingCaption(&content.render_ids[1], "render.rate", rate);
     const broker = if (s.broker_active == 0) "未运行" else if (s.broker_available == 0) "运行中，GPU 未就绪" else "GPU 已就绪";
-    const stats = std.fmt.bufPrint(&content.render_text[2], "共享服务：{s} · Dispatch {d} · Sprite {d} · 缓存命中 {d} · 上传 {d}（本服务生命周期）", .{ broker, s.dispatches, s.sprites, s.hits, s.uploads }) catch unreachable;
-    content.children[first + 2] = changingCaption(&content.render_ids[2], "render.broker", stats);
+    var stats_len = (std.fmt.bufPrint(&content.render_text[2], "共享服务：{s} · Dispatch {d} · Sprite {d} · 缓存命中 {d} · 上传 {d}（本服务生命周期）", .{ broker, s.dispatches, s.sprites, s.hits, s.uploads }) catch unreachable).len;
+    const metrics = report.metrics;
+    if ((metrics.flags & 1) != 0) {
+        const private = instance.session.private_bytes.load(.acquire);
+        stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nBroker 私有内存 {d} KiB · 工作集 {d} KiB · 桌宠及 Broker 合计私有内存 {d} KiB（不含 Pulse 宿主）", .{ metrics.private_bytes / 1024, metrics.working_set_bytes / 1024, (@as(u64, private) +| metrics.private_bytes) / 1024 }) catch unreachable).len;
+    }
+    if ((metrics.flags & 2) != 0) {
+        stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nGPU 逻辑预留 {d} KiB · 呈现槽 {d}（集中 {d}） · 暂停槽 {d}", .{ metrics.gpu_reserved_bytes / 1024, metrics.active_slots, metrics.light_slots, metrics.paused_slots }) catch unreachable).len;
+    }
+    content.children[first + 2] = changingCaption(&content.render_ids[2], "render.broker", content.render_text[2][0..stats_len]);
 }
 
 fn fillSettingsSections(content: *Content) []const ui.Node {
@@ -2752,6 +2760,7 @@ fn runningStateDigest(instance: *const Instance) u64 {
     hasher.update(std.mem.asBytes(&instance.render_report.available));
     if (instance.render_report.available) {
         hasher.update(std.mem.asBytes(&instance.render_report.summary));
+        hasher.update(std.mem.asBytes(&instance.render_report.metrics));
         hasher.update(std.mem.asBytes(&instance.render_report.rows));
     }
     hasher.update(instance.running_query[0..instance.running_query_len]);
@@ -2789,7 +2798,10 @@ fn pollRuntime(instance: *Instance) void {
             if (instance.section == .global) {
                 var hasher = std.hash.Wyhash.init(0);
                 hasher.update(std.mem.asBytes(&instance.render_report.available));
-                if (instance.render_report.available) hasher.update(std.mem.asBytes(&instance.render_report.summary));
+                if (instance.render_report.available) {
+                    hasher.update(std.mem.asBytes(&instance.render_report.summary));
+                    hasher.update(std.mem.asBytes(&instance.render_report.metrics));
+                }
                 const digest = hasher.final();
                 if (digest != instance.render_digest) {
                     instance.render_digest = digest;

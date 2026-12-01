@@ -170,8 +170,18 @@ pub const RenderRow = extern struct {
     rate_x10: u32 = std.math.maxInt(u32),
     failure: u64 = 0,
 };
+pub const RenderMetrics = extern struct {
+    private_bytes: u64 = 0,
+    working_set_bytes: u64 = 0,
+    gpu_reserved_bytes: u64 = 0,
+    flags: u32 = 0,
+    active_slots: u32 = 0,
+    paused_slots: u32 = 0,
+    light_slots: u32 = 0,
+};
 pub const RenderReport = struct {
     summary: RenderSummary = .{},
+    metrics: RenderMetrics = .{},
     rows: [model.max_instances]RenderRow = @splat(.{}),
     available: bool = false,
 
@@ -184,9 +194,10 @@ pub const RenderReport = struct {
     }
 };
 comptime {
-    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 32) @compileError("render diagnostic ABI mismatch");
+    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 32 or @sizeOf(RenderMetrics) != 40) @compileError("render diagnostic ABI mismatch");
 }
 pub const RenderQuery = *const fn (*Native, usize, *RenderSummary, usize, [*]RenderRow, usize, usize) callconv(.c) c_int;
+pub const RenderMetricsQuery = *const fn (*Native, usize, *RenderMetrics, usize) callconv(.c) c_int;
 
 pub const Group = struct {
     native: Native = undefined,
@@ -213,6 +224,11 @@ pub const Group = struct {
     pub fn configureCrash(self: *Group, callback: CrashPolicy) !void {
         _ = try self.active();
         try check(callback(&self.native, @sizeOf(Native), 1));
+    }
+
+    pub fn renderMetrics(self: *Group, callback: RenderMetricsQuery, out: *RenderMetrics) !void {
+        _ = try self.active();
+        try check(callback(&self.native, @sizeOf(Native), out, @sizeOf(RenderMetrics)));
     }
 
     pub fn renderReport(self: *Group, callback: RenderQuery, out: *RenderReport) !void {

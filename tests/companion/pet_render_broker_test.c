@@ -22,6 +22,7 @@ static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned 
         L"STATIC",L"Shared presentation fixture",WS_POPUP,0,0,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,
         NULL,NULL,GetModuleHandleW(NULL),NULL);
     CHECK(window);
+    for(unsigned generation=0;generation<2;generation++){
     PulseCompPresenter p={0};CHECK(pulse_comp_attach_result(&p,comp,window)==S_OK);
     HANDLE shared=(HANDLE)(uintptr_t)InterlockedExchange64(&m->texture,0);CHECK(shared);
     CHECK(pulse_comp_bind_shared(&p,shared)==S_OK);CloseHandle(shared);
@@ -41,10 +42,25 @@ static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned 
         CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME)==PET_RENDER_FRAME);
         CHECK(SetEvent(wake));
     }
-    pulse_comp_detach(&p);comp->lpVtbl->Release(comp);DestroyWindow(window);FreeLibrary(dcomp);
+    pulse_comp_detach(&p);
+    if(generation==0){
+        InterlockedExchange(&m->cancel,PET_RENDER_RECYCLE);CHECK(SetEvent(wake));
+        ULONGLONG start=GetTickCount64();
+        while(pet_render_read(&m->state)!=PET_RENDER_PAUSED&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(pet_render_read(&m->state)==PET_RENDER_PAUSED);
+        CHECK(!pet_render_resume(m,0,PET_FRAME_HEIGHT));
+        CHECK(pet_render_resume(m,PET_FRAME_WIDTH*3u/2u,PET_FRAME_HEIGHT*3u/2u));
+        CHECK(SetWindowPos(window,NULL,0,0,(int)m->width,(int)m->height,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
+        CHECK(SetEvent(wake));start=GetTickCount64();
+        while(pet_render_read(&m->state)==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(pet_render_read(&m->state)==PET_RENDER_IDLE);
+        CHECK(m->present_mode==PET_RENDER_COMPOSITION);
+    }
+    }
+    comp->lpVtbl->Release(comp);DestroyWindow(window);FreeLibrary(dcomp);
     InterlockedExchange(&m->cancel,1);SetEvent(wake);
     UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);
-    puts("PASS: broker-owned composition chain, client without rendering device");
+    puts("PASS: broker-owned composition chain, client without rendering device, paused slot and resized rejoin");
     return 0;
 }
 static int peer(HANDLE mapping,HANDLE wake,unsigned index){
@@ -119,6 +135,15 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    /* Driver-independent IPC transition checks, even when GPU is absent. */
+    pet_render_mailbox *transition=calloc(1,sizeof(*transition));CHECK(transition);
+    transition->magic=PET_RENDER_MAGIC;transition->state=PET_RENDER_IDLE;
+    CHECK(!pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));
+    transition->state=PET_RENDER_PAUSED;transition->cancel=PET_RENDER_RECYCLE;
+    CHECK(!pet_render_resume(transition,1,1));
+    CHECK(pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));
+    CHECK(transition->state==PET_RENDER_WAIT&&transition->cancel==PET_RENDER_ACTIVE);
+    CHECK(!pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));free(transition);
     wchar_t exe[1024],cwd[1024],env[1040]=L"SystemRoot=";
     DWORD n=GetModuleFileNameW(NULL,exe,1024);CHECK(n&&n<1024);
     UINT root=GetWindowsDirectoryW(env+11,1024);CHECK(root&&root<1024);

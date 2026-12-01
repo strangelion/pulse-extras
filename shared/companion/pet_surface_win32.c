@@ -341,7 +341,10 @@ static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
     if(surface->gpu_active&&surface->gpu&&
        !pet_vk_restore_cpu(surface->gpu,surface->pixels,(size_t)surface->width*surface->height*4u))
         return PET_SURFACE_OS_ERROR;
-    if(surface->gpu)pet_vk_retire(surface->gpu);
+    if(surface->gpu){
+        if(hard)pet_vk_retire(surface->gpu);
+        else pet_vk_retire_recycle(surface->gpu);
+    }
     if(surface->gpu_active){
         if(pet_surface_replace_window(surface,FALSE)!=PET_SURFACE_OK){
             pet_render_failure(surface->render_diag,PET_GPU_STAGE_WINDOW_STYLE,GetLastError());
@@ -417,6 +420,12 @@ pet_surface_result pet_surface_tick(pet_surface *surface,BOOL *busy){
     }else{
         if(surface->gpu)(void)pet_vk_close(&surface->gpu);
         if(surface->rebuild_cell){
+            /* Do not recreate presentation resources for a hidden pet.
+               Resume the bounded rebuild deadline only once visible. */
+            if(surface->primed&&!IsWindowVisible(surface->window)){
+                surface->rebuild_deadline=0;return PET_SURFACE_OK;
+            }
+            if(!surface->rebuild_deadline)surface->rebuild_deadline=GetTickCount64()+500u;
             if(surface->gpu_disabled||GetTickCount64()>=surface->rebuild_deadline){
                 gpu_cancel_rebuild(surface);
                 surface->gpu_disabled=TRUE;

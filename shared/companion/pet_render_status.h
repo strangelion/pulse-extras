@@ -45,6 +45,14 @@ typedef struct {
 } pet_render_row;
 _Static_assert(sizeof(pet_render_row)==32,"render row v2 ABI");
 #define PET_RENDER_ROW_V1_BYTES 24u
+/* Optional service measurements, separate from the established summary ABI. */
+typedef struct {
+    uint64_t private_bytes,working_set_bytes,gpu_reserved_bytes;
+    uint32_t flags,active_slots,paused_slots,light_slots;
+} pet_render_metrics;
+_Static_assert(sizeof(pet_render_metrics)==40,"render metrics ABI");
+#define PET_RENDER_METRICS_MEMORY 1u
+#define PET_RENDER_METRICS_GPU 2u
 static inline void pet_render_failure(pet_render_diag *d,unsigned stage,uint32_t code){
     if(d&&d->magic==PET_RENDER_DIAG_MAGIC)
         InterlockedExchange64(&d->failure,pet_gpu_error(stage,code));

@@ -118,6 +118,7 @@ typedef struct {
     uint32_t handles, pid;
 } pet_group_metrics;
 SIZE_T pet_group_storage_size(void);
+pet_child_result pet_group_render_metrics(pet_supervisor_group *group,pet_render_metrics *out);
 pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render_summary *out,void *rows,SIZE_T row_size,SIZE_T capacity);
 /* First-frame acknowledgment, not ongoing visibility or liveness. */
 pet_child_result pet_group_ready(pet_supervisor_group *group, uint64_t id, BOOL *ready);

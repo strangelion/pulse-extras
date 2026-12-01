@@ -787,3 +787,12 @@ pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render
 #endif
     return PET_CHILD_OK;
 }
+
+pet_child_result pet_group_render_metrics(pet_supervisor_group *group,pet_render_metrics *out){
+    if(!group||group!=active_group||!out)return PET_CHILD_INVALID;
+    *out=(pet_render_metrics){0};
+#ifdef PULSE_PET_BROKER
+    pet_render_host_metrics(render_host,out);
+#endif
+    return PET_CHILD_OK;
+}

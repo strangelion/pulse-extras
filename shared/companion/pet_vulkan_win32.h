@@ -17,5 +17,7 @@ int pet_vk_is_shared(const pet_vk *v);
 unsigned pet_vk_render_mode(const pet_vk *v);
 int pet_vk_copy_cell(const pet_vk *v,uint8_t *cell,size_t bytes);
 void pet_vk_retire(pet_vk *v);
+/* Release light presenter and request reusable broker registration. */
+void pet_vk_retire_recycle(pet_vk *v);
 int pet_vk_close(pet_vk **v); /* 0: retry after GPU retirement */
 #endif

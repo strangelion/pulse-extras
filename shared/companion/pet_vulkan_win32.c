@@ -27,7 +27,7 @@ struct pet_vk {
     HRGN queued_region,pending_region;
     BYTE opacity;
     int queued,retiring,cached,has_cell;
-    uint8_t uploaded_cell[PET_FRAME_BYTES];
+    uint8_t *uploaded_cell; /* allocated only for independent Vulkan */
     ULONGLONG submitted_at;
     uint8_t cell[PET_FRAME_BYTES];
 };
@@ -91,8 +91,10 @@ pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbo
     pet_vk *v=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*v));
     if(!v){pet_render_failure(diag,PET_GPU_STAGE_ALLOC,ERROR_NOT_ENOUGH_MEMORY);return NULL;}
     v->diag=diag;v->window=window;v->width=width;v->height=height;
-    if(mailbox&&wake&&mailbox->magic==PET_RENDER_MAGIC&&mailbox->width==width&&mailbox->height==height&&
-       !pet_render_read(&mailbox->cancel)&&pet_render_read(&mailbox->state)!=PET_RENDER_FAILED){
+    if(mailbox&&wake&&mailbox->magic==PET_RENDER_MAGIC&&
+       pet_render_read(&mailbox->state)!=PET_RENDER_FAILED&&
+       (pet_render_read(&mailbox->cancel)==PET_RENDER_RECYCLE||
+        (!pet_render_read(&mailbox->cancel)&&mailbox->width==width&&mailbox->height==height))){
         /* Wait for the negotiated presentation mode before loading D3D.
            The lightweight path never creates a per-pet rendering device. */
         v->mailbox=mailbox;v->wake=wake;v->submitted_at=GetTickCount64();SetEvent(wake);
@@ -106,6 +108,8 @@ pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbo
         if(unused)CloseHandle(unused);
     }
     ID3D11Device *device=NULL;ID3D11DeviceContext *context=NULL;
+    v->uploaded_cell=HeapAlloc(GetProcessHeap(),0,PET_FRAME_BYTES);
+    if(!v->uploaded_cell){pet_render_failure(diag,PET_GPU_STAGE_ALLOC,ERROR_NOT_ENOUGH_MEMORY);goto failed;}
     if(open_device(v,&device,&context)!=S_OK)goto failed;
     VkResult result=pulse_vk_session_device_open(&v->group,device);
     if(result!=VK_SUCCESS){pet_render_failure(diag,PET_GPU_STAGE_LOCAL_DEVICE,(uint32_t)result);goto failed;}
@@ -145,6 +149,12 @@ static int gpu_error(pet_vk *v,unsigned stage,uint32_t code){
 static int peer_tick(pet_vk *v){
     pet_render_mailbox *m=v->mailbox;
     LONG state=pet_render_read(&m->state);
+    if(!v->peer_bound&&pet_render_read(&m->cancel)==PET_RENDER_RECYCLE&&state!=PET_RENDER_FAILED){
+        if(state==PET_RENDER_PAUSED&&pet_render_resume(m,v->width,v->height)){
+            SetEvent(v->wake);state=PET_RENDER_WAIT;
+        }
+        return GetTickCount64()-v->submitted_at>=3000u?gpu_error(v,PET_GPU_STAGE_WAIT,WAIT_TIMEOUT):0;
+    }
     if(state==PET_RENDER_FAILED||pet_render_read(&m->cancel)){
         uint64_t failure=(uint64_t)InterlockedCompareExchange64(&m->failure,0,0);
         return gpu_error(v,failure?(unsigned)(failure>>32):PET_GPU_STAGE_ADMISSION,(uint32_t)failure);
@@ -234,7 +244,7 @@ int pet_vk_copy_cell(const pet_vk *v,uint8_t *cell,size_t bytes){
     memcpy(cell,v->cell,sizeof(v->cell));return 1;
 }
 int pet_vk_busy(const pet_vk *v){return v&&(v->scene.phase||v->queued||v->peer_pending);}
-void pet_vk_retire(pet_vk *v){
+static void retire(pet_vk *v,BOOL recycle){
     if(!v||v->retiring)return;
     v->retiring=1;
     if(v->mailbox){
@@ -245,16 +255,19 @@ void pet_vk_retire(pet_vk *v){
             if(pulse_dx_peer_acquire(&v->peer,&image)==S_OK&&pulse_dx_peer_release(&v->peer,v->peer_ctx)==S_OK)
                 InterlockedCompareExchange(&v->mailbox->state,PET_RENDER_ACK,PET_RENDER_FRAME);
         }
-        InterlockedExchange(&v->mailbox->cancel,1);SetEvent(v->wake);
+        pulse_comp_detach(&v->peer_present);
         HANDLE unused=(HANDLE)(uintptr_t)InterlockedExchange64(&v->mailbox->texture,0);
         if(unused)CloseHandle(unused);
-        pulse_comp_detach(&v->peer_present);
+        InterlockedExchange(&v->mailbox->cancel,recycle&&v->light&&v->peer_bound?
+            PET_RENDER_RECYCLE:PET_RENDER_CANCEL);SetEvent(v->wake);
     }
     pulse_comp_detach(&v->scene.present.presenter);
     if(v->queued_region){DeleteObject(v->queued_region);v->queued_region=NULL;}
     if(v->pending_region){DeleteObject(v->pending_region);v->pending_region=NULL;}
     v->queued=0;
 }
+void pet_vk_retire(pet_vk *v){retire(v,FALSE);}
+void pet_vk_retire_recycle(pet_vk *v){retire(v,TRUE);}
 int pet_vk_close(pet_vk **ptr){
     if(!ptr||!*ptr)return 1;
     pet_vk *v=*ptr;
@@ -267,5 +280,6 @@ int pet_vk_close(pet_vk **ptr){
     if(v->comp)v->comp->lpVtbl->Release(v->comp);
     if(v->dcomp)FreeLibrary(v->dcomp);
     if(v->dx)FreeLibrary(v->dx);
+    if(v->uploaded_cell)HeapFree(GetProcessHeap(),0,v->uploaded_cell);
     HeapFree(GetProcessHeap(),0,v);*ptr=NULL;return 1;
 }

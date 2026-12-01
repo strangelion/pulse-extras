@@ -63,6 +63,12 @@ __declspec(dllexport) pet_child_result pulse_companion_render_summary_v2(
     return pet_group_render_summary(group,out,rows,row_size,capacity);
 }
 
+__declspec(dllexport) pet_child_result pulse_companion_render_metrics_v1(
+    pet_supervisor_group *group,SIZE_T size,pet_render_metrics *out,SIZE_T out_size){
+    if(size!=sizeof(*group)||out_size!=sizeof(*out))return PET_CHILD_INVALID;
+    return pet_group_render_metrics(group,out);
+}
+
 /* Independent versioned lease ABI; all storage belongs to the caller. */
 __declspec(dllexport) pet_private_result pulse_companion_private_open_v1(
     pet_private_root *lease, SIZE_T size, const wchar_t *parent) {

@@ -15,7 +15,7 @@ _Static_assert(PET_RENDER_SLOTS+1u<=PULSE_VK_SESSION_LIMIT,"one compute scene pl
 typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
     ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef struct {
-    HANDLE process;
+    HANDLE process,issued_handle;
     pet_render_mailbox *box;
     PulseVkPresent output;
     PulseCompChain chain;
@@ -32,7 +32,7 @@ typedef struct {
     uint8_t snapshot[PET_FRAME_BYTES];
     uint64_t clock,dispatches,sprites,hits,uploads;
     uint32_t slots[BATCH_LIMIT],x[BATCH_LIMIT],y[BATCH_LIMIT];
-    uint32_t count,width,height,phase,transfers;
+    uint32_t count,width,height,phase,transfers,collecting;
     ULONGLONG since;
 } BrokerBatch;
 static void fail_slot(BrokerSlot *s){
@@ -42,19 +42,32 @@ static void fail_slot(BrokerSlot *s){
         InterlockedExchange(&s->box->state,PET_RENDER_FAILED);
     }
 }
-static int release_slot(BrokerSlot *s,pet_render_registration *reg){
+static int release_output(BrokerSlot *s){
+    /* Only reclaim the exact handle the broker published, and only if the
+       child did not take it. Never act on arbitrary mailbox handle values. */
+    if(s->box&&s->issued_handle){
+        LONG64 expected=(LONG64)(uintptr_t)s->issued_handle;
+        if(InterlockedCompareExchange64(&s->box->texture,0,expected)==expected&&
+           WaitForSingleObject(s->process,0)==WAIT_TIMEOUT){
+            HANDLE local=NULL;
+            if(DuplicateHandle(s->process,s->issued_handle,GetCurrentProcess(),&local,0,FALSE,DUPLICATE_CLOSE_SOURCE))CloseHandle(local);
+        }
+        s->issued_handle=NULL;
+    }
     if(pulse_vk_present_close(&s->output)!=VK_SUCCESS)return 0;
     pulse_comp_chain_close(&s->chain);
+    s->copy_ready=0;s->present_since=0;
+    return 1;
+}
+static int release_slot(BrokerSlot *s,pet_render_registration *reg){
+    if(!release_output(s))return 0;
     if(s->box)UnmapViewOfFile(s->box);
     if(s->process)CloseHandle(s->process);
     ZeroMemory(s,sizeof(*s));
     reg->mapping=reg->process=0;reg->present_preference=0;
     InterlockedExchange(&reg->state,PET_RENDER_FREE);return 1;
 }
-static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
-    s->process=(HANDLE)(uintptr_t)reg->process;
-    HANDLE map=(HANDLE)(uintptr_t)reg->mapping;
-    if(map){s->box=MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(*s->box));CloseHandle(map);}
+static void admit_output(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
     if(s->box&&!ready){
         InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_ADMISSION,ERROR_NOT_SUPPORTED));
         fail_slot(s);return;
@@ -77,6 +90,7 @@ static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,
                 HRESULT hr=pulse_comp_chain_open(&s->chain,g->d3d,w,h);
                 if(hr==S_OK&&pulse_comp_chain_duplicate(&s->chain,s->process,&remote)==S_OK){
                     s->box->present_mode=PET_RENDER_COMPOSITION;
+                    s->issued_handle=remote;
                     InterlockedExchange64(&s->box->texture,(LONG64)(uintptr_t)remote);
                     InterlockedExchange(&s->box->state,PET_RENDER_IDLE);return;
                 }
@@ -97,8 +111,15 @@ static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,
         fail_slot(s);return;
     }
     s->box->adapter=luid;
+    s->issued_handle=remote;
     InterlockedExchange64(&s->box->texture,(LONG64)(uintptr_t)remote);
     InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
+}
+static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
+    s->process=(HANDLE)(uintptr_t)reg->process;
+    HANDLE map=(HANDLE)(uintptr_t)reg->mapping;
+    if(map){s->box=MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(*s->box));CloseHandle(map);}
+    admit_output(s,reg,g,ready);
 }
 static int cache_region(BrokerBatch *b,const uint8_t *rgba,uint32_t *pinned,PulseBatchRegion *region){
     /* Snapshot exactly once before comparison/upload. Never retain shared
@@ -127,6 +148,24 @@ static int batch_owns(const BrokerBatch *b,unsigned slot){
     if(!b->phase)return 0;
     for(unsigned i=0;i<b->count;i++)if(b->slots[i]==slot)return 1;
     return 0;
+}
+/* One short wait per partial batch. Do not wait for a full batch or
+ * stall a single active client. No timer or polling while idle. */
+static int batch_collect(BrokerBatch *b,BrokerSlot *slots){
+    unsigned requests=0,eligible=0;
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+        BrokerSlot *s=&slots[i];
+        if(!s->box||s->failed||!s->output.group||pet_render_read(&s->box->cancel)||
+           s->output.bridge.state!=PULSE_VK_DX_READY)continue;
+        LONG state=pet_render_read(&s->box->state);
+        if(state==PET_RENDER_REQUEST)++requests;
+        if(state==PET_RENDER_IDLE||state==PET_RENDER_REQUEST)++eligible;
+    }
+    if(!requests){b->collecting=0;return 0;}
+    if(requests<BATCH_LIMIT&&eligible>1&&!b->collecting){
+        b->collecting=1;return 1;
+    }
+    b->collecting=0;return 0;
 }
 static void batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
     PulseBatchItem items[BATCH_LIMIT];uint32_t pinned=0;
@@ -252,9 +291,20 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             if(pet_render_read(&reg->state)!=PET_RENDER_REGISTERED)continue;
             if(!s->process&&!s->box)admit(s,reg,&group,ready);
             int dead=!s->process||WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT;
-            int cancel=s->failed||!s->box||pet_render_read(&s->box->cancel);
+            LONG state=s->box?pet_render_read(&s->box->state):PET_RENDER_FAILED;
+            LONG cancel=s->box?pet_render_read(&s->box->cancel):PET_RENDER_CANCEL;
             if(batch_owns(batch,i)){if(!dead)waits[nwait++]=s->process;continue;}
-            if(dead||cancel){
+            if(!dead&&!s->failed&&cancel!=PET_RENDER_CANCEL&&state==PET_RENDER_PAUSED){
+                waits[nwait++]=s->process;continue;
+            }
+            if(!dead&&!s->failed&&cancel==PET_RENDER_RECYCLE&&s->chain.owner){
+                /* Only a bound light client can recycle. No foreign keyed
+                   mutex ownership. Batch fences have retired above. */
+                if(!release_output(s)){delay=8;waits[nwait++]=s->process;continue;}
+                InterlockedExchange(&s->box->state,PET_RENDER_PAUSED);
+                waits[nwait++]=s->process;continue;
+            }
+            if(dead||s->failed||cancel){
                 if(release_slot(s,reg))continue;
                 /* A live, cancelled consumer may still hold its texture.
                    Do not block unrelated slots or destroy ambiguous ownership. */
@@ -263,7 +313,11 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 continue;
             }
             waits[nwait++]=s->process;
-            LONG state=pet_render_read(&s->box->state);
+            if(state==PET_RENDER_WAIT&&!s->output.group){
+                admit_output(s,reg,&group,ready);
+                state=pet_render_read(&s->box->state);
+                if(state==PET_RENDER_FAILED){delay=0;continue;}
+            }
             if(state==PET_RENDER_BUSY&&s->chain.owner){
                 present_chain(s,&group,&delay);
             }else if(state==PET_RENDER_ACK){
@@ -276,8 +330,12 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             }
         }
         if(!batch->phase&&ready&&!pet_render_read(&control->shutdown)){
-            batch_submit(batch,slots,cursor);
-            if(batch->phase)delay=8;
+            if(batch_collect(batch,slots)){
+                if(delay>2u)delay=2u;
+            }else{
+                batch_submit(batch,slots,cursor);
+                if(batch->phase&&delay>8u)delay=8u;
+            }
         }
         if(pet_render_read(&control->shutdown)){
             unsigned remaining=0;
@@ -285,6 +343,18 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 if(pet_render_read(&control->slots[i].state)==PET_RENDER_REGISTERED)++remaining;
             if(!remaining&&!batch->phase)break;
         }
+        unsigned active_slots=0,paused_slots=0,light_slots=0;
+        for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+            BrokerSlot *s=&slots[i];
+            if(!s->box||s->failed)continue;
+            if(s->output.group){++active_slots;if(s->chain.owner)++light_slots;}
+            else if(pet_render_read(&s->box->state)==PET_RENDER_PAUSED)++paused_slots;
+        }
+        InterlockedExchange64(&control->gpu_reserved_bytes,(LONG64)group.reserved);
+        InterlockedExchange(&control->active_slots,(LONG)active_slots);
+        InterlockedExchange(&control->paused_slots,(LONG)paused_slots);
+        InterlockedExchange(&control->light_slots,(LONG)light_slots);
+        InterlockedExchange(&control->metrics_ready,ready?1:0);
         InterlockedExchange64(&control->dispatches,(LONG64)batch->dispatches);
         InterlockedExchange64(&control->sprites,(LONG64)batch->sprites);
         InterlockedExchange64(&control->hits,(LONG64)batch->hits);
