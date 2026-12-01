@@ -73,7 +73,17 @@ static LRESULT CALLBACK pet_window_proc(HWND window, UINT message, WPARAM wparam
     }
     pet_surface *surface = (pet_surface *)GetWindowLongPtrW(window, GWLP_USERDATA);
     if (surface && (message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE ||
-        message == WM_DPICHANGED)) surface->placement_dirty = TRUE;
+        message == WM_DPICHANGED)) {
+        surface->placement_dirty = TRUE;
+        surface->position_known = FALSE;
+    }
+    if(surface&&surface->window==window&&message==WM_WINDOWPOSCHANGED&&lparam){
+        const WINDOWPOS *position=(const WINDOWPOS *)lparam;
+        if(!(position->flags&SWP_NOMOVE)){
+            surface->position_x=position->x;surface->position_y=position->y;
+            surface->position_known=TRUE;
+        }
+    }
     /* These broadcasts can be sent directly to the window procedure,
      * not only retrieved by PeekMessage. Re-evaluate civil-time rules. */
     if (surface && (message == WM_TIMECHANGE || message == WM_SETTINGCHANGE ||
@@ -115,6 +125,7 @@ static LRESULT CALLBACK pet_window_proc(HWND window, UINT message, WPARAM wparam
          * Only a published window transfers its reservation here. */
         if (surface && surface->window == window) {
             surface->window = NULL;
+            surface->position_known=FALSE;
             pet_release(surface->resources, PET_RESOURCE_WINDOW, 1);
         }
     }
@@ -298,6 +309,7 @@ pet_surface_result pet_surface_replace_window(pet_surface *surface,BOOL composit
         SetLastError(error);return PET_SURFACE_OS_ERROR;
     }
     surface->window=replacement;
+    surface->position_known=FALSE;
     if(visible)ShowWindow(replacement,SW_SHOWNOACTIVATE);
     return PET_SURFACE_OK;
 }
@@ -316,6 +328,20 @@ static pet_surface_result present_cpu(pet_surface *surface,LONG x,LONG y,BYTE op
     return PET_SURFACE_OK;
 }
 #ifdef PULSE_PET_VULKAN
+/* Frame submission must not generate Win32 placement traffic. External
+ * moves invalidate/update the observed coordinates through WINDOWPOS. */
+static BOOL gpu_place(pet_surface *surface,LONG x,LONG y){
+    if(pet_surface_position_matches(surface,x,y))return TRUE;
+    if(!SetWindowPos(surface->window,NULL,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE))return FALSE;
+    if(!surface->position_known){
+        RECT bounds;
+        if(GetWindowRect(surface->window,&bounds)){
+            surface->position_x=bounds.left;surface->position_y=bounds.top;
+            surface->position_known=TRUE;
+        }
+    }
+    return TRUE;
+}
 static void gpu_cancel_rebuild(pet_surface *surface){
     if(surface->rebuild_cell)HeapFree(GetProcessHeap(),0,surface->rebuild_cell);
     surface->rebuild_cell=NULL;
@@ -369,8 +395,7 @@ static pet_surface_result gpu_start(pet_surface *surface,const uint8_t *atlas,
     surface->gpu_active=TRUE;
     surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake,surface->render_diag);
     if(!surface->gpu)return gpu_fallback(surface,TRUE);
-    if(!SetWindowPos(surface->window,NULL,surface->frame_x,surface->frame_y,0,0,
-       SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||
+    if(!gpu_place(surface,surface->frame_x,surface->frame_y)||
        !pet_vk_queue(surface->gpu,atlas,stride,sx,sy,surface->pixels,surface->frame_opacity))
         return gpu_fallback(surface,TRUE);
     return PET_SURFACE_OK;
@@ -579,7 +604,7 @@ static pet_surface_result present_grid(pet_surface *surface, const uint8_t *atla
     if(surface->gpu_active){
         if(!pet_vk_queue(surface->gpu,atlas,columns*PET_FRAME_WIDTH,column*PET_FRAME_WIDTH,
                row*PET_FRAME_HEIGHT,surface->pixels,opacity)||
-           !SetWindowPos(surface->window,NULL,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE))
+           !gpu_place(surface,x,y))
             return gpu_fallback(surface,TRUE);
         BOOL busy;
         return pet_surface_tick(surface,&busy);
@@ -618,8 +643,7 @@ pet_surface_result pet_surface_move(pet_surface *surface, LONG x, LONG y) {
     if (!surface->primed) return PET_SURFACE_INVALID;
 #ifdef PULSE_PET_VULKAN
     surface->frame_x=x;surface->frame_y=y;
-    if(surface->gpu_active)return SetWindowPos(surface->window,NULL,x,y,0,0,
-        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)?PET_SURFACE_OK:PET_SURFACE_OS_ERROR;
+    if(surface->gpu_active)return gpu_place(surface,x,y)?PET_SURFACE_OK:PET_SURFACE_OS_ERROR;
 #endif
     POINT position = {x, y};
     /* Position-only update: no conversion, upload, resize or activation. */

@@ -2,8 +2,9 @@
 #define PULSE_PET_STATE_WIN32_H
 #include "pet_surface_win32.h"
 
-/* Private inherited channel V1. A page-backed aligned LONG is the only
- * shared data. Upper 27 bits are a nonzero generation, low 4 bits are an
+/* Private inherited reaction channel. The first aligned LONG retains V1
+ * semantics; optional V2 policy word is a bounded group population hint.
+ * Upper 27 bits of the reaction word are a nonzero generation, low 4 bits are an
  * explicit stable reaction code. High bit is reserved. One serialized
  * writer, one reader; no pointers, strings, paths or unbounded queue.
  * The reader maps FILE_MAP_READ only. Windows aligned 32-bit reads are
@@ -17,6 +18,8 @@ enum {
     PET_STATE_INPUT_PASS = 13, PET_STATE_INPUT_RESTORE = 14
 };
 #define PET_STATE_MAX_GENERATION 0x07ffffffu
+#define PET_STATE_POLICY_WORDS 2u
+#define PET_STATE_POPULATION_MAX 128u
 
 static inline BOOL pet_state_valid(DWORD word) {
     return (word >> 4) >= 1 && (word >> 4) <= PET_STATE_MAX_GENERATION &&

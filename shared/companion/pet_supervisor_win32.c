@@ -273,12 +273,13 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     if (!stop || !DuplicateHandle(GetCurrentProcess(), stop, GetCurrentProcess(),
         &inherited[0], SYNCHRONIZE, TRUE, 0)) goto cleanup;
     mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-        sizeof(LONG), NULL);
+        PET_STATE_POLICY_WORDS*sizeof(LONG), NULL);
     event = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!mapping || !event) goto cleanup;
-    slot = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(LONG));
+    slot = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PET_STATE_POLICY_WORDS*sizeof(LONG));
     if (!slot) goto cleanup;
     InterlockedExchange(slot, 1 << 4);
+    InterlockedExchange(slot+1,group?(LONG)group->count:1);
     if (!DuplicateHandle(GetCurrentProcess(), mapping, GetCurrentProcess(),
         &inherited[1], SECTION_MAP_READ, TRUE, 0) ||
         !DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(),
@@ -361,6 +362,11 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     if(builtin_inherit){
         int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --builtin-atlas-v1 %llu",
             (unsigned long long)(uintptr_t)builtin_inherit);
+        if(appended<0||(unsigned)appended>=CMD_CAP-(unsigned)written)goto cleanup;
+        written+=appended;
+    }
+    if(group&&adaptive_admission&&image_sha&&!options->smoke){
+        int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --state-policy-v2");
         if(appended<0||(unsigned)appended>=CMD_CAP-(unsigned)written)goto cleanup;
         written+=appended;
     }
@@ -625,6 +631,14 @@ pet_child_result pet_group_budget_usage(const pet_supervisor_group *group,uint64
 #ifdef PULSE_PET_BROKER
     retire_idle_overflow(GetTickCount64());
 #endif
+    /* Serialized owner publication, no new handle or wake event. Children
+     * observe this hint at their next ordinary gaze sample. The reaction
+     * word/generation and acknowledgment are independent. */
+    for(unsigned i=0;i<PET_GROUP_MAX;i++){
+        volatile LONG *slot=group->slots[i].child.state_slot;
+        if(group->slots[i].id&&slot&&slot[1]!=(LONG)group->count)
+            InterlockedExchange(slot+1,(LONG)group->count);
+    }
     *used=group_charge(group);return PET_CHILD_OK;
 }
 pet_child_result pet_group_admission(const pet_supervisor_group *group,

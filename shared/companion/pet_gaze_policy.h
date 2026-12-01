@@ -11,6 +11,22 @@
 #define PET_GAZE_MOVEMENT_PAUSE 180u
 #define PET_GAZE_NONE (-1)
 
+/* Population hint is advisory and bounded, never a control command. */
+static inline unsigned pet_gaze_population_interval(unsigned count){
+    if(count<=8u)return 100u;
+    if(count<=32u)return 200u;
+    if(count<=64u)return 350u;
+    return 500u;
+}
+/* Stable per-process phase spreads optional gaze work rather than
+ * synchronizing hundreds of owner loops on the same tick. */
+static inline uint64_t pet_gaze_poll_after(uint64_t now,unsigned interval,uint32_t seed){
+    if(interval<=PET_GAZE_INTERVAL)return now+PET_GAZE_INTERVAL;
+    uint64_t phase=((uint64_t)seed*2654435761u)%interval;
+    uint64_t delay=interval-(now%interval+phase)%interval;
+    return now>UINT64_MAX-delay?UINT64_MAX:now+delay;
+}
+
 typedef struct {
     uint64_t next, moved_at, suspended_until;
     int32_t x, y;

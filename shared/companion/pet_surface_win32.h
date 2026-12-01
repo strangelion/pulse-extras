@@ -46,6 +46,8 @@ typedef struct {
     unsigned width, height;
     unsigned compact_atlas_rows; /* validated timed V1 only; zero = full Classic */
     BOOL placement_dirty;
+    BOOL position_known;
+    LONG position_x,position_y; /* actual HWND position, separate from desired frame */
     BOOL schedule_dirty;
     UINT_PTR menu_timer;
     HANDLE menu_stop; /* borrowed until tracking returns */
@@ -66,6 +68,10 @@ typedef struct {
     BYTE frame_opacity;
 #endif
 } pet_surface;
+
+static inline BOOL pet_surface_position_matches(const pet_surface *surface,LONG x,LONG y){
+    return surface&&surface->position_known&&surface->position_x==x&&surface->position_y==y;
+}
 
 pet_surface_result pet_surface_open(pet_surface *surface, BOOL topmost, BOOL click_through);
 pet_surface_result pet_surface_open_scaled(pet_surface *surface, BOOL topmost,
