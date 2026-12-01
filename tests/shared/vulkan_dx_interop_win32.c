@@ -53,7 +53,7 @@ static void verify_live_frames(ID3D11Device *d3d,ID3D11Texture2D *source,ID3D11T
     puts("PASS: live Vulkan publishes under advancing capture generations, rejects old crop and expired input, and resets on capture retirement");
 }
 int main(int argc,char **argv){
-    CHECK(argc==2);
+    CHECK(argc==3);
     HMODULE vk=LoadLibraryExW(L"vulkan-1.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     VkInstance instance=VK_NULL_HANDLE;
@@ -229,8 +229,45 @@ int main(int argc,char **argv){
             OK(r);CHECK(presenter.frames==1&&presenter.presenter.rooted);
             OK(pulse_vk_present_close(&presenter));CHECK(!group.clients&&!group.reserved);
             group.DestroyBuffer(group.device,frame,NULL);group.FreeMemory(group.device,fm,NULL);
-            DestroyWindow(window);comp->lpVtbl->Release(comp);
+            DestroyWindow(window);
             puts("PASS: Vulkan buffer -> DComp HWND committed (hidden fixture)");
+            /* Reopen on a fresh HWND: exercise upload, sprite compute,
+               nonblocking present, repeat without upload and pending close. */
+            window=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOOLWINDOW,L"STATIC",L"Vulkan sprite fixture",
+                WS_POPUP,0,0,64,64,NULL,NULL,NULL,NULL);
+            CHECK(window);
+            FILE *batch_shader=fopen(argv[2],"rb");CHECK(batch_shader&&fseek(batch_shader,0,SEEK_END)==0);
+            long batch_length=ftell(batch_shader);CHECK(batch_length>=20&&batch_length<=65536&&batch_length%4==0);
+            CHECK(fseek(batch_shader,0,SEEK_SET)==0);
+            uint32_t *batch_code=malloc((size_t)batch_length);
+            CHECK(batch_code&&fread(batch_code,1,(size_t)batch_length,batch_shader)==(size_t)batch_length);fclose(batch_shader);
+            PulseVkScene scene={0};
+            CHECK(pulse_vk_scene_open(&scene,&group,comp,window,64,64,2048,2048,1,batch_code,(size_t)batch_length)==VK_ERROR_INITIALIZATION_FAILED);
+            OK(pulse_vk_scene_open(&scene,&group,comp,window,64,64,16,16,1,batch_code,(size_t)batch_length));
+            free(batch_code);
+            CHECK(group.clients==2&&group.reserved>0&&pulse_vk_session_device_close(&group)==VK_NOT_READY);
+            const uint8_t rgba[16]={255,0,0,128,0,255,0,255,0,0,255,255,255,255,255,0};
+            PulseBatchRegion region={2,2,2,2};
+            OK(pulse_vk_scene_upload(&scene,region,rgba,sizeof(rgba),2,2,0,0));
+            PulseBatchItem item={.w=64,.h=64,.clip_right=64,.clip_bottom=64,
+                .u=2,.v=2,.uw=2,.vh=2,.color=0xffffffffu,.kind=PULSE_BATCH_SPRITE};
+            CHECK(pulse_vk_scene_poll(&scene)==VK_NOT_READY);
+            for(unsigned pass=0;pass<2;pass++){
+                item.color=pass?0x80ffffffu:0xffffffffu;
+                OK(pulse_vk_scene_submit(&scene,&item,1,0));
+                CHECK(pulse_vk_scene_submit(&scene,&item,1,0)==VK_NOT_READY);
+                CHECK(pulse_vk_scene_upload(&scene,region,rgba,sizeof(rgba),2,2,0,0)==VK_NOT_READY);
+                start=GetTickCount64();
+                while((r=pulse_vk_scene_poll(&scene))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+                OK(r);
+            }
+            CHECK(scene.present.frames==2&&scene.present.presenter.rooted);
+            OK(pulse_vk_scene_submit(&scene,&item,1,0));
+            start=GetTickCount64();
+            while((r=pulse_vk_scene_close(&scene))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+            OK(r);CHECK(!group.clients&&!group.reserved);
+            DestroyWindow(window);comp->lpVtbl->Release(comp);
+            puts("PASS: RGBA sprite -> Vulkan batch -> DComp HWND, cached second frame and pending close");
         }else puts("SKIP: DirectComposition unavailable");
         if(dxgi)dxgi->lpVtbl->Release(dxgi);
         FreeLibrary(dcomp);

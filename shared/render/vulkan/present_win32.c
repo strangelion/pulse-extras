@@ -1,4 +1,5 @@
 #include "present_win32.h"
+#include <string.h>
 static int owner(const PulseVkPresent *p){
     return p&&p->group&&p->group->device&&p->group->owner==GetCurrentThreadId();
 }
@@ -52,4 +53,129 @@ VkResult pulse_vk_present_close(PulseVkPresent *p){
     pulse_comp_detach(&p->presenter);
     VkResult r=pulse_vk_dx_destroy(&p->bridge);if(r!=VK_SUCCESS)return r;
     p->group->reserved-=p->reserved;--p->group->clients;*p=(PulseVkPresent){0};return VK_SUCCESS;
+}
+
+static int scene_owner(const PulseVkScene *s){
+    return s&&s->group&&s->group->device&&s->group->owner==GetCurrentThreadId();
+}
+static int scene_dims(uint32_t w,uint32_t h){
+    return w&&h&&w<=2048u&&h<=2048u&&(uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS;
+}
+static VkResult scene_buffer(PulseVkScene *s,unsigned i,VkDeviceSize bytes,int upload,
+    PFN_vkMapMemory map){
+    PulseVkDxDevice *g=s->group;PulseVkSceneBuffer *b=&s->buffers[i];
+    b->bytes=bytes;
+    VkBufferCreateInfo bi={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=bytes,
+        .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|(upload?0u:VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+        .sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+    VkResult r=g->CreateBuffer(g->device,&bi,NULL,&b->buffer);if(r!=VK_SUCCESS)return r;
+    VkMemoryRequirements req;g->GetBufferMemoryRequirements(g->device,b->buffer,&req);
+    if(!req.size||g->reserved>PULSE_VK_SESSION_BUDGET||
+       req.size>PULSE_VK_SESSION_BUDGET-g->reserved)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    VkMemoryPropertyFlags flags=upload?(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    uint32_t type=UINT32_MAX;
+    for(uint32_t j=0;j<g->memory.memoryTypeCount;j++)
+        if((req.memoryTypeBits&(1u<<j))&&(g->memory.memoryTypes[j].propertyFlags&flags)==flags){type=j;break;}
+    if(type==UINT32_MAX)return VK_ERROR_FEATURE_NOT_PRESENT;
+    VkMemoryAllocateInfo mi={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=req.size,.memoryTypeIndex=type};
+    r=g->AllocateMemory(g->device,&mi,NULL,&b->memory);if(r!=VK_SUCCESS)return r;
+    g->reserved+=req.size;s->reserved+=req.size;
+    r=g->BindBufferMemory(g->device,b->buffer,b->memory,0);if(r!=VK_SUCCESS)return r;
+    if(upload){
+        r=map(g->device,b->memory,0,bytes,0,&b->mapped);if(r!=VK_SUCCESS)return r;
+        memset(b->mapped,0,(size_t)bytes);
+    }
+    return VK_SUCCESS;
+}
+VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
+    HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
+    const uint32_t *spirv,size_t bytes){
+    if(!s||s->group||!g||!g->device||g->owner!=GetCurrentThreadId()||
+       !scene_dims(w,h)||!scene_dims(aw,ah)||!max_items||max_items>PULSE_BATCH_MAX_ITEMS)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    uint32_t tiles=((w+7u)/8u)*((h+7u)/8u);
+    if(tiles>PULSE_BATCH_MAX_TILES)return VK_ERROR_INITIALIZATION_FAILED;
+    if(g->clients>=PULSE_VK_SESSION_LIMIT-1u)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    PFN_vkMapMemory map=(PFN_vkMapMemory)g->get(g->device,"vkMapMemory");
+    PFN_vkUnmapMemory unmap=(PFN_vkUnmapMemory)g->get(g->device,"vkUnmapMemory");
+    if(!map||!unmap)return VK_ERROR_FEATURE_NOT_PRESENT;
+    s->group=g;++g->clients;s->unmap=unmap;
+    s->width=w;s->height=h;s->aw=aw;s->ah=ah;s->max_items=max_items;s->tiles=tiles;
+    uint64_t refs=(uint64_t)tiles*max_items;
+    if(refs>PULSE_BATCH_MAX_REFS)refs=PULSE_BATCH_MAX_REFS;
+    s->bin_words=tiles+1u+(uint32_t)refs;
+    VkResult r=VK_ERROR_OUT_OF_HOST_MEMORY;
+    s->scratch=HeapAlloc(GetProcessHeap(),0,(size_t)tiles*sizeof(uint32_t));
+    if(!s->scratch)goto failed;
+    r=scene_buffer(s,0,(VkDeviceSize)aw*ah*4u,1,map);if(r!=VK_SUCCESS)goto failed;
+    r=scene_buffer(s,1,(VkDeviceSize)max_items*sizeof(PulseBatchItem),1,map);if(r!=VK_SUCCESS)goto failed;
+    r=scene_buffer(s,2,(VkDeviceSize)s->bin_words*4u,1,map);if(r!=VK_SUCCESS)goto failed;
+    r=scene_buffer(s,3,(VkDeviceSize)w*h*4u,0,map);if(r!=VK_SUCCESS)goto failed;
+    r=pulse_vk_batch_create(&s->batch,g->get,g->device,g->queue,g->family,spirv,bytes);
+    if(r!=VK_SUCCESS)goto failed;
+    r=pulse_vk_present_open(&s->present,g,comp,window,w,h);if(r!=VK_SUCCESS)goto failed;
+    return VK_SUCCESS;
+failed:
+    (void)pulse_vk_scene_close(s);return r;
+}
+VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
+    const uint8_t *rgba,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy){
+    if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
+    if(s->failed)return VK_ERROR_DEVICE_LOST;
+    if(s->phase)return VK_NOT_READY;
+    return pulse_batch_atlas_rgba(s->buffers[0].mapped,(size_t)s->aw*s->ah,s->aw,s->ah,
+        region,rgba,bytes,stride,rows,sx,sy)?VK_SUCCESS:VK_ERROR_INITIALIZATION_FAILED;
+}
+VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint32_t count,uint32_t clear){
+    if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
+    if(s->failed)return VK_ERROR_DEVICE_LOST;
+    if(s->phase)return VK_NOT_READY;
+    if(count>s->max_items||(!items&&count))return VK_ERROR_INITIALIZATION_FAILED;
+    PulseBatchConfig cfg={s->width,s->height,s->aw,s->ah,count,(s->width+7u)/8u,(s->height+7u)/8u,clear};
+    PulseVkSceneBuffer *b=s->buffers;
+    if(count)memmove(b[1].mapped,items,(size_t)count*sizeof(*items));
+    uint32_t words=pulse_batch_build(cfg,b[1].mapped,b[2].mapped,s->bin_words,s->scratch,s->tiles);
+    if(!words)return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r=pulse_vk_batch_submit(&s->batch,cfg,words,b[0].buffer,b[0].bytes,
+        b[1].buffer,b[1].bytes,b[2].buffer,b[2].bytes,b[3].buffer,b[3].bytes);
+    if(r==VK_SUCCESS)s->phase=1;
+    else if(r==VK_ERROR_DEVICE_LOST)s->failed=1;
+    return r;
+}
+VkResult pulse_vk_scene_poll(PulseVkScene *s){
+    if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
+    if(s->failed)return VK_ERROR_DEVICE_LOST;
+    if(!s->phase)return VK_NOT_READY;
+    VkResult r;
+    if(s->phase==1){
+        r=pulse_vk_compute_poll(&s->batch);if(r!=VK_SUCCESS)goto result;
+        r=pulse_vk_present_submit(&s->present,s->buffers[3].buffer,s->buffers[3].bytes);
+        if(r!=VK_SUCCESS)goto result;
+        s->phase=2;
+    }
+    r=pulse_vk_present_poll(&s->present);
+    if(r==VK_SUCCESS)s->phase=0;
+result:
+    if(r!=VK_SUCCESS&&r!=VK_NOT_READY)s->failed=1;
+    return r;
+}
+VkResult pulse_vk_scene_close(PulseVkScene *s){
+    if(!s)return VK_ERROR_INITIALIZATION_FAILED;
+    if(!s->group)return VK_SUCCESS;
+    if(!scene_owner(s))return VK_ERROR_INITIALIZATION_FAILED;
+    s->closing=1;
+    if(s->batch.pending)(void)pulse_vk_compute_poll(&s->batch);
+    if(s->batch.pending)return VK_NOT_READY;
+    VkResult r=pulse_vk_present_close(&s->present);if(r!=VK_SUCCESS)return r;
+    r=pulse_vk_compute_destroy(&s->batch);if(r!=VK_SUCCESS)return r;
+    PulseVkDxDevice *g=s->group;
+    for(unsigned i=0;i<4;i++){
+        PulseVkSceneBuffer *b=&s->buffers[i];
+        if(b->mapped)s->unmap(g->device,b->memory);
+        if(b->buffer)g->DestroyBuffer(g->device,b->buffer,NULL);
+        if(b->memory)g->FreeMemory(g->device,b->memory,NULL);
+    }
+    if(s->scratch)HeapFree(GetProcessHeap(),0,s->scratch);
+    g->reserved-=s->reserved;--g->clients;*s=(PulseVkScene){0};return VK_SUCCESS;
 }

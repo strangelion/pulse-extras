@@ -7,6 +7,7 @@
 #ifndef PULSE_VK_PRESENT_WIN32_H
 #define PULSE_VK_PRESENT_WIN32_H
 #include "session_win32.h"
+#include "batch2d.h"
 #include "../composition_win32.h"
 typedef struct {
     PulseVkDxDevice *group;
@@ -22,4 +23,37 @@ VkResult pulse_vk_present_submit(PulseVkPresent *p,VkBuffer source,VkDeviceSize 
  * Failure means caller must use existing D3D/CPU path. */
 VkResult pulse_vk_present_poll(PulseVkPresent *p);
 VkResult pulse_vk_present_close(PulseVkPresent *p);
+
+/* Bounded one-page batch-to-HWND session. Uploads are host-coherent;
+ * output is device-local and is never mapped. The device and comp are
+ * borrowed; keep them alive and serialize queue/context on owner thread.
+ * One frame in flight; callers upload only changed regions while idle.
+ * Independent of Companion policy, input, window ownership and IPC. */
+typedef struct {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    VkDeviceSize bytes;
+    void *mapped;
+} PulseVkSceneBuffer;
+typedef struct {
+    PulseVkDxDevice *group;
+    PulseVkPresent present;
+    PulseVkBatch batch;
+    PulseVkSceneBuffer buffers[4];
+    PFN_vkUnmapMemory unmap;
+    uint32_t *scratch;
+    uint64_t reserved;
+    uint32_t width,height,aw,ah,max_items,bin_words,tiles;
+    uint32_t phase,closing,failed;
+} PulseVkScene;
+VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
+    HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
+    const uint32_t *spirv,size_t bytes);
+VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
+    const uint8_t *rgba,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy);
+VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint32_t count,uint32_t clear);
+/* VK_SUCCESS only after a frame has been presented; idle -> NOT_READY. */
+VkResult pulse_vk_scene_poll(PulseVkScene *s);
+/* Nonblocking retirement. Repeat until SUCCESS before releasing group. */
+VkResult pulse_vk_scene_close(PulseVkScene *s);
 #endif

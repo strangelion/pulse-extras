@@ -119,5 +119,5 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: |
-          & zig-out/vulkan/dx-interop.exe zig-out/vulkan/lens.spv
+          & zig-out/vulkan/dx-interop.exe zig-out/vulkan/lens.spv zig-out/vulkan/batch2d.spv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
