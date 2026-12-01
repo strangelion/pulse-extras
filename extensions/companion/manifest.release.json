@@ -6,5 +6,32 @@
   "resources": [
     "settings.own",
     "context.read"
-  ]
+  ],
+  "showcase": {
+    "icon": "companion-logo",
+    "iconColor": "#A77550"
+  },
+  "contributes": {
+    "icons": [
+      {
+        "id": "companion-logo",
+        "viewBox": 24,
+        "layers": [
+          {
+            "path": "M4 12 L4 4 L9 8 C11 7 13 7 15 8 L20 4 L20 12 C23 22 1 22 4 12 Z M10.5 15 L12 16.5 L13.5 15",
+            "stroke": true,
+            "fill": false,
+            "color": "inherit",
+            "strokeWidth": 1.65
+          },
+          {
+            "path": "M7.4 12.5 A1.1 1.1 0 1 0 9.6 12.5 A1.1 1.1 0 1 0 7.4 12.5 Z M14.4 12.5 A1.1 1.1 0 1 0 16.6 12.5 A1.1 1.1 0 1 0 14.4 12.5 Z",
+            "stroke": false,
+            "fill": true,
+            "color": "inherit"
+          }
+        ]
+      }
+    ]
+  }
 }

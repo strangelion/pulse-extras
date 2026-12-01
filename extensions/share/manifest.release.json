@@ -5,5 +5,26 @@
   "resources": [
     "context.read",
     "settings.own"
-  ]
+  ],
+  "showcase": {
+    "icon": "share-logo",
+    "iconColor": "#507FA7"
+  },
+  "contributes": {
+    "icons": [
+      {
+        "id": "share-logo",
+        "viewBox": 24,
+        "layers": [
+          {
+            "path": "M3 10 L21 3 L14 21 L10 14 Z M10 14 L21 3",
+            "stroke": true,
+            "fill": false,
+            "color": "inherit",
+            "strokeWidth": 1.65
+          }
+        ]
+      }
+    ]
+  }
 }

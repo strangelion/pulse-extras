@@ -7,5 +7,26 @@
     "context.read",
     "files.readDirectory",
     "files.open"
-  ]
+  ],
+  "showcase": {
+    "icon": "vcs-logo",
+    "iconColor": "#488D74"
+  },
+  "contributes": {
+    "icons": [
+      {
+        "id": "vcs-logo",
+        "viewBox": 24,
+        "layers": [
+          {
+            "path": "M3.7 5 A2.3 2.3 0 1 0 8.3 5 A2.3 2.3 0 1 0 3.7 5 Z M3.7 19 A2.3 2.3 0 1 0 8.3 19 A2.3 2.3 0 1 0 3.7 19 Z M15.7 5 A2.3 2.3 0 1 0 20.3 5 A2.3 2.3 0 1 0 15.7 5 Z M6 7.3 V16.7 M18 7.3 V9 C18 14 6 10 6 16.7",
+            "stroke": true,
+            "fill": false,
+            "color": "inherit",
+            "strokeWidth": 1.65
+          }
+        ]
+      }
+    ]
+  }
 }

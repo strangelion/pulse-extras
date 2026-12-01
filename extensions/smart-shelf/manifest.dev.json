@@ -5,5 +5,33 @@
   "resources": [
     "context.read",
     "settings.own"
-  ]
+  ],
+  "showcase": {
+    "icon": "smart-shelf-logo",
+    "iconColor": "#8469B0"
+  },
+  "contributes": {
+    "icons": [
+      {
+        "id": "smart-shelf-logo",
+        "viewBox": 24,
+        "layers": [
+          {
+            "path": "M8 10 H4 L2.5 19 C2.3 20 3 21 4 21 H20 C21 21 21.7 20 21.5 19 L20 10 H16 M3.5 14 H8 L10 17 H14 L16 14 H20.5",
+            "stroke": true,
+            "fill": false,
+            "color": "inherit",
+            "strokeWidth": 1.65
+          },
+          {
+            "path": "M12 2 L13.3 5.7 L17 7 L13.3 8.3 L12 12 L10.7 8.3 L7 7 L10.7 5.7 Z",
+            "stroke": true,
+            "fill": false,
+            "color": "inherit",
+            "strokeWidth": 1.65
+          }
+        ]
+      }
+    ]
+  }
 }
