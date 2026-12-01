@@ -221,19 +221,22 @@ static PulseStatus inspect(Fixture *f, const PulseUiModelTree *t) {
     f->global = same(root->children.data[1].id, "global");
     f->enabled_less = f->enabled_more = 0;
     if (f->global) {
-        REQUIRE(root->children.count == 5);
+        REQUIRE(root->children.count == 6);
         const PulseUiModelNode *overview = root->children.data + 2;
         REQUIRE(overview->type == PULSE_UI_MODEL_GRID && overview->columns.present && overview->columns.value == 2);
         REQUIRE(overview->children.present && overview->children.data && overview->children.count == 2);
         const PulseUiModelNode *groups[] = { overview->children.data, overview->children.data + 1,
-                                            root->children.data + 3, root->children.data + 4 };
-        static const char *group_ids[] = { "settings.download", "settings.runtime", "settings.policy", "settings.diagnostics-group" };
-        for (unsigned i = 0; i < 4; ++i) {
+                                            root->children.data + 3, root->children.data + 4,
+                                            root->children.data + 5 };
+        static const char *group_ids[] = { "settings.download", "settings.runtime", "settings.policy",
+                                           "settings.render", "settings.diagnostics-group" };
+        static const unsigned group_counts[] = { 3, 3, 3, 4, 2 };
+        for (unsigned i = 0; i < 5; ++i) {
             const PulseUiModelNode *group = groups[i];
             REQUIRE(group->type == PULSE_UI_MODEL_GROUP && group->bordered.present && group->bordered.value);
             REQUIRE(same(group->id, group_ids[i]));
             REQUIRE(group->children.present && group->children.data);
-            REQUIRE(group->children.count == (i == 3 ? 2u : 3u));
+            REQUIRE(group->children.count == group_counts[i]);
         }
         REQUIRE(same(groups[1]->children.data[2].command.value, commands[52]));
         REQUIRE(t->state_count == 30);
@@ -252,7 +255,11 @@ static PulseStatus inspect(Fixture *f, const PulseUiModelTree *t) {
         REQUIRE(same(policy[1].state.value, "settings.runtime-policy"));
         REQUIRE(policy[2].children.data && policy[2].children.count == 3);
         REQUIRE(same(policy[2].children.data[0].command.value, commands[80]));
-        REQUIRE(same(groups[3]->children.data[0].command.value, commands[87]));
+        const PulseUiModelNode *render = groups[3]->children.data;
+        REQUIRE(same(render[0].id, "settings.render-policy"));
+        for (unsigned i = 0; i < 4; ++i)
+            REQUIRE(render[i].text.present && render[i].text.value.data && render[i].text.value.length);
+        REQUIRE(same(groups[4]->children.data[0].command.value, commands[87]));
         const PulseUiModelNode *toolbar = groups[0]->children.data + 2;
         REQUIRE(toolbar->children.present && toolbar->children.count == 3 && toolbar->children.data);
         const PulseUiModelNode *less = toolbar->children.data + 1, *more = less + 1;
@@ -262,7 +269,7 @@ static PulseStatus inspect(Fixture *f, const PulseUiModelTree *t) {
         f->enabled_more = (int)more->enabled.value;
     }
     if (same(root->children.data[1].id, "running")) {
-        REQUIRE(root->children.count >= 6 && root->children.count <= 25);
+        REQUIRE(root->children.count >= 6 && root->children.count <= 28);
         const PulseUiModelNode *search = root->children.data + 4;
         REQUIRE(search->type == PULSE_UI_MODEL_TEXT_INPUT && same(search->state.value, "running.query"));
         const PulseUiModelNode *toolbar = root->children.data + 3;
@@ -273,7 +280,7 @@ static PulseStatus inspect(Fixture *f, const PulseUiModelTree *t) {
         f->two_ready = 0;
         f->running_rows = 0;
         f->only_second = 0;
-        for (unsigned n = 9; n < root->children.count; ++n) {
+        for (unsigned n = 12; n < root->children.count; ++n) {
             const PulseUiModelNode *row = root->children.data + n;
             if (!row->id.data || row->id.length < 9 || memcmp(row->id.data, "instance-", 9)) continue;
             ++f->running_rows;
@@ -285,6 +292,11 @@ static PulseStatus inspect(Fixture *f, const PulseUiModelTree *t) {
         }
         f->only_second = f->only_second && f->running_rows == 1;
         if (root->children.count >= 7) {
+            REQUIRE(root->children.count >= 10);
+            for (unsigned i = 7; i < 10; ++i) {
+                const PulseUiModelNode *render = root->children.data + i;
+                REQUIRE(render->text.present && render->text.value.data && render->text.value.length);
+            }
             const PulseStringView text = root->children.data[6].text.value;
             const char *prefix = "首帧已确认";
             const char *two = "首帧已确认 · 运行 2/2";
