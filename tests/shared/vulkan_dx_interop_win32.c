@@ -135,6 +135,56 @@ int main(int argc,char **argv){
         ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
     }
     puts("PASS: same-LUID BGRA8 external memory, Vulkan buffer-to-image copy, keyed mutex 0->1->0, two D3D readbacks");
+    /* Simulate broker/client GPU ownership with two independent D3D
+       devices. A real process transfer uses the identical NT handle
+       primitive with an authenticated process handle. */
+    ID3D11Device *peer_device=NULL;ID3D11DeviceContext *peer_ctx=NULL;
+    CHECK(SUCCEEDED(create_d3d(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        NULL,0,D3D11_SDK_VERSION,&peer_device,NULL,&peer_ctx))&&peer_device&&peer_ctx);
+    PulseVkDxBridge exported={0};
+    OK(pulse_vk_dx_create_export(&exported,dp,device,queue,adapter.family,d3d,64,64));
+    HANDLE peer_handle=NULL;LUID peer_luid={0};
+    CHECK(pulse_vk_dx_duplicate_output(&exported,GetCurrentProcess(),&peer_handle,&peer_luid)==S_OK&&peer_handle);
+    PulseDxPeerOutput peer={0};
+    LUID wrong_luid=peer_luid;wrong_luid.LowPart^=1u;
+    CHECK(pulse_dx_peer_open(&peer,peer_device,peer_handle,wrong_luid,64,64)==E_INVALIDARG&&!peer.owner);
+    CHECK(pulse_dx_peer_open(&peer,peer_device,peer_handle,peer_luid,63,64)==E_INVALIDARG&&!peer.owner);
+    CHECK(pulse_dx_peer_open(&peer,peer_device,peer_handle,peer_luid,64,64)==S_OK);
+    CloseHandle(peer_handle);
+    ID3D11Texture2D *peer_read=NULL,*peer_image=NULL;
+    CHECK(SUCCEEDED(peer_device->lpVtbl->CreateTexture2D(peer_device,&staging,NULL,&peer_read)));
+    CHECK(pulse_vk_dx_reclaim_output(&exported)==VK_NOT_READY);
+    for(unsigned pass=0;pass<2;pass++){
+        uint32_t pattern=pass?0x80112233u:0xff778899u;
+        for(unsigned i=0;i<64u*64u;i++)((uint32_t *)mapped)[i]=pattern^(i&255u);
+        OK(pulse_vk_dx_submit(&exported,source,bi.size));
+        ULONGLONG start=GetTickCount64();
+        while((r=pulse_vk_dx_poll(&exported))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+        OK(r);
+        CHECK(pulse_vk_dx_reclaim_output(&exported)==VK_NOT_READY);
+        CHECK(pulse_vk_dx_destroy(&exported)==VK_NOT_READY);
+        CHECK(pulse_vk_dx_acquire(&exported,&peer_image)==E_UNEXPECTED&&!peer_image);
+        CHECK(pulse_dx_peer_acquire(&peer,&peer_image)==S_OK&&peer_image);
+        CHECK(pulse_dx_peer_close(&peer)==E_PENDING);
+        CHECK(pulse_dx_peer_release(&peer,ctx)==E_INVALIDARG);
+        peer_ctx->lpVtbl->CopyResource(peer_ctx,(ID3D11Resource *)peer_read,(ID3D11Resource *)peer_image);
+        CHECK(pulse_dx_peer_release(&peer,peer_ctx)==S_OK);
+        start=GetTickCount64();
+        while((r=pulse_vk_dx_reclaim_output(&exported))==VK_NOT_READY&&GetTickCount64()-start<5000)Sleep(1);
+        OK(r);
+        D3D11_MAPPED_SUBRESOURCE map={0};
+        CHECK(SUCCEEDED(peer_ctx->lpVtbl->Map(peer_ctx,(ID3D11Resource *)peer_read,0,D3D11_MAP_READ,0,&map)));
+        for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++){
+            const uint32_t *row=(const uint32_t *)((const unsigned char *)map.pData+y*map.RowPitch);
+            CHECK(row[x]==(pattern^((y*64u+x)&255u)));
+        }
+        peer_ctx->lpVtbl->Unmap(peer_ctx,(ID3D11Resource *)peer_read,0);
+    }
+    CHECK(pulse_dx_peer_close(&peer)==S_OK);
+    OK(pulse_vk_dx_destroy(&exported));
+    peer_read->lpVtbl->Release(peer_read);
+    peer_ctx->lpVtbl->Release(peer_ctx);peer_device->lpVtbl->Release(peer_device);
+    puts("PASS: exported Vulkan output, distinct D3D device, two frames and keyed-mutex reclamation");
     /* Exercise actual HWND presenter on compatible hardware. The
        original group owns a separate instance; use its queue below. */
     read->lpVtbl->Release(read);OK(pulse_vk_dx_destroy(&b));

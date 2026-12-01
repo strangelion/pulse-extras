@@ -41,6 +41,7 @@ typedef struct {
     PulseVkDxDirection direction;
     ID3D11Texture2D *texture;
     IDXGIKeyedMutex *mutex;
+    HANDLE export_handle; /* only explicit exported output bridges */
     VkImage image;
     VkDeviceMemory memory;
     VkCommandPool pool;
@@ -76,4 +77,32 @@ HRESULT pulse_vk_dx_acquire(PulseVkDxBridge *b,ID3D11Texture2D **texture);
 HRESULT pulse_vk_dx_release(PulseVkDxBridge *b);
 /* Refuse destruction while Vulkan is pending or D3D holds the mutex. */
 VkResult pulse_vk_dx_destroy(PulseVkDxBridge *b);
+
+/* Broker output: create an anonymous shared NT handle once. Duplicate
+ * only into an independently authenticated, caller-owned process handle
+ * with PROCESS_DUP_HANDLE (never a PID supplied by IPC). The returned
+ * handle belongs to that process; the receiver closes it after open.
+ * Exactly one trusted consumer; no local acquire on an exported bridge.
+ * No handle, pointer or HWND validation substitutes for peer identity. */
+VkResult pulse_vk_dx_create_export(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,
+    VkDevice device,VkQueue queue,uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h);
+HRESULT pulse_vk_dx_duplicate_output(PulseVkDxBridge *b,HANDLE authorized_process,HANDLE *remote_handle,LUID *adapter);
+/* After the remote reader releases key 0, reclaim without blocking.
+ * Before remote consumption, key 0 must remain unavailable. */
+VkResult pulse_vk_dx_reclaim_output(PulseVkDxBridge *b);
+
+/* Consumer on its own D3D device/window owner thread. No Vulkan device
+ * required. Shared handle is borrowed by open, not closed here. */
+typedef struct {
+    DWORD owner;
+    ID3D11Device *device;
+    ID3D11Texture2D *texture;
+    IDXGIKeyedMutex *mutex;
+    uint32_t width,height,held,failed;
+} PulseDxPeerOutput;
+HRESULT pulse_dx_peer_open(PulseDxPeerOutput *p,ID3D11Device *device,HANDLE shared,
+    LUID adapter,uint32_t w,uint32_t h);
+HRESULT pulse_dx_peer_acquire(PulseDxPeerOutput *p,ID3D11Texture2D **texture);
+HRESULT pulse_dx_peer_release(PulseDxPeerOutput *p,ID3D11DeviceContext *ctx);
+HRESULT pulse_dx_peer_close(PulseDxPeerOutput *p);
 #endif

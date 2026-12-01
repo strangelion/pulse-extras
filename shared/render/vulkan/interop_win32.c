@@ -1,4 +1,5 @@
 #include "interop_win32.h"
+#include <d3d11_1.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -82,7 +83,9 @@ static int owner(PulseVkDxBridge *b){return b&&b->owner==GetCurrentThreadId()&&b
 VkResult pulse_vk_dx_destroy(PulseVkDxBridge *b){
     if(!b)return VK_ERROR_INITIALIZATION_FAILED;
     if(b->device&&!owner(b))return VK_ERROR_INITIALIZATION_FAILED;
-    if(b->state==PULSE_VK_DX_PENDING||b->state==PULSE_VK_DX_D3D_OWNED)return VK_NOT_READY;
+    if(b->state==PULSE_VK_DX_PENDING||b->state==PULSE_VK_DX_D3D_OWNED||
+       (b->export_handle&&b->state==PULSE_VK_DX_OFFERED))return VK_NOT_READY;
+    if(b->export_handle)CloseHandle(b->export_handle);
     if(b->fence)b->DestroyFence(b->device,b->fence,NULL);
     if(b->pool)b->DestroyCommandPool(b->device,b->pool,NULL);
     if(b->image)b->DestroyImage(b->device,b->image,NULL);
@@ -91,8 +94,8 @@ VkResult pulse_vk_dx_destroy(PulseVkDxBridge *b){
     if(b->texture)b->texture->lpVtbl->Release(b->texture);
     *b=(PulseVkDxBridge){0};return VK_SUCCESS;
 }
-VkResult pulse_vk_dx_create_direction(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
-                            uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h,PulseVkDxDirection direction){
+static VkResult create_bridge(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
+                            uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h,PulseVkDxDirection direction,int exported){
     if(!b||b->device||!get||!device||!queue||!d3d||!dimensions(w,h)||(direction!=PULSE_VK_DX_TO_D3D&&direction!=PULSE_VK_DX_FROM_D3D))return VK_ERROR_INITIALIZATION_FAILED;
     b->direction=direction;
     b->owner=GetCurrentThreadId();b->device=device;b->queue=queue;b->family=family;b->width=w;b->height=h;
@@ -127,7 +130,8 @@ VkResult pulse_vk_dx_create_direction(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr
     VkMemoryAllocateInfo allocation={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.pNext=&import,
         .allocationSize=req.size,.memoryTypeIndex=type};
     r=b->AllocateMemory(device,&allocation,NULL,&b->memory);if(r!=VK_SUCCESS)goto failed;
-    CloseHandle(shared);shared=NULL;
+    if(exported)b->export_handle=shared;else CloseHandle(shared);
+    shared=NULL;
     r=b->BindImageMemory(device,b->image,b->memory,0);if(r!=VK_SUCCESS)goto failed;
     VkCommandPoolCreateInfo pool={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.flags=VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,.queueFamilyIndex=family};
     r=b->CreateCommandPool(device,&pool,NULL,&b->pool);if(r!=VK_SUCCESS)goto failed;
@@ -141,6 +145,14 @@ failed:
     if(shared)CloseHandle(shared);
     if(resource)resource->lpVtbl->Release(resource);
     (void)pulse_vk_dx_destroy(b);return r;
+}
+VkResult pulse_vk_dx_create_direction(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
+    uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h,PulseVkDxDirection direction){
+    return create_bridge(b,get,device,queue,family,d3d,w,h,direction,0);
+}
+VkResult pulse_vk_dx_create_export(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
+    uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h){
+    return create_bridge(b,get,device,queue,family,d3d,w,h,PULSE_VK_DX_TO_D3D,1);
 }
 VkResult pulse_vk_dx_create(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDevice device,VkQueue queue,
                             uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h){
@@ -203,7 +215,7 @@ VkResult pulse_vk_dx_poll(PulseVkDxBridge *b){
 HRESULT pulse_vk_dx_acquire(PulseVkDxBridge *b,ID3D11Texture2D **texture){
     if(!texture)return E_INVALIDARG;
     *texture=NULL;
-    if(!owner(b))return E_UNEXPECTED;
+    if(!owner(b)||b->export_handle)return E_UNEXPECTED;
     int input_direction=b->direction==PULSE_VK_DX_FROM_D3D;
     if(b->state!=(input_direction?PULSE_VK_DX_READY:PULSE_VK_DX_OFFERED))return E_UNEXPECTED;
     HRESULT hr=b->mutex->lpVtbl->AcquireSync(b->mutex,input_direction?0u:1u,0);
@@ -218,5 +230,89 @@ HRESULT pulse_vk_dx_release(PulseVkDxBridge *b){
     if(hr==S_OK)b->state=input_direction?PULSE_VK_DX_OFFERED:PULSE_VK_DX_READY;
     /* On failure ownership is ambiguous. Keep it latched, don't free
      * resources that may still be held. Caller must isolate/retire group. */
+    return hr;
+}
+
+HRESULT pulse_vk_dx_duplicate_output(PulseVkDxBridge *b,HANDLE process,HANDLE *remote,LUID *adapter){
+    if(!remote||!adapter)return E_INVALIDARG;
+    *remote=NULL;*adapter=(LUID){0};
+    if(!owner(b)||!b->export_handle||!process||b->state!=PULSE_VK_DX_READY)return E_INVALIDARG;
+    ID3D11Device *device=NULL;b->texture->lpVtbl->GetDevice(b->texture,&device);
+    int same=device&&adapter_luid(device,adapter);
+    if(device)device->lpVtbl->Release(device);
+    if(!same)return E_FAIL;
+    if(!DuplicateHandle(GetCurrentProcess(),b->export_handle,process,remote,0,FALSE,DUPLICATE_SAME_ACCESS))
+        return HRESULT_FROM_WIN32(GetLastError());
+    return S_OK;
+}
+VkResult pulse_vk_dx_reclaim_output(PulseVkDxBridge *b){
+    if(!owner(b)||!b->export_handle)return VK_ERROR_INITIALIZATION_FAILED;
+    if(b->state==PULSE_VK_DX_FAILED)return VK_ERROR_DEVICE_LOST;
+    if(b->state!=PULSE_VK_DX_OFFERED)return VK_NOT_READY;
+    HRESULT hr=b->mutex->lpVtbl->AcquireSync(b->mutex,0,0);
+    if(hr==WAIT_TIMEOUT)return VK_NOT_READY;
+    if(hr!=S_OK){b->state=PULSE_VK_DX_FAILED;return VK_ERROR_DEVICE_LOST;}
+    b->state=PULSE_VK_DX_D3D_OWNED;
+    if(b->mutex->lpVtbl->ReleaseSync(b->mutex,0)!=S_OK)return VK_ERROR_DEVICE_LOST;
+    b->state=PULSE_VK_DX_READY;
+    return VK_SUCCESS;
+}
+static int peer_owner(const PulseDxPeerOutput *p){
+    return p&&p->owner==GetCurrentThreadId()&&p->device&&p->texture&&p->mutex;
+}
+HRESULT pulse_dx_peer_close(PulseDxPeerOutput *p){
+    if(!p)return E_INVALIDARG;
+    if(p->owner&&p->owner!=GetCurrentThreadId())return E_UNEXPECTED;
+    if(p->held)return E_PENDING;
+    if(p->mutex)p->mutex->lpVtbl->Release(p->mutex);
+    if(p->texture)p->texture->lpVtbl->Release(p->texture);
+    if(p->device)p->device->lpVtbl->Release(p->device);
+    *p=(PulseDxPeerOutput){0};return S_OK;
+}
+HRESULT pulse_dx_peer_open(PulseDxPeerOutput *p,ID3D11Device *device,HANDLE shared,
+    LUID adapter,uint32_t w,uint32_t h){
+    if(!p||p->owner||!device||!shared||!dimensions(w,h))return E_INVALIDARG;
+    LUID actual={0};
+    if(!adapter_luid(device,&actual)||memcmp(&actual,&adapter,sizeof(actual)))return E_INVALIDARG;
+    static const GUID device1_iid={0xa04bfb29,0x08ef,0x43d6,{0xa4,0x9c,0xa9,0xbd,0xbd,0xcb,0xe6,0x86}};
+    static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
+    ID3D11Device1 *device1=NULL;
+    HRESULT hr=device->lpVtbl->QueryInterface(device,&device1_iid,(void **)&device1);
+    if(FAILED(hr)||!device1)return FAILED(hr)?hr:E_NOINTERFACE;
+    p->owner=GetCurrentThreadId();p->device=device;device->lpVtbl->AddRef(device);
+    hr=device1->lpVtbl->OpenSharedResource1(device1,shared,&texture_iid,(void **)&p->texture);
+    device1->lpVtbl->Release(device1);
+    if(FAILED(hr)||!p->texture)goto failed;
+    D3D11_TEXTURE2D_DESC desc={0};p->texture->lpVtbl->GetDesc(p->texture,&desc);
+    if(desc.Width!=w||desc.Height!=h||desc.MipLevels!=1||desc.ArraySize!=1||
+       desc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM||desc.SampleDesc.Count!=1||desc.Usage!=D3D11_USAGE_DEFAULT||
+       !(desc.MiscFlags&D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)){
+        hr=E_INVALIDARG;goto failed;
+    }
+    hr=p->texture->lpVtbl->QueryInterface(p->texture,&dxgi_mutex_iid,(void **)&p->mutex);
+    if(FAILED(hr)||!p->mutex)goto failed;
+    p->width=w;p->height=h;return S_OK;
+failed:
+    (void)pulse_dx_peer_close(p);return FAILED(hr)?hr:E_FAIL;
+}
+HRESULT pulse_dx_peer_acquire(PulseDxPeerOutput *p,ID3D11Texture2D **texture){
+    if(!texture)return E_INVALIDARG;
+    *texture=NULL;
+    if(!peer_owner(p)||p->held||p->failed)return E_UNEXPECTED;
+    HRESULT hr=p->mutex->lpVtbl->AcquireSync(p->mutex,1,0);
+    if(hr==S_OK){p->held=1;*texture=p->texture;}
+    else if(hr!=WAIT_TIMEOUT)p->failed=1;
+    return hr;
+}
+HRESULT pulse_dx_peer_release(PulseDxPeerOutput *p,ID3D11DeviceContext *ctx){
+    if(!peer_owner(p)||!p->held||!ctx)return E_INVALIDARG;
+    ID3D11Device *device=NULL;ctx->lpVtbl->GetDevice(ctx,&device);
+    int same=device==p->device;
+    if(device)device->lpVtbl->Release(device);
+    if(!same)return E_INVALIDARG;
+    ctx->lpVtbl->Flush(ctx);
+    HRESULT hr=p->mutex->lpVtbl->ReleaseSync(p->mutex,0);
+    if(hr==S_OK)p->held=0;
+    else p->failed=1; /* ambiguous ownership remains latched */
     return hr;
 }
