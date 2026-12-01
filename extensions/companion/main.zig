@@ -1020,12 +1020,12 @@ fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize)
     else
         std.fmt.bufPrint(&content.render_text[1], "呈现速率：待采样 · 当前实例累计 {d} 帧；CPU 原因：禁用 {d} / 初始化 {d} / 运行 {d} / 重建 {d} / 穿透 {d}", .{ s.frames, s.forced, s.init_failed, s.runtime_failed, s.rebuild, s.input }) catch unreachable;
     content.children[first + 1] = changingCaption(&content.render_ids[1], "render.rate", rate);
-    const broker = if (s.broker_active == 0) "未运行" else if (s.broker_available == 0) "运行中，GPU 未就绪" else "GPU 已就绪";
-    var stats_len = (std.fmt.bufPrint(&content.render_text[2], "共享服务：{s} · Dispatch {d} · Sprite {d} · 缓存命中 {d} · 上传 {d}（本服务生命周期）", .{ broker, s.dispatches, s.sprites, s.hits, s.uploads }) catch unreachable).len;
+    const broker = if (s.broker_active == 0) "未运行" else if (s.broker_available == 0) "运行中，GPU 未就绪" else if (s.broker_available < s.broker_active) "部分 GPU 已就绪" else "GPU 已就绪";
+    var stats_len = (std.fmt.bufPrint(&content.render_text[2], "共享服务：{s}（就绪 {d}/{d}）· Dispatch {d} · Sprite {d} · 缓存命中 {d} · 上传 {d}（当前服务合计）", .{ broker, s.broker_available, s.broker_active, s.dispatches, s.sprites, s.hits, s.uploads }) catch unreachable).len;
     const metrics = report.metrics;
     if ((metrics.flags & 1) != 0) {
         const private = instance.session.private_bytes.load(.acquire);
-        stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nBroker 私有内存 {d} KiB · 工作集 {d} KiB · 桌宠及 Broker 合计私有内存 {d} KiB（不含 Pulse 宿主）", .{ metrics.private_bytes / 1024, metrics.working_set_bytes / 1024, (@as(u64, private) +| metrics.private_bytes) / 1024 }) catch unreachable).len;
+        stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nBroker 合计私有内存 {d} KiB · 工作集 {d} KiB · 桌宠及 Broker 合计私有内存 {d} KiB（不含 Pulse 宿主）", .{ metrics.private_bytes / 1024, metrics.working_set_bytes / 1024, (@as(u64, private) +| metrics.private_bytes) / 1024 }) catch unreachable).len;
     }
     if ((metrics.flags & 2) != 0) {
         stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nGPU 逻辑预留 {d} KiB · 呈现槽 {d}（集中 {d}） · 暂停槽 {d}", .{ metrics.gpu_reserved_bytes / 1024, metrics.active_slots, metrics.light_slots, metrics.paused_slots }) catch unreachable).len;

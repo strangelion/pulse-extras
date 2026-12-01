@@ -11,6 +11,8 @@ void pet_render_host_summary(pet_render_host *host,pet_render_summary *out);
 void pet_render_host_metrics(pet_render_host *host,pet_render_metrics *out);
 /* -1 dead/invalid, otherwise PET_RENDER_WAIT/IDLE/FAILED. */
 int pet_render_host_availability(pet_render_host *host);
+/* True only for a healthy, ready broker with every registration occupied. */
+BOOL pet_render_host_full(pet_render_host *host);
 typedef struct {
     pet_render_host *host;
     HANDLE mapping,inherit[2];

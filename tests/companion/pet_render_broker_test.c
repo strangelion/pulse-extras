@@ -135,6 +135,16 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    pet_render_control *registrations=calloc(1,sizeof(*registrations));CHECK(registrations);
+    CHECK(pet_render_free_slot(registrations)==0);
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+        CHECK(pet_render_free_slot(registrations)==i);
+        registrations->slots[i].state=PET_RENDER_REGISTERED;
+    }
+    CHECK(pet_render_free_slot(registrations)==PET_RENDER_SLOTS);
+    registrations->slots[32].state=PET_RENDER_FREE;
+    CHECK(pet_render_free_slot(registrations)==32);
+    free(registrations);
     _Static_assert(PET_RENDER_SLOTS==63u,"broker registration capacity");
     _Static_assert(PET_RENDER_SLOTS+1u==MAXIMUM_WAIT_OBJECTS,"wake plus all client handles");
     _Static_assert(PET_RENDER_CONTROL_VERSION==2u,"private registration layout revision");

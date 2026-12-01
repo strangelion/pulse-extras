@@ -54,6 +54,14 @@ static inline unsigned pet_render_batch_factor(unsigned current,unsigned w,unsig
     if(current>=4u)return 4u;
     return w>PET_FRAME_WIDTH||h>PET_FRAME_HEIGHT?4u:2u;
 }
+/* Only the serialized host producer selects registrations. A paused
+ * registration still owns a slot. The broker alone retires slots. */
+static inline unsigned pet_render_free_slot(pet_render_control *control){
+    if(!control)return PET_RENDER_SLOTS;
+    unsigned slot=0;
+    while(slot<PET_RENDER_SLOTS&&pet_render_read(&control->slots[slot].state)!=PET_RENDER_FREE)++slot;
+    return slot;
+}
 /* Only the authenticated child changes dimensions, and only after the
  * broker has drained and acknowledged release of the prior generation. */
 static inline BOOL pet_render_resume(pet_render_mailbox *box,unsigned w,unsigned h){

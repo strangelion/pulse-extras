@@ -32,8 +32,41 @@ static uint64_t render_previous[PET_GROUP_MAX],render_sampled[PET_GROUP_MAX];
 /* Exactly one active group is admitted by live_owner. Keep private broker
  * state with that native owner, not in caller-allocated v2 ABI storage.
  * The same serialized group worker owns all access and cleanup. */
-static pet_render_host *render_host = NULL;
-static BOOL render_attempted = FALSE;
+/* Two lazily created, independently contained brokers. Never start an
+ * additional service merely because a mailbox allocation failed. */
+#define PET_BROKER_POOL_LIMIT 2u
+static pet_render_host *render_hosts[PET_BROKER_POOL_LIMIT];
+static BOOL render_attempted[PET_BROKER_POOL_LIMIT];
+static void close_render_pool(void){
+    for(unsigned i=0;i<PET_BROKER_POOL_LIMIT;i++){
+        pet_render_host_close(&render_hosts[i]);
+        render_attempted[i]=FALSE;
+    }
+}
+static BOOL broker_budget(const pet_supervisor_group *group,SIZE_T per){
+    uint64_t charged=group_charge(group); /* includes pending child */
+    if(charged>group->commit_budget||PET_CHILD_COMMIT_LIMIT>group->commit_budget-charged)return FALSE;
+    MEMORYSTATUSEX memory={0};memory.dwLength=sizeof(memory);
+    uint64_t need=PET_GROUP_MEMORY_HEADROOM+per+PET_CHILD_COMMIT_LIMIT;
+    return GlobalMemoryStatusEx(&memory)&&memory.ullAvailPhys>=need&&memory.ullAvailPageFile>=need;
+}
+static BOOL offer_render_pool(const pet_supervisor_group *group,const wchar_t *image,wchar_t *env,
+    const wchar_t *cwd,unsigned scale,pet_render_offer *offer){
+    SIZE_T per=group->capture_crashes?2*PET_CHILD_COMMIT_LIMIT:PET_CHILD_COMMIT_LIMIT;
+    for(unsigned i=0;i<PET_BROKER_POOL_LIMIT;i++){
+        if(pet_render_host_offer_mode(render_hosts[i],offer,scale,PET_RENDER_COMPOSITION))return TRUE;
+    }
+    for(unsigned i=0;i<PET_BROKER_POOL_LIMIT;i++){
+        if(render_attempted[i])continue;
+        /* Second broker is an adaptive-mode overflow shard only. */
+        if(i&&(!adaptive_admission||!pet_render_host_full(render_hosts[i-1])))return FALSE;
+        if(!broker_budget(group,per))return FALSE;
+        render_attempted[i]=TRUE;
+        render_hosts[i]=pet_render_host_open(image,env,cwd);
+        return pet_render_host_offer_mode(render_hosts[i],offer,scale,PET_RENDER_COMPOSITION);
+    }
+    return FALSE;
+}
 #endif
 
 static void release_child(pet_supervisor *owner) {
@@ -254,18 +287,7 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     env[11 + root_len + 1] = 0;
 #ifdef PULSE_PET_BROKER
     if(group&&image_sha&&!options->smoke){
-        SIZE_T per=group->capture_crashes?2*PET_CHILD_COMMIT_LIMIT:PET_CHILD_COMMIT_LIMIT;
-        uint64_t charged=group_charge(group); /* includes current pending child */
-        if(!render_attempted&&charged<=group->commit_budget&&
-           PET_CHILD_COMMIT_LIMIT<=group->commit_budget-charged){
-            MEMORYSTATUSEX memory={0};memory.dwLength=sizeof(memory);
-            uint64_t need=PET_GROUP_MEMORY_HEADROOM+per+PET_CHILD_COMMIT_LIMIT;
-            if(GlobalMemoryStatusEx(&memory)&&memory.ullAvailPhys>=need&&memory.ullAvailPageFile>=need){
-                render_attempted=TRUE;
-                render_host=pet_render_host_open(approved_exe,env,cwd);
-            }
-        }
-        if(pet_render_host_offer_mode(render_host,&render_offer,options->scale,PET_RENDER_COMPOSITION)){
+        if(offer_render_pool(group,approved_exe,env,cwd,options->scale,&render_offer)){
             inherited[4]=render_offer.inherit[0];inherited[5]=render_offer.inherit[1];
             inherited_count=6;
         }
@@ -566,7 +588,7 @@ pet_child_result pet_group_enable_adaptive(pet_supervisor_group *group){
 static uint64_t group_charge(const pet_supervisor_group *group){
     uint64_t used=builtin_shared?PET_ART_ATLAS_BYTES:0;
 #ifdef PULSE_PET_BROKER
-    if(render_host)used+=PET_CHILD_COMMIT_LIMIT;
+    for(unsigned i=0;i<PET_BROKER_POOL_LIMIT;i++)if(render_hosts[i])used+=PET_CHILD_COMMIT_LIMIT;
 #endif
     if(!adaptive_admission||group->capture_crashes)
         return used+(uint64_t)group->count*PET_CHILD_COMMIT_LIMIT*(group->capture_crashes?2u:1u);
@@ -782,8 +804,7 @@ pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD 
     if(!group->count)release_builtin_shared();
 #ifdef PULSE_PET_BROKER
     if(!group->count){
-        pet_render_host_close(&render_host);
-        render_attempted=FALSE;
+        close_render_pool();
     }
 #endif
     return PET_CHILD_OK;
@@ -794,8 +815,7 @@ pet_child_result pet_group_close(pet_supervisor_group *group) {
     if (group->count) return PET_CHILD_BUSY;
     release_builtin_shared();
 #ifdef PULSE_PET_BROKER
-    pet_render_host_close(&render_host);
-    render_attempted=FALSE;
+    close_render_pool();
 #endif
     adaptive_admission=FALSE;
     active_group = NULL;
@@ -863,7 +883,17 @@ pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render
         memcpy(dest,row,row_size);
     }
 #ifdef PULSE_PET_BROKER
-    pet_render_host_summary(render_host,out);
+    for(unsigned i=0;i<PET_BROKER_POOL_LIMIT;i++){
+        pet_render_summary one={0};
+        pet_render_host_summary(render_hosts[i],&one);
+        out->reserved+=one.reserved;
+        out->broker_active+=one.broker_active;
+        out->broker_available+=one.broker_available;
+        out->dispatches=one.dispatches>UINT64_MAX-out->dispatches?UINT64_MAX:out->dispatches+one.dispatches;
+        out->sprites=one.sprites>UINT64_MAX-out->sprites?UINT64_MAX:out->sprites+one.sprites;
+        out->hits=one.hits>UINT64_MAX-out->hits?UINT64_MAX:out->hits+one.hits;
+        out->uploads=one.uploads>UINT64_MAX-out->uploads?UINT64_MAX:out->uploads+one.uploads;
+    }
 #endif
     return PET_CHILD_OK;
 }
@@ -872,7 +902,21 @@ pet_child_result pet_group_render_metrics(pet_supervisor_group *group,pet_render
     if(!group||group!=active_group||!out)return PET_CHILD_INVALID;
     *out=(pet_render_metrics){0};
 #ifdef PULSE_PET_BROKER
-    pet_render_host_metrics(render_host,out);
+    unsigned sampled=0;
+    uint32_t complete=PET_RENDER_METRICS_MEMORY|PET_RENDER_METRICS_GPU;
+    for(unsigned i=0;i<PET_BROKER_POOL_LIMIT;i++){
+        if(pet_render_host_availability(render_hosts[i])<0)continue;
+        pet_render_metrics one={0};
+        pet_render_host_metrics(render_hosts[i],&one);
+        ++sampled;complete&=one.flags;
+        out->private_bytes+=one.private_bytes;
+        out->working_set_bytes+=one.working_set_bytes;
+        out->gpu_reserved_bytes+=one.gpu_reserved_bytes;
+        out->active_slots+=one.active_slots;
+        out->paused_slots+=one.paused_slots;
+        out->light_slots+=one.light_slots;
+    }
+    out->flags=sampled?complete:0;
 #endif
     return PET_CHILD_OK;
 }

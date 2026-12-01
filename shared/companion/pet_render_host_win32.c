@@ -74,8 +74,7 @@ int pet_render_host_offer_mode(pet_render_host *h,pet_render_offer *o,unsigned s
     if(!h||!o||o->mapping||preference>PET_RENDER_COMPOSITION||scale<PET_MIN_SCALE||scale>PET_MAX_SCALE||
        WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT||
        pet_render_read(&h->control->availability)==PET_RENDER_FAILED)return 0;
-    unsigned slot=0;
-    while(slot<PET_RENDER_SLOTS&&pet_render_read(&h->control->slots[slot].state)!=PET_RENDER_FREE)++slot;
+    unsigned slot=pet_render_free_slot(h->control);
     if(slot==PET_RENDER_SLOTS)return 0;
     o->mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(pet_render_mailbox),NULL);
     if(!o->mapping)return 0;
@@ -137,6 +136,11 @@ void pet_render_host_summary(pet_render_host *h,pet_render_summary *out){
 int pet_render_host_availability(pet_render_host *h){
     if(!h||!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return -1;
     return (int)pet_render_read(&h->control->availability);
+}
+
+BOOL pet_render_host_full(pet_render_host *h){
+    return pet_render_host_availability(h)==PET_RENDER_IDLE&&
+        pet_render_free_slot(h->control)==PET_RENDER_SLOTS;
 }
 
 void pet_render_host_metrics(pet_render_host *h,pet_render_metrics *out){
