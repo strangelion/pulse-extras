@@ -104,7 +104,7 @@ class ShareGoBuildTests(unittest.TestCase):
 class ReleaseSelectionTests(unittest.TestCase):
     def test_independent_versions(self):
         items = release.plan("companion=0.2.0-rc.1,vcs=1.1.0-rc.1", "draft")
-        self.assertEqual([item["tag"] for item in items], ["companion/v0.2.0-rc.1", "vcs/v1.1.0-rc.1"])
+        self.assertEqual([item["tag"] for item in items], ["companion-v0.2.0-rc.1", "vcs-v1.1.0-rc.1"])
         self.assertEqual(items[0]["asset"], "strangelion.companion-0.2.0-rc.1.pulse-ext")
 
     def test_single_selection(self):
@@ -118,7 +118,7 @@ class ReleaseSelectionTests(unittest.TestCase):
 
     def test_shelf_selection_and_build_profile(self):
         item = release.plan("smart-shelf=1.0.0-beta.1", "publish-preview")[0]
-        self.assertEqual(item["tag"], "smart-shelf/v1.0.0-beta.1")
+        self.assertEqual(item["tag"], "smart-shelf-v1.0.0-beta.1")
         self.assertEqual(item["asset"], "strangelion.smart-shelf-1.0.0-beta.1.pulse-ext")
         with tempfile.TemporaryDirectory() as temp, patch.object(release, "run") as run:
             prefix = Path(temp)
@@ -136,7 +136,7 @@ class ReleaseSelectionTests(unittest.TestCase):
     def test_new_product_needs_no_input_mapping(self):
         products = dict(release.package.PRODUCTS, convert={"id": "strangelion.convert"})
         with patch.object(release.package, "PRODUCTS", products):
-            self.assertEqual(release.plan("convert=1.0.0-rc.1", "draft")[0]["tag"], "convert/v1.0.0-rc.1")
+            self.assertEqual(release.plan("convert=1.0.0-rc.1", "draft")[0]["tag"], "convert-v1.0.0-rc.1")
 
     def test_reject_bad_selection_or_version(self):
         for request, mode in (
@@ -152,7 +152,7 @@ class ReleaseSelectionTests(unittest.TestCase):
         for mode in ("draft", "publish-preview"):
             with self.assertRaises(ValueError):
                 release.plan("vcs=1.0.1", mode)
-        self.assertEqual(release.plan("vcs=1.0.1", "dry-run")[0]["tag"], "vcs/v1.0.1")
+        self.assertEqual(release.plan("vcs=1.0.1", "dry-run")[0]["tag"], "vcs-v1.0.1")
 
     def test_unsigned_preview_publication_rejected(self):
         from pathlib import Path
@@ -178,9 +178,10 @@ class ReleaseSelectionTests(unittest.TestCase):
     @patch.object(release, "gh_pages")
     def test_collision_blocks_batch(self, pages, _repo):
         items = release.plan("companion=0.1.0-rc.1,vcs=0.2.0-rc.1", "draft")
-        pages.side_effect = [[], [{"name": "vcs/v0.2.0-rc.1"}]]
-        with self.assertRaises(RuntimeError):
-            release.preflight(items)
+        for tag in ("vcs-v0.2.0-rc.1", "vcs/v0.2.0-rc.1"):
+            pages.side_effect = [[], [{"name": tag}]]
+            with self.subTest(tag=tag), self.assertRaises(RuntimeError):
+                release.preflight(items)
 
 
 if __name__ == "__main__":

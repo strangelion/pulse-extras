@@ -37,7 +37,7 @@ class StableReleaseTests(unittest.TestCase):
                     patch.object(stable.release, "verify_candidate"):
                 items, receipts = stable.prepare(root, sha, "123", {"vcs": digest},
                                                  "1.0.61", "local acceptance record", "owner")
-                self.assertEqual(items[0]["tag"], "vcs/v1.0.1")
+                self.assertEqual(items[0]["tag"], "vcs-v1.0.1")
                 self.assertEqual(receipts["vcs"]["asset_sha256"], digest)
                 with self.assertRaises(ValueError):
                     stable.prepare(root, sha, "123", {"vcs": "c" * 64},
@@ -45,7 +45,7 @@ class StableReleaseTests(unittest.TestCase):
                 evidence["version"] = "1.0.1-rc.1"
                 items, receipts = stable.prepare(root, sha, "123", {"vcs": digest},
                                                  "1.0.61", "record", "owner")
-                self.assertEqual(items[0]["tag"], "vcs/v1.0.1")
+                self.assertEqual(items[0]["tag"], "vcs-v1.0.1")
                 self.assertEqual(receipts["vcs"]["candidate_version"], "1.0.1-rc.1")
                 self.assertEqual(receipts["vcs"]["candidate_asset"], "strangelion.vcs-1.0.1-rc.1.pulse-ext")
                 self.assertEqual(receipts["vcs"]["stable_asset"], "strangelion.vcs-1.0.1.pulse-ext")

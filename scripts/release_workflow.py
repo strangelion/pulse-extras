@@ -58,7 +58,7 @@ def plan(request: str, mode: str) -> list[dict]:
             raise ValueError("preview requires a SemVer prerelease suffix, e.g. 1.1.0-rc.1")
         product = package.PRODUCTS[item]
         result.append({"product": item, "version": version,
-                       "tag": f"{item}/v{version}",
+                       "tag": f"{item}-v{version}",
                        "asset": package.asset_name(product["id"], version)})
     return result
 
@@ -111,7 +111,10 @@ def preflight(items: list[dict]) -> None:
     repo = repository()
     releases = {entry["tag_name"] for entry in gh_pages(f"repos/{repo}/releases?per_page=100")}
     tags = {entry["name"] for entry in gh_pages(f"repos/{repo}/tags?per_page=100")}
-    collisions = [item["tag"] for item in items if item["tag"] in releases | tags]
+    occupied = releases | tags
+    # Legacy slash tags still reserve the same product/version.
+    collisions = [item["tag"] for item in items
+                  if {item["tag"], f"{item['product']}/v{item['version']}"} & occupied]
     if collisions:
         raise RuntimeError("existing release or tag (never overwrite): " + ", ".join(collisions))
 

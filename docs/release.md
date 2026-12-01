@@ -92,7 +92,7 @@ The ABI Probe and Hello Panel remain test/example packages and are not released 
 by default. No placeholder or incomplete extension is publishable.
 
 The authoritative product composition is the discovered per-extension release.toml registry. Each manual preview dispatch supplies its own SemVer for each selected product. A committed release descriptor/changelog remains a future stable-channel improvement; do not duplicate version truth. The pinned official manifest schema rejects a product version field, so product SemVer belongs in release tag, asset name and evidence, not native.version (which is the ABI format version). Tag example:
-`vcs/v0.1.0`; asset: `strangelion.vcs-0.1.0.pulse-ext`. Treat published versions/tags as immutable.
+`vcs-v0.1.0`; asset: `strangelion.vcs-0.1.0.pulse-ext`. Treat published versions/tags as immutable.
 Shared library changes may require new versions of affected packages, never a forced version bump
 for unaffected ones. Each build records its bundled [Shared Runtime](shared-runtime.md) source/API
 revision and relevant hashes alongside Zig/SDK pins. Runtime is linked into independent DLLs,
@@ -440,3 +440,10 @@ The binding generator retains the complete Pulse namespace and compiler translat
 The release key is `smart-shelf`, identity `strangelion.smart-shelf`. It uses the same Windows GNU DLL target as shelf regression, not the default MSVC install. The dedicated profile builds the hash-pinned Lua worker and tests it before staging. The native manifest binds the exact DLL, worker, Lua MIT notice and all declared authoring SDK files; the existing signed-manifest and archive verification gates remain mandatory. Runtime action approvals still bind the exact worker SHA-256 per definition: the release signature does not grant script permissions. Local development staging remains separate and uses the same extension identity, so do not install both simultaneously. No automatic registry publication or real-host acceptance is implied.
 
 Preview request: `smart-shelf=1.0.0-beta.1,share=1.0.0-beta.1,vcs=1.0.1-beta.1` with `publish-preview`, or `dry-run` for signed artifacts only. Stable promotion requires the exact accepted candidate and applicable Smart Shelf acceptance checks.
+
+
+## Official market submission preparation
+
+New releases use `<product>-v<version>` tags: the official catalog rejects slashes in release download URLs. Both old and new tag forms reserve the same version. Never rebuild or overwrite an existing signed release just to change its URL.
+
+Use the manual **Market submission** workflow on `main` with a single `product=MAJOR.MINOR.PATCH` request. For an existing slash-tag release, choose `migrate-legacy` once; this creates a compatibility Release at the original source commit with byte-identical assets, preserving the old release and tag. It requires the protected `stable-release` environment. For a normal published stable release choose `prepare` (read-only). Both paths generate the public publisher and catalog entry, preserve existing official version history, and run the upstream catalog download/signature validation. Download the `market-submission` artifact and copy its `publishers/` and `extensions/` files into a fork of the official registry; open a separate PR after reviewing the descriptions, permissions, licenses and network behavior. No private key or automatic official PR/merge is involved. The market only accepts numeric versions; its catalog glyph is distinct from the packaged custom icon. A failed alias draft is retained, never overwritten automatically.
