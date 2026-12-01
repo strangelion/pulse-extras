@@ -1,4 +1,5 @@
 #include "../../shared/companion/pet_supervisor_win32.h"
+#include "../../shared/companion/pet_builtin_shared_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -8,6 +9,33 @@
     fprintf(stderr, "supervisor test failed at line %d (win32=%lu)\n", \
         __LINE__, (unsigned long)GetLastError()); goto cleanup; \
 } } while (0)
+
+static int shared_builtin_fixture(void){
+    HANDLE owner=pet_builtin_shared_create(),child=NULL;
+    const uint8_t *a=NULL,*b=NULL;
+    void *write_view=NULL;
+    int ok=0;
+    if(!owner||!DuplicateHandle(GetCurrentProcess(),owner,GetCurrentProcess(),&child,
+        SECTION_MAP_READ,FALSE,0))goto done;
+    a=MapViewOfFile(owner,FILE_MAP_READ,0,0,PET_ART_ATLAS_BYTES);
+    b=MapViewOfFile(child,FILE_MAP_READ,0,0,PET_ART_ATLAS_BYTES);
+    write_view=MapViewOfFile(child,FILE_MAP_WRITE,0,0,PET_ART_ATLAS_BYTES);
+    if(!a||!b||write_view||memcmp(a,b,PET_ART_ATLAS_BYTES)||!pet_art_check_atlas(a,PET_ART_ATLAS_BYTES))goto done;
+    if(!CloseHandle(owner))goto done;
+    owner=NULL;
+    if(!UnmapViewOfFile(a))goto done;
+    a=NULL;
+    if(!CloseHandle(child))goto done;
+    child=NULL;
+    ok=pet_art_check_atlas(b,PET_ART_ATLAS_BYTES);
+done:
+    if(write_view)UnmapViewOfFile(write_view);
+    if(a)UnmapViewOfFile(a);
+    if(b)UnmapViewOfFile(b);
+    if(owner)CloseHandle(owner);
+    if(child)CloseHandle(child);
+    return ok;
+}
 
 int main(void) {
     int argc = 0;
@@ -65,6 +93,7 @@ int main(void) {
     _Static_assert(PET_GROUP_MAX == 1024u, "manager capacity contract");
     uint64_t a = 0, b = 0, rejected = 0;
     CHECK(length && length < 1024);
+    CHECK(shared_builtin_fixture());
     CHECK(pet_child_start(&owner, L"relative.exe", &options) == PET_CHILD_INVALID);
     CHECK(pet_child_start(&owner, path, &options) == PET_CHILD_OK);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};

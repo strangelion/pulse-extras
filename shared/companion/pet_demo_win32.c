@@ -119,8 +119,7 @@ static int constrain(const pet_surface *surface, POINT anchor, LONG *x, LONG *y)
 
 /* Only use explicitly inherited wait handles from a trusted launcher.
  * The caller must not supply mutexes, auto-reset events or arbitrary handles. */
-static HANDLE parse_inherited_handle(const pet_resources *resources, const wchar_t *text,
-    HANDLE other_a, HANDLE other_b, HANDLE other_c) {
+static HANDLE lookup_inherited_handle(const wchar_t *text) {
     uintptr_t n = 0;
     if (!text || !*text) return NULL;
     for (; *text; ++text) {
@@ -134,6 +133,13 @@ static HANDLE parse_inherited_handle(const pet_resources *resources, const wchar
     DWORD flags = 0;
     if (!GetHandleInformation(handle, &flags) || !(flags & HANDLE_FLAG_INHERIT))
         return NULL;
+    return handle;
+}
+
+static HANDLE parse_inherited_handle(const pet_resources *resources, const wchar_t *text,
+    HANDLE other_a, HANDLE other_b, HANDLE other_c) {
+    HANDLE handle=lookup_inherited_handle(text);
+    if(!handle)return NULL;
     if (handle != other_a && handle != other_b && handle != other_c && !pet_reserve(resources, PET_RESOURCE_IPC, 1)) {
         if (!CloseHandle(handle)) pet_cleanup_failed(resources, PET_RESOURCE_IPC);
         return NULL;
@@ -423,7 +429,9 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     pet_language language = PET_LANGUAGE_SYSTEM;
     int language_set = 0;
     HANDLE stop = NULL, state_map = NULL, state_event = NULL, ready_event = NULL;
-    HANDLE diag_map=NULL;
+    HANDLE diag_map=NULL,builtin_map=NULL;
+    const wchar_t *builtin_map_arg=NULL;
+    BOOL shared_atlas=FALSE;
     pet_render_diag *render_diag=NULL;
 #ifdef PULSE_PET_VULKAN
     HANDLE render_map=NULL,render_wake=NULL;
@@ -531,6 +539,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         else if(!render_wake&&!wcscmp(argv[i],L"--render-wake")&&i+1<argc&&
             (render_wake=parse_inherited_handle(memory->resource_bridge,argv[i+1],render_map,stop,state_map)))++i;
 #endif
+        else if(!builtin_map_arg&&!wcscmp(argv[i],L"--builtin-atlas-v1")&&i+1<argc)
+            builtin_map_arg=argv[++i];
         else if(!diag_map&&!wcscmp(argv[i],L"--render-diag")&&i+1<argc&&
             (diag_map=parse_inherited_handle(memory->resource_bridge,argv[i+1],stop,state_map,state_event)))++i;
         else if (wcscmp(argv[i], L"--language") == 0 && !language_set && i + 1 < argc &&
@@ -594,6 +604,23 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         (state_map && (!stop || state_map == stop || state_event == stop || state_map == state_event))) {
         usage();
         goto cleanup;
+    }
+    if(builtin_map_arg){
+        /* Resolve after all arguments so aliases cannot acquire two quotas
+         * or be closed twice. This is a trusted-launcher-only builtin path. */
+        HANDLE candidate=lookup_inherited_handle(builtin_map_arg);
+        if(!candidate||candidate==stop||candidate==state_map||candidate==state_event||
+           candidate==ready_event||candidate==diag_map
+#ifdef PULSE_PET_VULKAN
+           ||candidate==render_map||candidate==render_wake
+#endif
+           )goto cleanup;
+        if(!pet_reserve(memory->resource_bridge,PET_RESOURCE_IPC,1)){
+            if(!CloseHandle(candidate))pet_cleanup_failed(memory->resource_bridge,PET_RESOURCE_IPC);
+            goto cleanup;
+        }
+        builtin_map=candidate;
+        if(!state_map||!ready_event||package_dir||path||activity_path||smoke||stress_seconds||fixture_art||remember)goto cleanup;
     }
     if (stop) {
         DWORD state = WaitForSingleObject(stop, 0);
@@ -769,7 +796,16 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
      * Use the older system-aware API only if the newer context is unavailable. */
     if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
         (void)SetProcessDPIAware();
-    atlas = package_dir ? pet_package_load_atlas(memory, &package, outfit, validate, &bytes) :
+    if(builtin_map&&pet_reserve(memory->resource_bridge,PET_RESOURCE_IPC,1)){
+        atlas=MapViewOfFile(builtin_map,FILE_MAP_READ,0,0,PET_ART_ATLAS_BYTES);
+        if(atlas){
+            bytes=PET_ART_ATLAS_BYTES;
+            shared_atlas=TRUE;
+            fputs("Companion atlas: shared builtin read-only.\n",stderr);
+        }else pet_release(memory->resource_bridge,PET_RESOURCE_IPC,1);
+    }
+    close_ipc(memory->resource_bridge,builtin_map);builtin_map=NULL;
+    if(!atlas)atlas = package_dir ? pet_package_load_atlas(memory, &package, outfit, validate, &bytes) :
         (path ? pet_demo_load_webp(memory, path, version, validate, &bytes) :
             (fixture_art ? synthetic_atlas(memory, &bytes) : builtin_atlas(memory, &bytes)));
     if (!atlas && package_dir && outfit) {
@@ -1406,7 +1442,11 @@ cleanup:
         close_ipc(memory->resource_bridge,render_map);
 #endif
     pet_free(memory, activity, activity_bytes);
-    pet_free(memory, atlas, bytes);
+    if(shared_atlas){
+        if(UnmapViewOfFile(atlas))pet_release(memory->resource_bridge,PET_RESOURCE_IPC,1);
+        else pet_cleanup_failed(memory->resource_bridge,PET_RESOURCE_IPC);
+    }else pet_free(memory, atlas, bytes);
+    close_ipc(memory->resource_bridge,builtin_map);
     pet_package_close(memory, &package);
     pet_package_stage_close(memory, stage_pin);
     if (argv) {
