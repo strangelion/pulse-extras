@@ -266,7 +266,12 @@ static pet_surface_result present_cpu(pet_surface *surface,LONG x,LONG y,BYTE op
     surface->primed=TRUE;return PET_SURFACE_OK;
 }
 #ifdef PULSE_PET_VULKAN
+static void gpu_cancel_rebuild(pet_surface *surface){
+    if(surface->rebuild_cell)HeapFree(GetProcessHeap(),0,surface->rebuild_cell);
+    surface->rebuild_cell=NULL;
+}
 static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
+    gpu_cancel_rebuild(surface);
     if(hard&&!surface->gpu_disabled){
         fputs("Companion render: Vulkan unavailable/failed; CPU fallback.\n",stderr);
         surface->gpu_disabled=TRUE;
@@ -283,6 +288,33 @@ static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
     }
     (void)pet_vk_close(&surface->gpu);
     return PET_SURFACE_OK;
+}
+static pet_surface_result gpu_start(pet_surface *surface,const uint8_t *atlas,
+    unsigned stride,unsigned sx,unsigned sy){
+    LONG_PTR style=GetWindowLongPtrW(surface->window,GWL_EXSTYLE);
+    if(surface->gpu_disabled||surface->gpu||(style&WS_EX_TRANSPARENT))return PET_SURFACE_OK;
+    surface->gpu_active=TRUE;
+    if(window_style(surface->window,(style&~(LONG_PTR)WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP))
+        surface->gpu=pet_vk_open(surface->window,surface->width,surface->height);
+    if(!surface->gpu)return gpu_fallback(surface,TRUE);
+    if(!SetWindowPos(surface->window,NULL,surface->frame_x,surface->frame_y,0,0,
+       SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||
+       !pet_vk_queue(surface->gpu,atlas,stride,sx,sy,surface->pixels,surface->frame_opacity))
+        return gpu_fallback(surface,TRUE);
+    return PET_SURFACE_OK;
+}
+/* Preserve one validated cell while the old generation drains. */
+static void gpu_stage_rebuild(pet_surface *surface,const uint8_t *atlas,
+    unsigned stride,unsigned sx,unsigned sy){
+    if(surface->gpu_disabled||(GetWindowLongPtrW(surface->window,GWL_EXSTYLE)&WS_EX_TRANSPARENT))return;
+    if(!surface->rebuild_cell){
+        surface->rebuild_cell=HeapAlloc(GetProcessHeap(),0,PET_FRAME_BYTES);
+        if(!surface->rebuild_cell){surface->gpu_disabled=TRUE;return;}
+        surface->rebuild_deadline=GetTickCount64()+500u;
+    }
+    for(unsigned y=0;y<PET_FRAME_HEIGHT;y++)
+        CopyMemory(surface->rebuild_cell+(size_t)y*PET_FRAME_WIDTH*4u,
+            atlas+((size_t)(sy+y)*stride+sx)*4u,PET_FRAME_WIDTH*4u);
 }
 #endif
 void pet_surface_disable_gpu(pet_surface *surface){
@@ -306,10 +338,23 @@ pet_surface_result pet_surface_tick(pet_surface *surface,BOOL *busy){
             fputs("Companion render: Vulkan frame presented.\n",stderr);
         }
         *busy=pet_vk_busy(surface->gpu);
-    }else if(surface->gpu){
-        /* A failed driver may retain work; bound retries to animation/input
-           wakes rather than polling indefinitely after falling back. */
-        (void)pet_vk_close(&surface->gpu);
+    }else{
+        if(surface->gpu)(void)pet_vk_close(&surface->gpu);
+        if(surface->rebuild_cell){
+            if(surface->gpu_disabled||GetTickCount64()>=surface->rebuild_deadline){
+                gpu_cancel_rebuild(surface);
+                surface->gpu_disabled=TRUE;
+                fputs("Companion render: GPU recreation cancelled; CPU retained.\n",stderr);
+            }else if(surface->gpu)*busy=TRUE;
+            else{
+                uint8_t *cell=surface->rebuild_cell;
+                surface->rebuild_cell=NULL;
+                r=gpu_start(surface,cell,PET_FRAME_WIDTH,0,0);
+                HeapFree(GetProcessHeap(),0,cell);
+                if(r!=PET_SURFACE_OK)return r;
+                *busy=surface->gpu_active;
+            }
+        }
     }
 #endif
     return PET_SURFACE_OK;
@@ -320,6 +365,7 @@ pet_surface_result pet_surface_close(pet_surface *surface) {
     if (GetCurrentThreadId() != surface->owner_thread) return PET_SURFACE_WRONG_THREAD;
     BOOL timer_ok = pet_surface_menu_end(surface) == PET_SURFACE_OK;
 #ifdef PULSE_PET_VULKAN
+    gpu_cancel_rebuild(surface);
     if(surface->gpu){
         pet_vk_retire(surface->gpu);
         ULONGLONG deadline=GetTickCount64()+100u;
@@ -429,14 +475,12 @@ static pet_surface_result present_grid(pet_surface *surface, const uint8_t *atla
     if (result != PET_SURFACE_OK) return result;
 #ifdef PULSE_PET_VULKAN
     surface->frame_x=x;surface->frame_y=y;surface->frame_opacity=opacity;
+    if(surface->rebuild_cell)
+        gpu_stage_rebuild(surface,atlas,columns*PET_FRAME_WIDTH,column*PET_FRAME_WIDTH,row*PET_FRAME_HEIGHT);
     if(!surface->gpu_disabled&&!surface->gpu&&!surface->primed){
-        LONG_PTR style=GetWindowLongPtrW(surface->window,GWL_EXSTYLE);
-        if(!(style&WS_EX_TRANSPARENT)){
-            surface->gpu_active=TRUE;
-            if(window_style(surface->window,(style&~(LONG_PTR)WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP))
-                surface->gpu=pet_vk_open(surface->window,surface->width,surface->height);
-            if(!surface->gpu)return gpu_fallback(surface,TRUE);
-        }
+        result=gpu_start(surface,atlas,columns*PET_FRAME_WIDTH,column*PET_FRAME_WIDTH,row*PET_FRAME_HEIGHT);
+        if(result!=PET_SURFACE_OK)return result;
+        if(surface->gpu_active){BOOL busy;return pet_surface_tick(surface,&busy);}
     }
     if(surface->gpu_active){
         if(!SetWindowPos(surface->window,NULL,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||
@@ -486,9 +530,8 @@ pet_surface_result pet_surface_resize(pet_surface *surface, unsigned percent,
     if (!surface->primed || percent < PET_MIN_SCALE || percent > PET_MAX_SCALE)
         return PET_SURFACE_INVALID;
 #ifdef PULSE_PET_VULKAN
-    /* Preserve transactional resize/outfit changes on the CPU path until
-       GPU recreation is supported. */
-    if(surface->gpu_active&&gpu_fallback(surface,FALSE)!=PET_SURFACE_OK)return PET_SURFACE_OS_ERROR;
+    /* Validate the replacement before retiring the old generation. */
+    BOOL restore_gpu=surface->gpu_active||surface->rebuild_cell!=NULL;
 #endif
     unsigned width = PET_FRAME_WIDTH * percent / 100;
     unsigned height = PET_FRAME_HEIGHT * percent / 100;
@@ -519,6 +562,11 @@ pet_surface_result pet_surface_resize(pet_surface *surface, unsigned percent,
         version == 1 ? 9u : (version == 2 ? 11u : 0u), row, column, pixels,
         (size_t)width * height * 4u, width, height);
     if (result != PET_SURFACE_OK) goto cleanup;
+#ifdef PULSE_PET_VULKAN
+    if(surface->gpu_active&&gpu_fallback(surface,FALSE)!=PET_SURFACE_OK){
+        result=PET_SURFACE_OS_ERROR;goto cleanup;
+    }
+#endif
     POINT position = {x, y}, origin = {0, 0};
     SIZE size = {(LONG)width, (LONG)height};
     BLENDFUNCTION blend = {AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA};
@@ -543,6 +591,8 @@ pet_surface_result pet_surface_resize(pet_surface *surface, unsigned percent,
     surface->height = height;
 #ifdef PULSE_PET_VULKAN
     surface->frame_x=x;surface->frame_y=y;surface->frame_opacity=opacity;
+    if(restore_gpu)gpu_stage_rebuild(surface,atlas,8u*PET_FRAME_WIDTH,
+        column*PET_FRAME_WIDTH,row*PET_FRAME_HEIGHT);
 #endif
     return PET_SURFACE_OK;
 cleanup:
@@ -570,6 +620,7 @@ pet_surface_result pet_surface_policy(pet_surface *surface, BOOL topmost, BOOL c
     LONG_PTR old = GetWindowLongPtrW(surface->window, GWL_EXSTYLE);
     if (!old && GetLastError()) return PET_SURFACE_OS_ERROR;
 #ifdef PULSE_PET_VULKAN
+    if(click_through)gpu_cancel_rebuild(surface);
     if(click_through&&surface->gpu_active){
         if(gpu_fallback(surface,FALSE)!=PET_SURFACE_OK)return PET_SURFACE_OS_ERROR;
         old=GetWindowLongPtrW(surface->window,GWL_EXSTYLE);

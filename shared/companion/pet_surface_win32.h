@@ -54,6 +54,8 @@ typedef struct {
 #ifdef PULSE_PET_VULKAN
     struct pet_vk *gpu;
     BOOL gpu_active,gpu_disabled;
+    uint8_t *rebuild_cell;
+    ULONGLONG rebuild_deadline;
     LONG frame_x,frame_y;
     BYTE frame_opacity;
 #endif

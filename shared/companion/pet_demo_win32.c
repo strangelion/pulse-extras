@@ -1020,11 +1020,14 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         }
         if ((smoke && now >= smoke_end) || (stress_seconds && now >= stress_end)) break;
         if (policy_hidden) {
+            /* Retire already submitted work without sampling new frames. */
+            BOOL hidden_gpu_busy=FALSE;
+            if(pet_surface_tick(&surface,&hidden_gpu_busy)!=PET_SURFACE_OK)goto cleanup;
             /* No frame sampling, gaze, outfit scheduling or new decode work
              * while hidden. Existing bounded decode may finish; consume on
              * resume. Stop/state/message events remain responsive. */
             HANDLE hidden_waits[2] = {stop, state_event};
-            DWORD hidden_result = MsgWaitForMultipleObjectsEx(2, hidden_waits, INFINITE,
+            DWORD hidden_result = MsgWaitForMultipleObjectsEx(2, hidden_waits, hidden_gpu_busy?8u:INFINITE,
                 QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (hidden_result == WAIT_OBJECT_0) { stopped = 1; break; }
             if (hidden_result == WAIT_FAILED || (hidden_result >= WAIT_ABANDONED_0 &&

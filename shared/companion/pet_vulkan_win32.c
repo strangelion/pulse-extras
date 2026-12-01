@@ -16,7 +16,8 @@ struct pet_vk {
     PulseVkScene scene;
     HRGN queued_region,pending_region;
     BYTE opacity;
-    int queued,retiring;
+    int queued,retiring,cached;
+    uint8_t uploaded_cell[PET_FRAME_BYTES];
     ULONGLONG submitted_at;
     uint8_t cell[PET_FRAME_BYTES];
 };
@@ -108,9 +109,14 @@ int pet_vk_tick(pet_vk *v){
     }
     if(v->queued){
         PulseBatchRegion region={0,0,PET_FRAME_WIDTH,PET_FRAME_HEIGHT};
-        VkResult r=pulse_vk_scene_upload(&v->scene,region,v->cell,sizeof(v->cell),
-            PET_FRAME_WIDTH,PET_FRAME_HEIGHT,0,0);
-        if(r!=VK_SUCCESS)return -1;
+        VkResult r=VK_SUCCESS;
+        /* Compare owned bytes, not asset addresses that may be recycled. */
+        if(!v->cached||memcmp(v->uploaded_cell,v->cell,sizeof(v->cell))){
+            r=pulse_vk_scene_upload(&v->scene,region,v->cell,sizeof(v->cell),
+                PET_FRAME_WIDTH,PET_FRAME_HEIGHT,0,0);
+            if(r!=VK_SUCCESS)return -1;
+            memcpy(v->uploaded_cell,v->cell,sizeof(v->cell));v->cached=1;
+        }
         PulseBatchItem item={.w=(int32_t)v->width,.h=(int32_t)v->height,
             .clip_right=(int32_t)v->width,.clip_bottom=(int32_t)v->height,
             .uw=PET_FRAME_WIDTH,.vh=PET_FRAME_HEIGHT,.color=((uint32_t)v->opacity<<24)|0xffffffu,
