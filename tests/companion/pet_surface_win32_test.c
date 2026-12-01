@@ -109,6 +109,17 @@ static int alpha_fixture(void){
 }
 
 int main(void) {
+    int rc = 1;
+    const size_t bytes = (size_t)1536 * 2288 * 4;
+    uint8_t *atlas = calloc(1, bytes);
+    uint8_t *out = malloc(PET_FRAME_BYTES);
+    pet_surface surface = {0};
+    HANDLE thread = NULL;
+    HMENU radio = NULL;
+    MENUITEMINFOW item = {0};
+    quota_fixture q = {{0}, {0}, UINT32_MAX, 0};
+    const pet_resources budget = {&q, fixture_reserve, fixture_release, fixture_failed, NULL};
+    CHECK(atlas && out);
     CHECK(pet_deadline_wait(1080,pet_frame_deadline(1000,100))==20);
     CHECK(pet_deadline_wait(1100,pet_frame_deadline(1000,100))==0);
     CHECK(pet_deadline_wait(1500,pet_frame_deadline(1000,100))==0);
@@ -130,17 +141,6 @@ int main(void) {
     CHECK((pose.status&PET_RENDER_GAZE_STATIC_FLAG)!=0);
     pet_render_gaze_note(&pose,FALSE);
     CHECK((pose.status&PET_RENDER_GAZE_STATIC_FLAG)==0);
-    int rc = 1;
-    const size_t bytes = (size_t)1536 * 2288 * 4;
-    uint8_t *atlas = calloc(1, bytes);
-    uint8_t *out = malloc(PET_FRAME_BYTES);
-    pet_surface surface = {0};
-    HANDLE thread = NULL;
-    HMENU radio = NULL;
-    MENUITEMINFOW item = {0};
-    quota_fixture q = {{0}, {0}, UINT32_MAX, 0};
-    const pet_resources budget = {&q, fixture_reserve, fixture_release, fixture_failed, NULL};
-    CHECK(atlas && out);
     CHECK(alpha_fixture());
     wchar_t scratch_name[16], escaped_name[16];
     CHECK(pulse_menu_escape_utf8("A&B", scratch_name, 16, escaped_name, 16));
