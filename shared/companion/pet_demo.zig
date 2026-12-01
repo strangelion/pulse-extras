@@ -64,7 +64,7 @@ fn sampleFrame(version: u32, reaction: u32, elapsed: u64, reduced: c_int, track:
     const layout = layoutFor(version) orelse return 1;
     if (track.count != 0) {
         if (layout != .v1 or track.count > assets.imported_timeline.max_frames) return 1;
-        const point = track.sample(elapsed, reduced != 0);
+        const point = track.sampleAction(reaction, elapsed, reduced != 0);
         output.* = .{ .row = point.index / assets.columns, .column = point.index % assets.columns, .wait_ms = point.wait_ms };
         return 0;
     }

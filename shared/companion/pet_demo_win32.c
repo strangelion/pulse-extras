@@ -1176,7 +1176,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
          * finite reaction code. No new opportunity during capture, reduced
          * motion or an outstanding optional animation. */
         pet_demo_sample base_point = {0};
-        if (sample(version, reaction, now - (package.meta.timeline.count ? imported_started : started), reduced, &package.meta.timeline, &base_point)) goto cleanup;
+        if (sample(version, reaction, now - (package.meta.timeline.count && !package.meta.timeline.action_frames[0] ? imported_started : started), reduced, &package.meta.timeline, &base_point)) goto cleanup;
         int switch_due = pet_wardrobe_switch_due(auto_outfit, outfit, schedule_target, rejected_outfits);
         if (switch_due && shown && !pressed && !activity && !activity_displayed &&
             base_point.row == 0 && !async->busy(async->owner)) {
@@ -1222,7 +1222,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 ++frames;
             }
         } else {
-            if (sample(version, reaction, now - (package.meta.timeline.count ? imported_started : started), reduced, &package.meta.timeline, &point)) goto cleanup;
+            if (sample(version, reaction, now - (package.meta.timeline.count && !package.meta.timeline.action_frames[0] ? imported_started : started), reduced, &package.meta.timeline, &point)) goto cleanup;
             if (pet_gaze_eligible(version, gaze_supported && gaze_enabled, shown, reduced,
                 pressed, activity_displayed, point.row)) {
                 if (now >= gaze.next) {

@@ -1106,10 +1106,10 @@ fn writeTimedAnimation(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io
     }
     var durations: [max_frames]u32 = undefined;
     for (frames, 0..) |frame, i| durations[i] = frame.duration_ms;
-    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..frames.len], frames[0].plays, description);
+    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..frames.len], frames[0].plays, null, description);
 }
 
-fn writeTimedAtlas(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io.Dir, source_id: []const u8, atlas: []const u8, durations: []const u32, plays: u32, description: []const u8) !void {
+fn writeTimedAtlas(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io.Dir, source_id: []const u8, atlas: []const u8, durations: []const u32, plays: u32, action_frames: ?[4]u32, description: []const u8) !void {
     if (durations.len == 0 or durations.len > max_frames) return error.ResourceLimit;
     const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
     defer allocator.free(webp);
@@ -1124,7 +1124,11 @@ fn writeTimedAtlas(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io.Dir
         if (i != 0) try json.append(allocator, ',');
         try json.appendSlice(allocator, try std.fmt.bufPrint(&number, "{d}", .{clampDelay(duration)}));
     }
-    try json.appendSlice(allocator, "]}}");
+    try json.append(allocator, ']');
+    if (action_frames) |counts| {
+        try json.appendSlice(allocator, try std.fmt.bufPrint(&number, ",\"actionFrames\":[{d},{d},{d},{d}]", .{ counts[0], counts[1], counts[2], counts[3] }));
+    }
+    try json.appendSlice(allocator, "}}");
     try writeClassicStage(io, scratch, json.items, webp);
 }
 
@@ -1473,7 +1477,7 @@ fn convertVpetSequence(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io
         blitCell(atlas, @intCast(i % assets.columns), @intCast(i / assets.columns), &frame, 0);
         durations[i] = entry.frame.duration_ms;
     }
-    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..blobs.len], 0, "从 VPet PNG 动画序列导入");
+    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..blobs.len], 0, null, "从 VPet PNG 动画序列导入");
     return true;
 }
 
@@ -1845,27 +1849,102 @@ pub fn convertDirectoryWithDecoder(
     }
 
     var total_read: usize = 0;
-    if (try collectDefaultVpet(io, allocator, source_dir, &blobs, &total_read)) {
-        if (!try convertVpetSequence(io, allocator, scratch, source_id, blobs.items)) return error.UnsupportedFormat;
-        return .vpet_sequence;
-    }
+    if (try convertVpetCharacter(io, allocator, source_dir, scratch, source_id)) return .vpet_sequence;
     try collectDirImages(io, allocator, source_dir, "", 0, &blobs, &total_read);
     return convertBlobsToClassic(io, allocator, scratch, source_id, blobs.items, native);
 }
 
-// Recognize the common character-root layout without scanning every
-// animation or following a reparse point through intermediate folders.
-fn collectDefaultVpet(io: std.Io, allocator: std.mem.Allocator, source_dir: std.Io.Dir, blobs: *std.ArrayListUnmanaged(NamedBlob), total_read: *usize) !bool {
-    const defaults = source_dir.openDir(io, "Default", .{ .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => return false,
-        else => return err,
-    };
-    defer defaults.close(io);
-    const normal = defaults.openDir(io, "Nomal", .{ .follow_symlinks = false }) catch return error.UnsupportedFormat;
-    defer normal.close(io);
-    const variant = normal.openDir(io, "1", .{ .iterate = true, .follow_symlinks = false }) catch return error.UnsupportedFormat;
-    defer variant.close(io);
-    try collectDirImages(io, allocator, variant, "Default/Nomal/1", 2, blobs, total_read);
+// Exact upstream-style directories only. Every directory component is
+// opened separately without following symlinks; no LPS or mod execution.
+fn openVpetGroup(io: std.Io, source: std.Io.Dir, path: []const u8) !?std.Io.Dir {
+    var current = source;
+    var owns = false;
+    errdefer if (owns) current.close(io);
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        const next = current.openDir(io, part, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => {
+                if (owns) current.close(io);
+                return null;
+            },
+            else => return err,
+        };
+        if (owns) current.close(io);
+        current = next;
+        owns = true;
+    }
+    return if (owns) current else null;
+}
+
+// Only one group's encoded data and one decoded frame are resident alongside
+// the final atlas. Unlike generic discovery, recognized groups fail closed
+// on malformed frames, budget exhaustion or gaps.
+fn packVpetGroup(io: std.Io, allocator: std.mem.Allocator, source: std.Io.Dir, path: []const u8, atlas: []u8, durations: *[max_frames]u32, count: *usize, total_read: *usize) !u32 {
+    const dir = (try openVpetGroup(io, source, path)) orelse return 0;
+    defer dir.close(io);
+    var blobs: std.ArrayListUnmanaged(NamedBlob) = .empty;
+    defer {
+        for (blobs.items) |blob| {
+            allocator.free(blob.name);
+            allocator.free(blob.bytes);
+        }
+        blobs.deinit(allocator);
+    }
+    var iter = dir.iterate();
+    while (try iter.next(io)) |entry| {
+        if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") or std.mem.startsWith(u8, entry.name, "._")) continue;
+        if (entry.kind != .file or vpet.parse(entry.name) == null) return error.InvalidFormat;
+        if (blobs.items.len >= max_frames - count.*) return error.ResourceLimit;
+        const file = try dir.openFile(io, entry.name, .{ .follow_symlinks = false });
+        defer file.close(io);
+        const stat = try file.stat(io);
+        if (stat.kind != .file or stat.size == 0 or stat.size > max_image_bytes or stat.size > max_source_bytes - total_read.*) return error.ResourceLimit;
+        const bytes = try allocator.alloc(u8, @intCast(stat.size));
+        errdefer allocator.free(bytes);
+        if ((try file.readPositionalAll(io, bytes, 0)) != bytes.len) return error.Io;
+        const name = try allocator.dupe(u8, entry.name);
+        errdefer allocator.free(name);
+        try blobs.append(allocator, .{ .name = name, .bytes = bytes });
+        total_read.* += bytes.len;
+    }
+    var order: [max_frames]VpetEntry = undefined;
+    if (!try vpetOrder(blobs.items, &order)) return error.InvalidFormat;
+    for (order[0..blobs.items.len]) |entry| {
+        const blob = blobs.items[entry.blob];
+        if (hasApngControl(blob.bytes)) return error.UnsupportedFormat;
+        var frame = try decodePng(allocator, blob.bytes);
+        defer frame.deinit(allocator);
+        const i = count.*;
+        blitCell(atlas, @intCast(i % assets.columns), @intCast(i / assets.columns), &frame, 0);
+        durations[i] = entry.frame.duration_ms;
+        count.* += 1;
+    }
+    return @intCast(blobs.items.len);
+}
+
+fn convertVpetCharacter(io: std.Io, allocator: std.mem.Allocator, source: std.Io.Dir, scratch: std.Io.Dir, source_id: []const u8) !bool {
+    const probe = (try openVpetGroup(io, source, "Default/Nomal/1")) orelse return false;
+    probe.close(io);
+    if (!inventory.validSource(source_id)) return error.InvalidFormat;
+    const atlas = try allocator.alloc(u8, @as(usize, atlas_w) * atlas_h * 4);
+    defer allocator.free(atlas);
+    @memset(atlas, 0);
+    var durations: [max_frames]u32 = undefined;
+    var counts: [4]u32 = @splat(0);
+    var count: usize = 0;
+    var total_read: usize = 0;
+    counts[0] = try packVpetGroup(io, allocator, source, "Default/Nomal/1", atlas, &durations, &count, &total_read);
+    if (counts[0] == 0) return error.InvalidFormat;
+    counts[1] = try packVpetGroup(io, allocator, source, "WORK/Calligraphy/Nomal/B", atlas, &durations, &count, &total_read);
+    counts[2] = try packVpetGroup(io, allocator, source, "Sleep/B_Nomal", atlas, &durations, &count, &total_read);
+    // Play touch start, loop segment once, and end in order. No simulation
+    // of VPet mood or input-hold state; the Pulse interaction is one-shot.
+    const touch_start = try packVpetGroup(io, allocator, source, "Touch_Head/A_Nomal", atlas, &durations, &count, &total_read);
+    const touch_loop = try packVpetGroup(io, allocator, source, "Touch_Head/B_Nomal", atlas, &durations, &count, &total_read);
+    const touch_end = try packVpetGroup(io, allocator, source, "Touch_Head/C_Nomal", atlas, &durations, &count, &total_read);
+    if (touch_loop == 0 and (touch_start != 0 or touch_end != 0)) return error.InvalidFormat;
+    counts[3] = touch_start + touch_loop + touch_end;
+    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..count], 0, counts, "从 VPet 角色动作导入");
     return true;
 }
 
