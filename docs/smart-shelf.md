@@ -254,34 +254,54 @@ Runtime definitions use `PULSE-SHELF-LUA/1` with reviewed source, allowed step n
 
 ## Smart Shelf management, shortcuts, and window materials
 
-The Pulse context-menu action opens one movable, resizable Smart Shelf window.
-Its Overview contains the island, wheel and tray controls. The action catalog,
-permissions, profile and wheel controls use the same window. Closing it also
-retires the island, wheel and associated activity. Opening it again from the
-same folder does not reuse a closed control.
+The Pulse context-menu action opens one movable, resizable 5-tab Smart Shelf
+window starting on `总览与托盘 / Overview` (`总览与托盘`, `轮盘与交互`,
+`灵动岛与组件`, `外观与材质`, `动作与配置`). Closing the Settings window
+keeps the Dynamic Island, radial wheel, and configured shortcut running whenever
+the Island is open (click `⚙ 设置` on the expanded Island or the host command to
+reopen Settings); use the explicit `退出灵动架` control to stop all Smart Shelf
+surfaces and hotkeys together.
 
-Click a sector in the larger wheel editor, then pick the exact binding from the
-action list or clear the slot. Editing never runs the action. The input page
-displays keyboard names or the recorded mouse side button. Ctrl/Alt keyboard
-chords retain their global or Pulse scope when explicitly selected. Mouse side
-buttons are received only over the island. No global mouse hook is installed.
-Inbound drags animate inward after Pulse accepts the copy-reference request.
-The status remains a submission acknowledgement. Reduced motion suppresses the
-decorative movement.
+Out-of-the-box inner wheel slots are pre-populated with real built-in actions
+(`shelf.copy_path`, `shelf.copy_name`, `shelf.select_next`, `shelf.reveal`,
+`shelf.search`, `shelf.collect`) plus `shelf.refresh` on the outer ring. In the
+visual wheel editor, clicking a sector cycles its binding live in-place without
+closing the wheel; clicking the center (`完成编辑`) finishes editing. Ring-aware
+gesture confirmation settles briefly on the inner ring so fast outward flicks
+reach outer-ring actions reliably, and hovered dwell/gesture candidates display
+a live radial progress fill.
 
-Window Effects offers five preview cards for Solid, Acrylic, Mica, Mica Alt
-and Liquid Glass. Acrylic, Mica and Mica Alt request Windows backdrop types
-3, 2 and 4. Windows supplies the corner radius for these three materials.
-Solid and Liquid Glass use the island's configured radius.
+The expanded Dynamic Island includes an inline tray item switcher (`◀` / `▶`)
+displaying the selected filename and index (`[k/N]`) for direct drag-out, plus
+explicitly toggleable owner-requested modules stored in backward-compatible V11
+profiles (preserving V1–V10 import):
 
-The liquid renderer uses an authorized GPU-local desktop crop, rounded-distance
-normals, edge displacement, chromatic dispersion and two soft directional rim
-lobes. Its D3D and Vulkan paths share these optics. Vulkan can retain a result
-for the same view for up to 100 ms after the source advances. Changes in
-geometry or optics invalidate incompatible results. DXGI can deliver a fresh
-frame with protected pixels already blacked out. These frames are processed
-synchronously by D3D11, with previous Vulkan results discarded. Pointer-only
-updates cannot refresh a masked frame. The island shows Solid when there is
-no usable live source or when consent is withdrawn. Old simulated choices
-migrate to Solid when loading saved profiles. Installed-host results are tracked in the
+- **Local Clock (`widget_clock`)**: minute-aligned `GetLocalTime` display (`HH:MM`
+  in compact pill, date/weekday in expanded header); zero network, no 60 FPS idle
+  loop.
+- **Media Player Controls (`widget_media`)**: opt-in `⏮`, `⏯`, `⏭`, `🔇` buttons
+  on the expanded Island emitting standard Win32 media virtual keys via
+  `SendInput` on explicit user click only.
+- **Weather (`widget_weather`, default OFF)**: privacy-first opt-in background
+  host task querying only allowlisted `api.open-meteo.com` using a fixed
+  compile-time table of 12 city coordinates (`weather_city`, never
+  auto-geolocated; no redirects, cookies, or authentication; bounded 4 KiB
+  response).
+- **Fullscreen Auto-Hide (`hide_fullscreen`)**: automatically hides the topmost
+  Island while a fullscreen application occupies the monitor, restoring it when
+  exited.
+
+Window Effects (`外观与材质`) unifies theme, palette, opacity, motion, render
+quality, five material preview cards (`纯色`, `亚克力`, `Mica`, `Mica Alt`,
+`液态玻璃`), liquid consent, and optics controls with conditional enablement for
+inapplicable options. Shared renderers (`shared/render/`) adapt across broader
+CPU/GPU environments: Vulkan relaxes external image usage flags, single-node
+LUID masks, queue-family selection (supporting compute-only queues), and memory
+type selection (discrete VRAM, UMA/ReBAR iGPUs, non-coherent memory with aligned
+flushes, and software/virtual drivers); D3D11 supports explicit feature-level
+negotiation (`11_1` down to `9_3` + opt-in `PULSE_SHELF_WARP=1`) with FL 10_0+
+gating for lens shaders and GPU timestamps; Direct2D uses `DEFAULT` DXGI render
+targets and system locale text fallback; CPU surfaces use DPI/area/budget-aware
+adaptive supersampling and branch-free `/255` edge premultiplication.
+Installed-host acceptance remains deferred and tracked in the
 [final host acceptance record](final-host-acceptance.md).

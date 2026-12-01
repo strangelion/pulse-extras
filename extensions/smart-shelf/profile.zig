@@ -6,7 +6,16 @@ const catalog = @import("catalog.zig");
 
 pub const capacity = 4096;
 const header = "PULSE-SHELF/1";
-pub const ids = [_][]const u8{ "", "shelf.copy_path", "shelf.select_next", "shelf.refresh" };
+pub const ids = [_][]const u8{
+    "",
+    "shelf.copy_path",
+    "shelf.select_next",
+    "shelf.refresh",
+    "shelf.copy_name",
+    "shelf.reveal",
+    "shelf.search",
+    "shelf.collect",
+};
 
 fn known(id: []const u8) ?[]const u8 {
     for (ids) |candidate| {
@@ -73,6 +82,8 @@ test "profile roundtrip preserves hidden bindings and rejects unknown IDs and tr
     try std.testing.expectError(error.InvalidProfile, encode(&cfg, &bytes));
 }
 
+pub const weather_city_count: u32 = 12;
+
 pub const Visual = extern struct {
     motion: u32 = 1, // 0 off, 1 normal, 2 fast, 3 relaxed
     theme: u32 = 0, // 0 slate, 1 indigo, 2 jade
@@ -100,9 +111,15 @@ pub const Visual = extern struct {
     lens_dispersion: u32 = 2,
     lens_highlight: u32 = 100,
     lens_refresh: u32 = 0,
+    widget_clock: u32 = 1, // 0 off, 1 local clock on island
+    widget_media: u32 = 1, // 0 off, 1 explicit-click media keys on expanded island
+    widget_weather: u32 = 0, // 0 off (default privacy-first), 1 opt-in weather widget
+    weather_city: u32 = 0, // 0..11 fixed coordinate city presets
+    hide_fullscreen: u32 = 1, // 0 always show, 1 auto-hide during fullscreen apps/games
+    auto_save: u32 = 0, // 0 manual save, 1 auto-save profile edits
 
     pub fn valid(self: Visual) bool {
-        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 4 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= 257 and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and (self.island_style == 0 or (self.island_style >= 6 and self.island_style <= 9)) and self.render_quality <= 4 and self.lens_refraction <= 20 and self.lens_blur <= 12 and self.lens_dispersion <= 4 and self.lens_highlight <= 200 and self.lens_refresh <= 3 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and (if (self.trigger == 4) self.hotkey_mods == 0 and (self.hotkey_key == 5 or self.hotkey_key == 6) else validChord(self.hotkey_key, self.hotkey_mods));
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 4 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= 257 and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and (self.island_style == 0 or (self.island_style >= 6 and self.island_style <= 9)) and self.render_quality <= 4 and self.lens_refraction <= 20 and self.lens_blur <= 12 and self.lens_dispersion <= 4 and self.lens_highlight <= 200 and self.lens_refresh <= 3 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and self.widget_clock <= 1 and self.widget_media <= 1 and self.widget_weather <= 1 and self.weather_city < weather_city_count and self.hide_fullscreen <= 1 and self.auto_save <= 1 and (if (self.trigger == 4) self.hotkey_mods == 0 and (self.hotkey_key == 5 or self.hotkey_key == 6) else validChord(self.hotkey_key, self.hotkey_mods));
     }
 
     pub fn validChord(key: u32, mods: u32) bool {
@@ -117,13 +134,20 @@ pub const Visual = extern struct {
             else => 1.0,
         };
     }
+
+    fn needsV11(self: Visual) bool {
+        return self.widget_clock != 1 or self.widget_media != 1 or self.widget_weather != 0 or self.weather_city != 0 or self.hide_fullscreen != 1 or self.auto_save != 0;
+    }
 };
 
 pub const Full = struct { wheel: dual.Config, visual: Visual = .{} };
 
 pub fn encodeFull(cfg: *const dual.Config, visual: Visual, out: []u8) ![]const u8 {
     if (!visual.valid()) return error.InvalidProfile;
-    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/{d}\n{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ @as(u32, if (visual.island_style == 9) 10 else if (visual.trigger == 4) 9 else 8), visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect, visual.confirm, visual.dwell_ms, visual.gesture_dip, visual.island_position, visual.island_monitor, visual.island_x, visual.island_y, visual.island_palette, visual.island_style, visual.island_width, visual.island_height, visual.island_radius, visual.render_quality, visual.lens_refraction, visual.lens_blur, visual.lens_dispersion, visual.lens_highlight, visual.lens_refresh });
+    const prefix = if (visual.needsV11())
+        try std.fmt.bufPrint(out, "PULSE-SHELF/11\n{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect, visual.confirm, visual.dwell_ms, visual.gesture_dip, visual.island_position, visual.island_monitor, visual.island_x, visual.island_y, visual.island_palette, visual.island_style, visual.island_width, visual.island_height, visual.island_radius, visual.render_quality, visual.lens_refraction, visual.lens_blur, visual.lens_dispersion, visual.lens_highlight, visual.lens_refresh, visual.widget_clock, visual.widget_media, visual.widget_weather, visual.weather_city, visual.hide_fullscreen, visual.auto_save })
+    else
+        try std.fmt.bufPrint(out, "PULSE-SHELF/{d}\n{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ @as(u32, if (visual.island_style == 9) 10 else if (visual.trigger == 4) 9 else 8), visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect, visual.confirm, visual.dwell_ms, visual.gesture_dip, visual.island_position, visual.island_monitor, visual.island_x, visual.island_y, visual.island_palette, visual.island_style, visual.island_width, visual.island_height, visual.island_radius, visual.render_quality, visual.lens_refraction, visual.lens_blur, visual.lens_dispersion, visual.lens_highlight, visual.lens_refresh });
     const body = try encode(cfg, out[prefix.len..]);
     return out[0 .. prefix.len + body.len];
 }
@@ -137,7 +161,8 @@ pub fn decodeFull(bytes: []const u8) !Full {
     const version5 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/5");
     const version6 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/6");
     const version7 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/7");
-    const version10 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/10");
+    const version11 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/11");
+    const version10 = version11 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/10");
     const version9 = version10 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/9");
     const version8 = version9 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/8");
     if (!version3 and !version4 and !version5 and !version6 and !version7 and !version8 and !std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
@@ -178,6 +203,14 @@ pub fn decodeFull(bytes: []const u8) !Full {
         v.lens_dispersion = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.lens_highlight = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.lens_refresh = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    }
+    if (version11) {
+        v.widget_clock = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.widget_media = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.widget_weather = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.weather_city = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.hide_fullscreen = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.auto_save = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     }
     if (!version10 and v.island_style == 9) return error.InvalidProfile;
     if (v.island_style >= 1 and v.island_style <= 5) v.island_style = 0;
@@ -311,4 +344,21 @@ test "retired simulated materials migrate to solid and Mica Alt roundtrips" {
     try std.testing.expect(std.mem.startsWith(u8, encoded, "PULSE-SHELF/10\n"));
     try std.testing.expectEqualDeep(style, (try decodeFull(encoded)).visual);
     try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_style = 4 }, &buf));
+}
+
+test "V11 island widgets, fullscreen auto-hide, and auto-save roundtrip and validate bounds" {
+    var cfg: dual.Config = .{};
+    cfg.inner[0] = "shelf.copy_name";
+    cfg.inner[1] = "shelf.reveal";
+    cfg.inner[2] = "shelf.search";
+    cfg.inner[3] = "shelf.collect";
+    var buf: [capacity]u8 = undefined;
+    const v: Visual = .{ .widget_clock = 0, .widget_media = 1, .widget_weather = 1, .weather_city = 5, .hide_fullscreen = 0, .auto_save = 1 };
+    const encoded = try encodeFull(&cfg, v, &buf);
+    try std.testing.expect(std.mem.startsWith(u8, encoded, "PULSE-SHELF/11\n"));
+    const restored = try decodeFull(encoded);
+    try std.testing.expectEqualDeep(v, restored.visual);
+    try std.testing.expectEqualStrings("shelf.collect", restored.wheel.inner[3]);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .weather_city = weather_city_count }, &buf));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .widget_weather = 2 }, &buf));
 }

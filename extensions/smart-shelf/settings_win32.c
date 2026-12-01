@@ -1,4 +1,4 @@
-/* Native, resizable settings window. Standard controls preserve system
+/* Native, resizable 5-tab settings window. Standard controls preserve system
  * keyboard/accessibility/theme behavior; all settings dispatch to one owner. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -7,50 +7,78 @@
 #include <stddef.h>
 #include <wchar.h>
 #include "native_visuals.h"
-#define SETTINGS_COUNT 80
+
+#define SETTINGS_COUNT 96
+#define SETTINGS_EXTRA 80
 #define SETTINGS_MATERIAL 75
 #define SETTINGS_MANAGER 51
 #define SETTINGS_SEARCH 64
 #define SETTINGS_SEARCH_BUTTON 65
+#define SETTINGS_INNER_COMBO 1
+#define SETTINGS_OUTER_COMBO 2
 #define SETTINGS_BINDING 4
-#define SETTINGS_BINDING_FIRST 9100
-#define SETTINGS_CLOSE_REQUEST 9000
+#define SETTINGS_DWELL 11
+#define SETTINGS_GESTURE 12
+#define SETTINGS_POSITION 26
+#define SETTINGS_MONITOR 27
+#define SETTINGS_PALETTE 28
+#define SETTINGS_CITY 29
+#define SETTINGS_SLIDER 30
+#define SETTINGS_SLIDER_LABEL 35
+#define SETTINGS_QUALITY 40
+#define SETTINGS_LIQUID 41
 #define SETTINGS_OPTICS 42
 #define SETTINGS_OPTICS_LABEL 46
 #define SETTINGS_REFRESH 50
-#define SETTINGS_LIQUID 41
-#define SETTINGS_QUALITY 40
-#define SETTINGS_MONITOR 27
-#define SETTINGS_PALETTE 28
-#define SETTINGS_STYLE 29
-#define SETTINGS_SLIDER 30
-#define SETTINGS_SLIDER_LABEL 35
-#define SETTINGS_POSITION 26
+
+#define SETTINGS_BINDING_FIRST 9100
+#define SETTINGS_CLOSE_REQUEST 9000
 #define SETTINGS_POSITION_FIRST 100
-#define SETTINGS_GROUPS 10
+#define SETTINGS_MONITOR_FIRST 200
+#define SETTINGS_PALETTE_FIRST 500
+#define SETTINGS_STYLE_FIRST 520
+#define SETTINGS_QUALITY_FIRST 540
+#define SETTINGS_LIQUID_TOGGLE 560
+#define SETTINGS_REFRESH_FIRST 580
+#define SETTINGS_INNER_FIRST 600
+#define SETTINGS_OUTER_FIRST 620
+#define SETTINGS_CITY_FIRST 640
+#define SETTINGS_EXTRA_FIRST 660
+#define SETTINGS_GROUPS 5
 #define SETTINGS_NAV 700
 #define SETTINGS_FIRST 800
+
 typedef void (*SettingsCallback)(void *,uint32_t);
 typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
     HWND controls[SETTINGS_COUNT];uint32_t group,closing,liquid_allowed;
 } Settings;
-static const unsigned starts[]={0,8,13,19,26,42,51,61,69,75,80};
-static const WCHAR *const groups[]={L"轮盘布局 / Wheel",L"交互方式 / Input",L"外观动画 / Appearance",L"配置管理 / Profiles",L"高级设置 / Advanced",L"玻璃光学 / Optics",L"总览 / Overview",L"搜索动作 / Catalog",L"动作授权 / Actions",L"窗口效果 / Effects"};
+
+static const WCHAR *const groups[SETTINGS_GROUPS]={
+    L"总览与托盘 / Overview",
+    L"轮盘与交互 / Wheel & Input",
+    L"灵动岛与组件 / Island & Widgets",
+    L"外观与材质 / Appearance & Effects",
+    L"动作与配置 / Actions & Profiles"
+};
 static const WCHAR *const optics_names[]={L"折射位移",L"模糊半径",L"色散偏移",L"高光强度"};
 static const unsigned optics_max[]={20,12,4,200};
 static const WCHAR *const refresh_names[]={L"背景刷新：自适应",L"背景刷新：经济 (~15Hz)",L"背景刷新：标准 (~30Hz)",L"背景刷新：快速 (~60Hz)"};
-static const WCHAR *const positions[]={L"灵动岛位置：顶部居中",L"灵动岛位置：左上",L"灵动岛位置：右上",L"灵动岛位置：左侧居中",L"灵动岛位置：屏幕中央",L"灵动岛位置：右侧居中",L"灵动岛位置：左下",L"灵动岛位置：底部居中",L"灵动岛位置：右下",L"灵动岛位置：自由拖动"};
-static const WCHAR *const palettes[]={L"配色：跟随轮盘",L"配色：石墨",L"配色：海蓝",L"配色：靛紫",L"配色：青绿",L"配色：玫瑰",L"配色：琥珀",L"配色：象牙白"};
+static const WCHAR *const positions[]={L"停靠位置：顶部居中",L"停靠位置：左上",L"停靠位置：右上",L"停靠位置：左侧居中",L"停靠位置：屏幕中央",L"停靠位置：右侧居中",L"停靠位置：左下",L"停靠位置：底部居中",L"停靠位置：右下",L"停靠位置：自由拖动"};
+static const WCHAR *const palettes[]={L"灵动岛配色：跟随轮盘",L"配色：石墨",L"配色：海蓝",L"配色：靛紫",L"配色：青绿",L"配色：玫瑰",L"配色：琥珀",L"配色：象牙白"};
+static const WCHAR *const cities[]={L"天气城市：北京",L"天气城市：上海",L"天气城市：深圳",L"天气城市：广州",L"天气城市：杭州",L"天气城市：成都",L"天气城市：东京",L"天气城市：新加坡",L"天气城市：伦敦",L"天气城市：纽约",L"天气城市：旧金山",L"天气城市：悉尼"};
 static const WCHAR *const materials[]={L"纯色",L"亚克力",L"Mica",L"Mica Alt",L"液态玻璃"};
 static const uint32_t material_ids[]={0,6,7,9,8};
 static const WCHAR selection_prop[]=L"PulseExtras.Shelf.SettingsSelection.v1";
+static const WCHAR hover_prop[]=L"PulseExtras.Shelf.SettingsHover.v1";
+static const WCHAR material_prop[]=L"PulseExtras.Shelf.SettingsMaterial.v1";
 static const WCHAR *const qualities[]={L"渲染精度：自动",L"渲染精度：经济",L"渲染精度：标准",L"渲染精度：高",L"渲染精度：极高"};
 static const WCHAR *const slider_names[]={L"水平位置",L"垂直位置",L"宽度",L"高度",L"圆角半径"};
 static const unsigned slider_min[]={0,0,75,75,0},slider_max[]={1000,1000,150,150,80};
+
 static LRESULT CALLBACK settings_proc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
-static const WCHAR material_prop[]=L"PulseExtras.Shelf.SettingsMaterial.v1";
+
 static int settings_material(HWND w,COLORREF *base,COLORREF *ink) {
     UINT_PTR saved=(UINT_PTR)GetPropW(w,material_prop);
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
@@ -76,19 +104,22 @@ static void apply_material(HWND w,const ShelfVisual *v) {
     RedrawWindow(w,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 }
 
-/* Standard controls borrow a process-independent stock GUI font.
- * No per-window font allocation or deletion, including DPI changes.
- * The ABI's font field remains reserved for owned resources (always NULL). */
+/* Per-window DPI-scaled Segoe UI font owned strictly by Settings and freed
+ * on DPI change and WM_NCDESTROY (falls back cleanly to stock GUI font). */
 static void set_font(Settings *s){
-    WPARAM font=(WPARAM)GetStockObject(DEFAULT_GUI_FONT);
-    if(!font)return;
+    HFONT fresh=s->window?pulse_window_font(s->window,13):NULL;
+    HFONT old=s->font;
+    WPARAM font=(WPARAM)(fresh?fresh:(HFONT)GetStockObject(DEFAULT_GUI_FONT));
+    if(fresh)s->font=fresh;
     HWND fixed[]={s->navigation,s->heading,s->status};
     for(unsigned k=0;k<sizeof(fixed)/sizeof(fixed[0]);k++)
         if(fixed[k])SendMessageW(fixed[k],WM_SETFONT,font,TRUE);
     for(unsigned k=0;k<SETTINGS_COUNT;k++)
         if(s->controls[k])SendMessageW(s->controls[k],WM_SETFONT,font,TRUE);
+    if(old&&old!=s->font)DeleteObject(old);
 }
 static void combo_select(HWND combo,uint32_t value){
+    if(!combo)return;
     LRESULT n=SendMessageW(combo,CB_GETCOUNT,0,0);
     for(LRESULT i=0;i<n;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)value){
         if(SendMessageW(combo,CB_GETCURSEL,0,0)!=i)SendMessageW(combo,CB_SETCURSEL,i,0);
@@ -129,18 +160,26 @@ static void slider_label(Settings *s,unsigned n,uint32_t value){
     WCHAR text[80];
     if(n<2)swprintf(text,80,L"%ls：%u.%u%%",slider_names[n],value/10,value%10);
     else swprintf(text,80,n==4?L"%ls：%u DIP":L"%ls：%u%%",slider_names[n],value);
-    SetWindowTextW(s->controls[SETTINGS_SLIDER_LABEL+n],text);
+    if(s->controls[SETTINGS_SLIDER_LABEL+n])SetWindowTextW(s->controls[SETTINGS_SLIDER_LABEL+n],text);
 }
 static void optics_label(Settings *s,unsigned n,uint32_t value){
     WCHAR text[80];swprintf(text,80,n==3?L"%ls：%u%%":L"%ls：%u px",optics_names[n],value);
-    SetWindowTextW(s->controls[SETTINGS_OPTICS_LABEL+n],text);
+    if(s->controls[SETTINGS_OPTICS_LABEL+n])SetWindowTextW(s->controls[SETTINGS_OPTICS_LABEL+n],text);
+}
+static void place(Settings *s,unsigned idx,int x,int y,int w,int h){
+    if(idx>=SETTINGS_COUNT||!s->controls[idx]||w<1||h<1)return;
+    MoveWindow(s->controls[idx],x,y,w,h,TRUE);
+    ShowWindow(s->controls[idx],SW_SHOWNA);
+}
+static void hide_all(Settings *s){
+    for(unsigned k=0;k<SETTINGS_COUNT;k++)if(s->controls[k])ShowWindow(s->controls[k],SW_HIDE);
 }
 static void layout(Settings *s){
     HWND w=s->window;RECT rc;
     if(!w||!GetClientRect(w,&rc))return;
-    int pad=shelf_dpi_scale(w,16),nav=shelf_dpi_scale(w,184),gap=shelf_dpi_scale(w,10);
+    int pad=shelf_dpi_scale(w,16),nav=shelf_dpi_scale(w,196),gap=shelf_dpi_scale(w,8);
     int x=nav+pad*2,width=rc.right-x-pad;
-    int status_h=shelf_dpi_scale(w,58),heading_h=shelf_dpi_scale(w,38);
+    int status_h=shelf_dpi_scale(w,46),heading_h=shelf_dpi_scale(w,34);
     int top=pad+heading_h+gap,bottom=rc.bottom-pad-status_h-gap;
     if(width<1||bottom<=top)return;
     MoveWindow(s->navigation,pad,pad,nav,rc.bottom-pad*2,TRUE);
@@ -148,98 +187,176 @@ static void layout(Settings *s){
     MoveWindow(s->status,x,bottom+gap,width,status_h,TRUE);
     unsigned group=s->group<SETTINGS_GROUPS?s->group:0;
     SetWindowTextW(s->heading,groups[group]);
-    if(group==9){
-        int columns=width>=shelf_dpi_scale(w,540)?5:3;
-        int col=(width-(columns-1)*gap)/columns,height=shelf_dpi_scale(w,92);
-        for(unsigned k=0;k<SETTINGS_COUNT;k++){
-            HWND ctrl=s->controls[k];if(!ctrl)continue;
-            if(k!=SETTINGS_LIQUID&&k<SETTINGS_MATERIAL){ShowWindow(ctrl,SW_HIDE);continue;}
-            if(k==SETTINGS_LIQUID)MoveWindow(ctrl,x,top+(columns==5?1:2)*(height+gap),width,shelf_dpi_scale(w,56),TRUE);
-            else{
-                int index=(int)(k-SETTINGS_MATERIAL);
-                MoveWindow(ctrl,x+(index%columns)*(col+gap),top+(index/columns)*(height+gap),col,height,TRUE);
-            }
-            ShowWindow(ctrl,SW_SHOWNA);
+    hide_all(s);
+    int avail=bottom-top;
+    int col2=(width-gap)/2;
+    int combo_drop=shelf_dpi_scale(w,260);
+    if(group==0){
+        /* Tab 0: Overview & Tray */
+        int info_h=shelf_dpi_scale(w,26);
+        int y=top;
+        place(s,51,x,y,width,info_h);y+=info_h+gap/2;
+        place(s,52,x,y,width,info_h);y+=info_h+gap;
+        static const unsigned grid[]={53,86,87,88,54,55,57,56,60,59};
+        int rows=5;
+        int rh=(bottom-y-(rows-1)*gap)/rows;
+        int max_h=shelf_dpi_scale(w,52);if(rh>max_h)rh=max_h;
+        for(unsigned i=0;i<sizeof(grid)/sizeof(grid[0]);i++){
+            int cx=x+(int)(i%2)*(col2+gap),cy=y+(int)(i/2)*(rh+gap);
+            place(s,grid[i],cx,cy,col2,rh);
         }
         return;
     }
-    if(group==7){
-        int col=(width-gap)/2,row=(bottom-top-5*gap)/6;
-        if(row<1)return;
-        for(unsigned k=0;k<SETTINGS_COUNT;k++){
-            HWND ctrl=s->controls[k];if(!ctrl)continue;
-            if(k<61||k>=69){ShowWindow(ctrl,SW_HIDE);continue;}
-            unsigned line=k==61?0:k<=63?1:k<=65?2:k-63;
-            int second=k==63||k==65,paired=k>=62&&k<=65;
-            MoveWindow(ctrl,x+(second?col+gap:0),top+(int)line*(row+gap),paired?col:width,row,TRUE);
-            ShowWindow(ctrl,SW_SHOWNA);
+    if(group==1){
+        /* Tab 1: Wheel & Input */
+        int info_h=shelf_dpi_scale(w,24);
+        int y=top;
+        place(s,0,x,y,width,info_h);y+=info_h+gap;
+        int rows=6;
+        int rh=(bottom-y-(rows-1)*gap)/rows;
+        int max_h=shelf_dpi_scale(w,48);if(rh>max_h)rh=max_h;
+        place(s,SETTINGS_INNER_COMBO,x,y,col2,combo_drop);
+        place(s,SETTINGS_OUTER_COMBO,x+col2+gap,y,col2,combo_drop);
+        y+=rh+gap;
+        place(s,3,x,y,col2,rh);
+        place(s,SETTINGS_BINDING,x+col2+gap,y,col2,combo_drop);
+        y+=rh+gap;
+        static const unsigned rest[]={6,7,5,8,9,10,11,12};
+        for(unsigned i=0;i<sizeof(rest)/sizeof(rest[0]);i++){
+            place(s,rest[i],x+(int)(i%2)*(col2+gap),y+(int)(i/2)*(rh+gap),col2,rh);
         }
         return;
     }
-    if(group==5){
-        int col=(width-gap)/2,step=(bottom-top-2*gap)/3,label=shelf_dpi_scale(w,22);
-        if(step<=label)return;
-        for(unsigned k=0;k<SETTINGS_COUNT;k++){
-            HWND ctrl=s->controls[k];if(!ctrl)continue;
-            if(k<SETTINGS_OPTICS||k>=SETTINGS_MANAGER){ShowWindow(ctrl,SW_HIDE);continue;}
-            if(k==SETTINGS_REFRESH)MoveWindow(ctrl,x,top+2*(step+gap),width,shelf_dpi_scale(w,180),TRUE);
-            else{
-                unsigned n=k>=SETTINGS_OPTICS_LABEL?k-SETTINGS_OPTICS_LABEL:k-SETTINGS_OPTICS;
-                int y=top+(int)(n/2)*(step+gap),left=x+(int)(n%2)*(col+gap);
-                MoveWindow(ctrl,left,y+(k<SETTINGS_OPTICS_LABEL?label:0),col,k<SETTINGS_OPTICS_LABEL?step-label:label,TRUE);
-            }
-            ShowWindow(ctrl,SW_SHOWNA);
+    if(group==2){
+        /* Tab 2: Island & Widgets */
+        int rows=7;
+        int rh=(avail-(rows-1)*gap)/rows;
+        if(rh<20)rh=20;
+        int y=top;
+        place(s,18,x,y,col2,rh);
+        place(s,84,x+col2+gap,y,col2,rh);
+        y+=rh+gap;
+        place(s,SETTINGS_POSITION,x,y,col2,combo_drop);
+        place(s,SETTINGS_MONITOR,x+col2+gap,y,col2,combo_drop);
+        y+=rh+gap;
+        int lbl_h=shelf_dpi_scale(w,18),trk_h=rh-lbl_h;
+        if(trk_h<12)trk_h=12;
+        for(unsigned n=0;n<5;n++){
+            int cx=x+(int)(n%2)*(col2+gap),cy=y+(int)(n/2)*(rh+gap);
+            place(s,SETTINGS_SLIDER_LABEL+n,cx,cy,col2,lbl_h);
+            place(s,SETTINGS_SLIDER+n,cx,cy+lbl_h,col2,trk_h);
         }
+        place(s,80,x+col2+gap,y+2*(rh+gap),col2,rh);
+        y+=3*(rh+gap);
+        place(s,81,x,y,col2,rh);
+        place(s,82,x+col2+gap,y,col2,rh);
+        y+=rh+gap;
+        place(s,SETTINGS_CITY,x,y,col2,combo_drop);
+        place(s,83,x+col2+gap,y,col2,rh);
         return;
     }
-    if(group==4){
-        int col=(width-gap)/2,step=(bottom-top-5*gap)/6;
-        if(step<1)return;
-        int label_h=shelf_dpi_scale(w,17),track_h=step-label_h;
-        if(track_h<1)track_h=1;
-        for(unsigned k=0;k<SETTINGS_COUNT;k++){
-            HWND ctrl=s->controls[k];if(!ctrl)continue;
-            if(k<SETTINGS_POSITION||k>=SETTINGS_OPTICS||k==SETTINGS_LIQUID){ShowWindow(ctrl,SW_HIDE);continue;}
-            if(k==SETTINGS_QUALITY){
-                MoveWindow(ctrl,x+col+gap,top+4*(step+gap),col,shelf_dpi_scale(w,180),TRUE);
-            }else if(k<SETTINGS_SLIDER){
-                unsigned n=k-SETTINGS_POSITION;
-                MoveWindow(ctrl,x+(int)(n%2)*(col+gap),top+(int)(n/2)*(step+gap),col,shelf_dpi_scale(w,270),TRUE);
-            }else{
-                unsigned n=k>=SETTINGS_SLIDER_LABEL?k-SETTINGS_SLIDER_LABEL:k-SETTINGS_SLIDER;
-                int y=top+(int)(2+n/2)*(step+gap),left=x+(int)(n%2)*(col+gap);
-                MoveWindow(ctrl,left,y+(k<SETTINGS_SLIDER_LABEL?label_h:0),col,k<SETTINGS_SLIDER_LABEL?track_h:label_h,TRUE);
-            }
-            ShowWindow(ctrl,SW_SHOWNA);
+    if(group==3){
+        /* Tab 3: Appearance & Effects (Unified) */
+        int y=top;
+        int btn_h=shelf_dpi_scale(w,36);
+        int card_h=shelf_dpi_scale(w,78);
+        place(s,SETTINGS_PALETTE,x,y,col2,combo_drop);
+        place(s,SETTINGS_QUALITY,x+col2+gap,y,col2,combo_drop);
+        y+=btn_h+gap;
+        int col5=(width-4*gap)/5;
+        static const unsigned vis_btns[]={14,15,13,17,16};
+        for(unsigned i=0;i<5;i++)place(s,vis_btns[i],x+(int)i*(col5+gap),y,col5,btn_h);
+        y+=btn_h+gap;
+        for(unsigned i=0;i<5;i++)place(s,SETTINGS_MATERIAL+i,x+(int)i*(col5+gap),y,col5,card_h);
+        y+=card_h+gap;
+        place(s,SETTINGS_LIQUID,x,y,width,btn_h);
+        y+=btn_h+gap;
+        int rem=bottom-y-btn_h-gap;
+        int step=(rem-gap)/2;
+        int lbl_h=shelf_dpi_scale(w,18);
+        if(step<lbl_h+14)step=lbl_h+14;
+        for(unsigned n=0;n<4;n++){
+            int cx=x+(int)(n%2)*(col2+gap),cy=y+(int)(n/2)*(step+gap);
+            place(s,SETTINGS_OPTICS_LABEL+n,cx,cy,col2,lbl_h);
+            place(s,SETTINGS_OPTICS+n,cx,cy+lbl_h,col2,step-lbl_h);
         }
+        y+=2*(step+gap);
+        place(s,SETTINGS_REFRESH,x,y,width,combo_drop);
         return;
     }
-    unsigned start=starts[group],end=starts[group+1],rows=(end-start+1)/2;
-    int row_h=(bottom-top-(int)(rows-1)*gap)/(int)rows;
-    int max_h=shelf_dpi_scale(w,68);if(row_h>max_h)row_h=max_h;
-    if(row_h<1)return;
-    int col=(width-gap)/2;
-    for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        HWND ctrl=s->controls[k];if(!ctrl)continue;
-        if(k<start||k>=end){ShowWindow(ctrl,SW_HIDE);continue;}
-        unsigned n=k-start;
-        if(k==SETTINGS_POSITION)MoveWindow(ctrl,x,top,width,shelf_dpi_scale(w,270),TRUE);
-        else MoveWindow(ctrl,x+(int)(n%2)*(col+gap),top+(int)(n/2)*(row_h+gap),col,k==SETTINGS_BINDING?shelf_dpi_scale(w,270):row_h,TRUE);
-        ShowWindow(ctrl,SW_SHOWNA);
-    }
+    /* Tab 4: Actions & Profiles (Unified Catalog + Grant + Profiles) */
+    int y=top;
+    int info_h=shelf_dpi_scale(w,22);
+    int btn_h=shelf_dpi_scale(w,34);
+    int col3=(width-2*gap)/3;
+    int col4=(width-3*gap)/4;
+    int col5=(width-4*gap)/5;
+    place(s,61,x,y,width,info_h);y+=info_h+gap/2;
+    place(s,62,x,y,col3,btn_h);
+    place(s,63,x+col3+gap,y,col3,btn_h);
+    place(s,74,x+2*(col3+gap),y,width-2*(col3+gap),btn_h);
+    y+=btn_h+gap;
+    int edit_w=width-2*(col5+gap);
+    place(s,SETTINGS_SEARCH,x,y,edit_w,btn_h);
+    place(s,SETTINGS_SEARCH_BUTTON,x+edit_w+gap,y,col5,btn_h);
+    place(s,66,x+edit_w+col5+2*gap,y,width-edit_w-col5-2*gap,btn_h);
+    y+=btn_h+gap;
+    int detail_h=bottom-y-(btn_h*3+gap*3)-gap;
+    if(detail_h<shelf_dpi_scale(w,44))detail_h=shelf_dpi_scale(w,44);
+    place(s,67,x,y,col2,detail_h);
+    place(s,68,x+col2+gap,y,col2,detail_h);
+    y+=detail_h+gap;
+    static const unsigned cat_btns[]={69,70,71,72,73};
+    for(unsigned i=0;i<5;i++)place(s,cat_btns[i],x+(int)i*(col5+gap),y,col5,btn_h);
+    y+=btn_h+gap;
+    static const unsigned prof_row1[]={85,19,20,58};
+    for(unsigned i=0;i<4;i++)place(s,prof_row1[i],x+(int)i*(col4+gap),y,col4,btn_h);
+    y+=btn_h+gap;
+    static const unsigned prof_row2[]={21,22,23,24,25};
+    for(unsigned i=0;i<5;i++)place(s,prof_row2[i],x+(int)i*(col5+gap),y,col5,btn_h);
 }
-/* Native child key routing only. The host need not use IsDialogMessage. */
+static void set_hovered_ctrl(Settings *s,HWND ctrl){
+    if(!s->window)return;
+    HWND prev=(HWND)GetPropW(s->window,hover_prop);
+    if(prev==ctrl)return;
+    if(ctrl)SetPropW(s->window,hover_prop,(HANDLE)ctrl);
+    else RemovePropW(s->window,hover_prop);
+    if(prev&&IsWindow(prev))InvalidateRect(prev,NULL,FALSE);
+    if(ctrl&&IsWindow(ctrl))InvalidateRect(ctrl,NULL,FALSE);
+}
+/* Native child key routing and owner-drawn hover tracking. */
 static LRESULT CALLBACK settings_child(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     Settings *s=(Settings *)data;
-    if(msg==WM_KEYDOWN&&wp==VK_RETURN&&w==s->controls[SETTINGS_SEARCH]&&s->callback&&!s->closing){
+    if(msg==WM_MOUSEMOVE){
+        if((GetWindowLongPtrW(w,GWL_STYLE)&BS_TYPEMASK)==BS_OWNERDRAW){
+            TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
+            TrackMouseEvent(&t);
+            set_hovered_ctrl(s,w);
+        }
+    }else if(msg==WM_MOUSELEAVE){
+        if(s->window&&(HWND)GetPropW(s->window,hover_prop)==w)set_hovered_ctrl(s,NULL);
+    }else if(msg==WM_KEYDOWN&&wp==VK_RETURN&&w==s->controls[SETTINGS_SEARCH]&&s->callback&&!s->closing){
         s->callback(s->user,SETTINGS_SEARCH_BUTTON);return 0;
-    }
-    if(msg==WM_KEYDOWN&&wp==VK_TAB&&s->window&&!s->closing){
+    }else if(msg==WM_KEYDOWN&&wp==VK_TAB&&s->window&&!s->closing){
         HWND next=GetNextDlgTabItem(s->window,w,GetKeyState(VK_SHIFT)<0);
         if(next&&next!=w)SetFocus(next);
         return 0;
+    }else if(msg==WM_KEYDOWN&&wp==VK_ESCAPE){
+        /* Do not slam WM_CLOSE when the user is dismissing an open ComboBox
+         * dropdown or editing a text query in the search input. */
+        if(w==s->controls[SETTINGS_SEARCH]){
+            if(GetWindowTextLengthW(w)>0){SetWindowTextW(w,L"");return 0;}
+            if(s->navigation)SetFocus(s->navigation);
+            return 0;
+        }
+        WCHAR cls[16]={0};
+        if(GetClassNameW(w,cls,16)>0&&lstrcmpiW(cls,L"COMBOBOX")==0&&SendMessageW(w,CB_GETDROPPEDSTATE,0,0)){
+            SendMessageW(w,CB_SHOWDROPDOWN,FALSE,0);
+            return 0;
+        }
+        if(s->window)PostMessageW(s->window,WM_CLOSE,0,0);
+        return 0;
     }
-    if(msg==WM_KEYDOWN&&wp==VK_ESCAPE){if(s->window)PostMessageW(s->window,WM_CLOSE,0,0);return 0;}
     if(msg==WM_NCDESTROY)RemoveWindowSubclass(w,settings_child,id);
     return DefSubclassProc(w,msg,wp,lp);
 }
@@ -264,9 +381,11 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             COLORREF base,ink;
             int custom=settings_material(w,&base,&ink);
             int disabled=(draw->itemState&ODS_DISABLED)!=0;
-            COLORREF fill=custom?shelf_blend(base,ink,disabled?.06f:(draw->itemState&ODS_SELECTED)?.23f:.12f):GetSysColor(COLOR_BTNFACE);
-            COLORREF stroke=custom?shelf_blend(base,ink,.28f):GetSysColor(COLOR_BTNSHADOW);
-            COLORREF text_color=custom?(disabled?shelf_blend(base,ink,.5f):ink):GetSysColor(disabled?COLOR_GRAYTEXT:COLOR_BTNTEXT);
+            int selected=(draw->itemState&ODS_SELECTED)!=0;
+            int hovered=!disabled&&((HWND)GetPropW(w,hover_prop)==draw->hwndItem);
+            COLORREF fill=custom?shelf_blend(base,ink,disabled?.05f:selected?.26f:hovered?.19f:.11f):GetSysColor(hovered?COLOR_3DLIGHT:COLOR_BTNFACE);
+            COLORREF stroke=custom?shelf_blend(base,ink,hovered?.48f:.26f):GetSysColor(COLOR_BTNSHADOW);
+            COLORREF text_color=custom?(disabled?shelf_blend(base,ink,.45f):ink):GetSysColor(disabled?COLOR_GRAYTEXT:COLOR_BTNTEXT);
             HDC dc=draw->hDC;
             int saved=SaveDC(dc);if(!saved)return TRUE;
             RECT box=draw->rcItem;
@@ -274,12 +393,12 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             FillRect(dc,&box,(HBRUSH)GetStockObject(DC_BRUSH));
             SelectObject(dc,GetStockObject(DC_BRUSH));SetDCBrushColor(dc,fill);
             SelectObject(dc,GetStockObject(DC_PEN));SetDCPenColor(dc,stroke);
-            int card=draw->CtlID>=SETTINGS_FIRST+SETTINGS_MATERIAL&&draw->CtlID<SETTINGS_FIRST+SETTINGS_COUNT;
+            int card=draw->CtlID>=SETTINGS_FIRST+SETTINGS_MATERIAL&&draw->CtlID<SETTINGS_FIRST+SETTINGS_MATERIAL+5;
             if(card&&custom){
                 unsigned index=draw->CtlID-SETTINGS_FIRST-SETTINGS_MATERIAL;
                 if((UINT_PTR)GetPropW(w,selection_prop)==material_ids[index]+1u){
                     stroke=RGB(100,183,235);SetDCPenColor(dc,stroke);
-                    fill=shelf_blend(base,stroke,.19f);SetDCBrushColor(dc,fill);
+                    fill=shelf_blend(base,stroke,hovered?.26f:.19f);SetDCBrushColor(dc,fill);
                 }
             }
             int diameter=custom?shelf_dpi_scale(w,10):0;
@@ -291,7 +410,7 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             if(card&&custom){
                 unsigned index=draw->CtlID-SETTINGS_FIRST-SETTINGS_MATERIAL;
                 int padding=shelf_dpi_scale(w,10),middle=(box.left+box.right)/2;
-                int y=box.top+shelf_dpi_scale(w,18),h=shelf_dpi_scale(w,26);
+                int y=box.top+shelf_dpi_scale(w,12),h=shelf_dpi_scale(w,22);
                 RECT swatch={box.left+padding,y,box.right-padding,y+h};
                 if(swatch.left<swatch.right){
                     COLORREF swatches[]={RGB(68,82,97),RGB(74,115,135),RGB(78,92,126),RGB(96,90,132),RGB(56,126,143)};
@@ -305,8 +424,8 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                 }
             }
             WCHAR label[768];int n=GetWindowTextW(draw->hwndItem,label,768);
-            RECT text=box;InflateRect(&text,-shelf_dpi_scale(w,9),0);
-            if(card&&custom)text.top+=shelf_dpi_scale(w,43);
+            RECT text=box;InflateRect(&text,-shelf_dpi_scale(w,8),0);
+            if(card&&custom)text.top+=shelf_dpi_scale(w,36);
             RECT extent=text;DrawTextW(dc,label,n,&extent,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
             int inset=((text.bottom-text.top)-(extent.bottom-extent.top))/2;
             if(inset>0)text.top+=inset;
@@ -325,13 +444,11 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         }
         case WM_SETTINGCHANGE:RedrawWindow(w,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);break;
         case WM_NCHITTEST:case WM_NCLBUTTONDOWN:case WM_NCLBUTTONDBLCLK:case WM_NCRBUTTONUP:
-            /* STATIC is only the window's allocation class. Use the
-               standard top-level hit test for the caption and resize edges. */
             return DefWindowProcW(w,msg,wp,lp);
         case WM_SIZE:layout(s);return 0;
         case WM_GETMINMAXINFO:{
             MINMAXINFO *info=(MINMAXINFO *)lp;
-            info->ptMinTrackSize.x=shelf_dpi_scale(w,650);
+            info->ptMinTrackSize.x=shelf_dpi_scale(w,740);
             info->ptMinTrackSize.y=shelf_dpi_scale(w,600);
             return 0;
         }
@@ -374,16 +491,27 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                 LRESULT group=SendMessageW(s->navigation,LB_GETCURSEL,0,0);
                 if(group>=0&&group<SETTINGS_GROUPS){s->group=(uint32_t)group;layout(s);}return 0;
             }
-            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_MATERIAL&&code<SETTINGS_FIRST+SETTINGS_COUNT&&
+            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_MATERIAL&&code<SETTINGS_FIRST+SETTINGS_MATERIAL+5&&
                HIWORD(wp)==BN_CLICKED&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
-                if(s->callback)s->callback(s->user,520+material_ids[code-SETTINGS_FIRST-SETTINGS_MATERIAL]);
+                if(s->callback)s->callback(s->user,SETTINGS_STYLE_FIRST+material_ids[code-SETTINGS_FIRST-SETTINGS_MATERIAL]);
+                return 0;
+            }
+            if(!s->closing&&(code==SETTINGS_FIRST+SETTINGS_INNER_COMBO||code==SETTINGS_FIRST+SETTINGS_OUTER_COMBO)&&
+               HIWORD(wp)==CBN_SELCHANGE&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&
+               IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
+                LRESULT val=row>=0?SendMessageW((HWND)lp,CB_GETITEMDATA,row,0):-1;
+                if(val>=2&&val<=16&&s->callback){
+                    uint32_t base=code==SETTINGS_FIRST+SETTINGS_INNER_COMBO?SETTINGS_INNER_FIRST:SETTINGS_OUTER_FIRST;
+                    s->callback(s->user,base+(uint32_t)val);
+                }
                 return 0;
             }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_BINDING&&HIWORD(wp)==CBN_SELCHANGE&&
                (HWND)lp==s->controls[SETTINGS_BINDING]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
                 LRESULT choice=row<0?-1:SendMessageW((HWND)lp,CB_GETITEMDATA,row,0);
-                if(choice>=0&&choice<28&&s->callback)s->callback(s->user,SETTINGS_BINDING_FIRST+(uint32_t)choice);
+                if(choice>=0&&choice<40&&s->callback)s->callback(s->user,SETTINGS_BINDING_FIRST+(uint32_t)choice);
                 return 0;
             }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_POSITION&&HIWORD(wp)==CBN_SELCHANGE&&
@@ -392,38 +520,47 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                 if(selected>=0&&selected<10&&s->callback)s->callback(s->user,SETTINGS_POSITION_FIRST+(uint32_t)selected);
                 return 0;
             }
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_CITY&&HIWORD(wp)==CBN_SELCHANGE&&
+               (HWND)lp==s->controls[SETTINGS_CITY]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
+                if(row>=0&&row<12&&s->callback)s->callback(s->user,SETTINGS_CITY_FIRST+(uint32_t)row);
+                return 0;
+            }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_REFRESH&&HIWORD(wp)==CBN_SELCHANGE&&
                (HWND)lp==s->controls[SETTINGS_REFRESH]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
-                if(row>=0&&row<4&&s->callback)s->callback(s->user,580+(uint32_t)row);
+                if(row>=0&&row<4&&s->callback)s->callback(s->user,SETTINGS_REFRESH_FIRST+(uint32_t)row);
                 return 0;
             }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_LIQUID&&HIWORD(wp)==BN_CLICKED&&
                (HWND)lp==s->controls[SETTINGS_LIQUID]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
-                /* Selection reveals the disclosure in the status area.
-                 * This separate explicit button grants/revokes consent.
-                 * No nested modal message loop across plugin lifetime. */
-                if(s->callback)s->callback(s->user,560);
+                if(s->callback)s->callback(s->user,SETTINGS_LIQUID_TOGGLE);
                 return 0;
             }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_QUALITY&&HIWORD(wp)==CBN_SELCHANGE&&
                (HWND)lp==s->controls[SETTINGS_QUALITY]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
-                if(row>=0&&row<5&&s->callback)s->callback(s->user,540+(uint32_t)row);
+                if(row>=0&&row<5&&s->callback)s->callback(s->user,SETTINGS_QUALITY_FIRST+(uint32_t)row);
                 return 0;
             }
-            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_MONITOR&&code<=SETTINGS_FIRST+SETTINGS_PALETTE&&
+            if(!s->closing&&(code==SETTINGS_FIRST+SETTINGS_MONITOR||code==SETTINGS_FIRST+SETTINGS_PALETTE)&&
                HIWORD(wp)==CBN_SELCHANGE&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&
                IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
                 LRESULT value=row>=0?SendMessageW((HWND)lp,CB_GETITEMDATA,row,0):-1;
-                uint32_t first=code==SETTINGS_FIRST+SETTINGS_MONITOR?200:500;
+                uint32_t first=code==SETTINGS_FIRST+SETTINGS_MONITOR?SETTINGS_MONITOR_FIRST:SETTINGS_PALETTE_FIRST;
                 int limit=code==SETTINGS_FIRST+SETTINGS_MONITOR?257:7;
                 if(value>=0&&value<=limit&&s->callback)s->callback(s->user,first+(uint32_t)value);
                 return 0;
             }
+            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_EXTRA&&code<SETTINGS_FIRST+SETTINGS_COUNT&&
+               HIWORD(wp)==BN_CLICKED&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&
+               IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                if(s->callback)s->callback(s->user,SETTINGS_EXTRA_FIRST+(code-SETTINGS_FIRST-SETTINGS_EXTRA));
+                return 0;
+            }
             if(!s->closing&&((code>SETTINGS_FIRST&&code<SETTINGS_FIRST+SETTINGS_POSITION)||
-               (code>=SETTINGS_FIRST+SETTINGS_MANAGER&&code<SETTINGS_FIRST+SETTINGS_COUNT))&&HIWORD(wp)==BN_CLICKED&&
+               (code>=SETTINGS_FIRST+SETTINGS_MANAGER&&code<SETTINGS_FIRST+SETTINGS_MATERIAL))&&HIWORD(wp)==BN_CLICKED&&
                (HWND)lp==s->controls[code-SETTINGS_FIRST]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 SettingsCallback cb=s->callback;void *user=s->user;
                 if(cb)cb(user,code-SETTINGS_FIRST);
@@ -437,11 +574,12 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         case WM_NCDESTROY:
             RemovePropW(w,material_prop);
             RemovePropW(w,selection_prop);
+            RemovePropW(w,hover_prop);
             RemoveWindowSubclass(w,settings_proc,id);
+            if(s->font){DeleteObject(s->font);s->font=NULL;}
             s->window=NULL;s->navigation=NULL;s->heading=NULL;s->status=NULL;
             s->callback=NULL;s->user=NULL;s->closing=0;
             for(unsigned k=0;k<SETTINGS_COUNT;k++)s->controls[k]=NULL;
-            s->font=NULL;
             break;
         default:break;
     }
@@ -454,7 +592,7 @@ int shelf_settings_open(Settings *s){
     if(!InitCommonControlsEx(&common))return 0;
     POINT cursor={0};GetCursorPos(&cursor);
     MONITORINFO mi={.cbSize=sizeof(mi)};
-    int x=CW_USEDEFAULT,y=CW_USEDEFAULT,width=850,height=680;
+    int x=CW_USEDEFAULT,y=CW_USEDEFAULT,width=880,height=680;
     if(GetMonitorInfoW(MonitorFromPoint(cursor,MONITOR_DEFAULTTONEAREST),&mi)){
         int aw=mi.rcWork.right-mi.rcWork.left,ah=mi.rcWork.bottom-mi.rcWork.top;
         if(width>aw)width=aw;
@@ -464,7 +602,7 @@ int shelf_settings_open(Settings *s){
     HWND w=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,L"STATIC",L"Smart Shelf · 灵动架",
         WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,x,y,width,height,NULL,NULL,NULL,NULL);
     if(!w)return 0;
-    s->window=w;s->closing=0;s->group=6;
+    s->window=w;s->closing=0;s->group=0;s->font=NULL;
     if(!SetWindowSubclass(w,settings_proc,1,(DWORD_PTR)s)){DestroyWindow(w);s->window=NULL;return 0;}
     s->navigation=control(w,L"LISTBOX",L"",WS_VISIBLE|WS_TABSTOP|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_BORDER,SETTINGS_NAV);
     s->heading=control(w,L"STATIC",L"",WS_VISIBLE|SS_LEFT,0);
@@ -474,13 +612,15 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,s->group,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        if(k==SETTINGS_STYLE)continue;
-        if(k>=SETTINGS_MANAGER){
+        if(k>=89)continue;
+        if(k>=SETTINGS_EXTRA){
+            s->controls[k]=control(w,L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
+        }else if(k>=SETTINGS_MANAGER){
             int label=k==51||k==52||k==61||k==67||k==68;
             int edit=k==SETTINGS_SEARCH;
             s->controls[k]=control(w,label?L"STATIC":edit?L"EDIT":L"BUTTON",L"",
                 label?SS_LEFT|SS_NOPREFIX:edit?WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL:WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
-        }else if(k==SETTINGS_REFRESH||k==SETTINGS_BINDING)
+        }else if(k==SETTINGS_REFRESH||k==SETTINGS_BINDING||k==SETTINGS_INNER_COMBO||k==SETTINGS_OUTER_COMBO)
             s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
         else if(k>=SETTINGS_OPTICS_LABEL)
             s->controls[k]=control(w,L"STATIC",L"",SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
@@ -498,12 +638,23 @@ int shelf_settings_open(Settings *s){
             s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
         else s->controls[k]=control(w,k?L"BUTTON":L"STATIC",L"",k?WS_TABSTOP|BS_OWNERDRAW:SS_LEFT|SS_NOPREFIX,SETTINGS_FIRST+(int)k);
         if(!s->controls[k])goto fail;
-        if(k&&(k<SETTINGS_SLIDER_LABEL||(k>=SETTINGS_QUALITY&&k<SETTINGS_OPTICS_LABEL)||k>=SETTINGS_REFRESH)&&!SetWindowSubclass(s->controls[k],settings_child,1,(DWORD_PTR)s))goto fail;
+        int is_static=(k==0)||(k>=SETTINGS_SLIDER_LABEL&&k<SETTINGS_QUALITY)||(k>=SETTINGS_OPTICS_LABEL&&k<SETTINGS_REFRESH)||(k==51||k==52||k==61||k==67||k==68);
+        if(!is_static&&!SetWindowSubclass(s->controls[k],settings_child,1,(DWORD_PTR)s))goto fail;
     }
     SendMessageW(s->controls[SETTINGS_SEARCH],EM_SETLIMITTEXT,128,0);
     SendMessageW(s->controls[SETTINGS_SEARCH],EM_SETCUEBANNER,TRUE,(LPARAM)L"搜索动作 ID、名称或分类");
+    for(unsigned n=2;n<=16;n++){
+        WCHAR buf[32];
+        swprintf(buf,32,L"内圈扇区：%u 个",n);
+        if(!combo_add(s->controls[SETTINGS_INNER_COMBO],buf,n))goto fail;
+        swprintf(buf,32,L"外圈扇区：%u 个",n);
+        if(!combo_add(s->controls[SETTINGS_OUTER_COMBO],buf,n))goto fail;
+    }
+    combo_select(s->controls[SETTINGS_INNER_COMBO],6);
+    combo_select(s->controls[SETTINGS_OUTER_COMBO],10);
     for(unsigned k=0;k<10;k++)if(!combo_add(s->controls[SETTINGS_POSITION],positions[k],k))goto fail;
     for(unsigned k=0;k<8;k++)if(!combo_add(s->controls[SETTINGS_PALETTE],palettes[k],k))goto fail;
+    for(unsigned k=0;k<12;k++)if(!combo_add(s->controls[SETTINGS_CITY],cities[k],k))goto fail;
     for(unsigned k=0;k<5;k++)if(!combo_add(s->controls[SETTINGS_QUALITY],qualities[k],k))goto fail;
     combo_select(s->controls[SETTINGS_QUALITY],0);
     for(unsigned n=0;n<4;n++){
@@ -522,6 +673,7 @@ int shelf_settings_open(Settings *s){
     }
     combo_select(s->controls[SETTINGS_POSITION],0);
     combo_select(s->controls[SETTINGS_PALETTE],0);
+    combo_select(s->controls[SETTINGS_CITY],0);
     set_font(s);layout(s);ShowWindow(w,SW_SHOW);SetForegroundWindow(w);SetFocus(s->navigation);return 1;
 fail:
     DestroyWindow(w);return 0;
@@ -538,7 +690,7 @@ int shelf_settings_close(Settings *s){
 void shelf_settings_label(Settings *s,uint32_t index,const unsigned char *bytes,size_t len,int enabled){
     if(!s->window||s->closing||!bytes||len>2048)return;
     HWND ctrl=index==SETTINGS_COUNT?s->status:index<SETTINGS_COUNT?s->controls[index]:NULL;
-    if(!ctrl||index==SETTINGS_BINDING)return;
+    if(!ctrl||index==SETTINGS_BINDING||index==SETTINGS_INNER_COMBO||index==SETTINGS_OUTER_COMBO)return;
     WCHAR value[2049];int n=0;
     if(len)n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)bytes,(int)len,value,2048);
     if(len&&n<=0)return;
@@ -546,49 +698,58 @@ void shelf_settings_label(Settings *s,uint32_t index,const unsigned char *bytes,
     SetWindowTextW(ctrl,value);
     if(index>0&&index<SETTINGS_COUNT)EnableWindow(ctrl,enabled!=0);
 }
-
-void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed){
+void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed,uint32_t inner_count,uint32_t outer_count){
     if(!s->window||s->closing||!v)return;
     apply_material(s->window,v);
+    combo_select(s->controls[SETTINGS_INNER_COMBO],inner_count);
+    combo_select(s->controls[SETTINGS_OUTER_COMBO],outer_count);
     combo_select(s->controls[SETTINGS_POSITION],v->island_position);
     combo_select(s->controls[SETTINGS_PALETTE],v->island_palette);
+    combo_select(s->controls[SETTINGS_CITY],v->weather_city);
+    EnableWindow(s->controls[SETTINGS_CITY],v->widget_weather!=0);
+    EnableWindow(s->controls[SETTINGS_DWELL],v->confirm==2);
+    EnableWindow(s->controls[SETTINGS_GESTURE],v->confirm==3);
     UINT_PTR selected=(UINT_PTR)v->island_style+1u;
     if((UINT_PTR)GetPropW(s->window,selection_prop)!=selected&&SetPropW(s->window,selection_prop,(HANDLE)selected)){
         for(unsigned i=0;i<5;++i){
-            WCHAR title[40];
-            swprintf(title,40,L"%ls%ls",materials[i],material_ids[i]==v->island_style?L" ✓":L"");
+            WCHAR title[48];
+            swprintf(title,48,L"%ls%ls",materials[i],material_ids[i]==v->island_style?L" ✓":L"");
             HWND card=s->controls[SETTINGS_MATERIAL+i];SetWindowTextW(card,title);InvalidateRect(card,NULL,FALSE);
         }
     }
     combo_select(s->controls[SETTINGS_QUALITY],v->render_quality);
     combo_select(s->controls[SETTINGS_REFRESH],v->lens_refresh);
+    int is_liquid=(v->island_style==8);
+    EnableWindow(s->controls[SETTINGS_REFRESH],is_liquid);
     uint32_t optics[]={v->lens_refraction,v->lens_blur,v->lens_dispersion,v->lens_highlight};
     for(unsigned n=0;n<4;n++){
         HWND track=s->controls[SETTINGS_OPTICS+n];
         if(SendMessageW(track,TBM_GETPOS,0,0)!=(LRESULT)optics[n])SendMessageW(track,TBM_SETPOS,TRUE,optics[n]);
         optics_label(s,n,optics[n]);
+        EnableWindow(track,is_liquid);
     }
     s->liquid_allowed=allowed!=0;
     SetWindowTextW(s->controls[SETTINGS_LIQUID],allowed?L"撤销屏幕采样授权":L"允许本次屏幕采样（GPU 局部，不保存、不上传；岛从录屏排除）");
-    EnableWindow(s->controls[SETTINGS_LIQUID],v->island_style==8);
+    EnableWindow(s->controls[SETTINGS_LIQUID],is_liquid);
     HWND combo=s->controls[SETTINGS_MONITOR];
     LRESULT count=SendMessageW(combo,CB_GETCOUNT,0,0);int found=0;
     for(LRESULT i=0;i<count;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)v->island_monitor)found=1;
     if(!found)refresh_monitors(s,v->island_monitor);else combo_select(combo,v->island_monitor);
+    int dwm_corners=(v->island_style==6||v->island_style==7||v->island_style==9);
     uint32_t values[]={v->island_x,v->island_y,v->island_width,v->island_height,v->island_radius};
     for(unsigned n=0;n<5;n++){
         HWND track=s->controls[SETTINGS_SLIDER+n];
         if(SendMessageW(track,TBM_GETPOS,0,0)!=(LRESULT)values[n])SendMessageW(track,TBM_SETPOS,TRUE,values[n]);
         slider_label(s,n,values[n]);
-        EnableWindow(track,n>=2||v->island_position==9);
+        int enabled=(n<2)?(v->island_position==9):(n==4?!dwm_corners:1);
+        EnableWindow(track,enabled);
     }
 }
-
 void shelf_settings_reset_bindings(Settings *s){
     if(s->window&&!s->closing)SendMessageW(s->controls[SETTINGS_BINDING],CB_RESETCONTENT,0,0);
 }
 void shelf_settings_add_binding(Settings *s,uint32_t index,const unsigned char *text,size_t len,int selected){
-    if(!s->window||s->closing||!text||!len||len>512||index>=28)return;
+    if(!s->window||s->closing||!text||!len||len>512||index>=40)return;
     WCHAR wide[513];
     int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)text,(int)len,wide,512);
     if(n<=0)return;
@@ -598,11 +759,10 @@ void shelf_settings_add_binding(Settings *s,uint32_t index,const unsigned char *
 }
 void shelf_settings_focus_binding(Settings *s){
     if(!s->window||s->closing)return;
-    s->group=0;SendMessageW(s->navigation,LB_SETCURSEL,0,0);layout(s);
+    s->group=1;SendMessageW(s->navigation,LB_SETCURSEL,1,0);layout(s);
     HWND combo=s->controls[SETTINGS_BINDING];
     SetForegroundWindow(s->window);SetFocus(combo);SendMessageW(combo,CB_SHOWDROPDOWN,TRUE,0);
 }
-
 int shelf_settings_query(Settings *s,unsigned char (*out)[129]){
     HWND edit=s->window?s->controls[SETTINGS_SEARCH]:NULL;
     if(!edit||!out||s->closing)return -1;

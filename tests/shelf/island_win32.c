@@ -30,6 +30,9 @@ typedef struct {
     POINT move_start;
     HWND gpu_peer;
     PulseMaterialTransition material;
+    uint32_t selected_index,hover_btn,press_btn,fullscreen_hidden,clock_minute;
+    WCHAR selected_name[64];
+    WCHAR weather_text[32];
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);

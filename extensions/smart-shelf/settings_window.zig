@@ -1,11 +1,16 @@
 //! One explicitly opened native settings HWND; no separate profile or task owner.
 const builtin = @import("builtin");
 
+pub const control_count: u32 = 96;
 pub const manager_first: u32 = 51;
-pub const status_index: u32 = 80;
+pub const status_index: u32 = control_count;
 pub const close_request: u32 = 9000;
 pub const binding_first: u32 = 9100;
 pub const refresh_first: u32 = 580;
+pub const inner_count_first: u32 = 600;
+pub const outer_count_first: u32 = 620;
+pub const weather_city_first: u32 = 640;
+pub const extra_cmd_first: u32 = 660;
 pub const optics_first: u32 = 7000;
 pub const optics_stride: u32 = 256;
 pub const liquid_toggle: u32 = 560;
@@ -26,7 +31,7 @@ pub const Window = extern struct {
     heading: ?*anyopaque = null,
     status: ?*anyopaque = null,
     font: ?*anyopaque = null,
-    controls: [80]?*anyopaque = @splat(null),
+    controls: [control_count]?*anyopaque = @splat(null),
     group: u32 = 0,
     closing: u32 = 0,
     liquid_allowed: u32 = 0,
@@ -41,9 +46,9 @@ pub const Window = extern struct {
         return shelf_settings_close(self) != 0;
     }
 
-    pub fn appearance(self: *Window, visual: *const @import("profile.zig").Visual, allowed: u32) void {
+    pub fn appearance(self: *Window, visual: *const @import("profile.zig").Visual, allowed: u32, inner_count: u32, outer_count: u32) void {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return;
-        shelf_settings_appearance(self, visual, allowed);
+        shelf_settings_appearance(self, visual, allowed, inner_count, outer_count);
     }
 
     pub fn resetBindings(self: *Window) void {
@@ -78,8 +83,7 @@ pub const Window = extern struct {
 extern fn shelf_settings_open(*Window) c_int;
 extern fn shelf_settings_close(*Window) c_int;
 extern fn shelf_settings_label(*Window, u32, [*]const u8, usize, c_int) void;
-
-extern fn shelf_settings_appearance(*Window, *const @import("profile.zig").Visual, u32) void;
+extern fn shelf_settings_appearance(*Window, *const @import("profile.zig").Visual, u32, u32, u32) void;
 
 const native_manager = builtin.os.tag == .windows and !builtin.is_test;
 extern fn shelf_settings_reset_bindings(*Window) void;

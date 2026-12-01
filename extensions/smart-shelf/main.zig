@@ -47,11 +47,16 @@ const runtime_provider = @import("runtime_provider.zig");
 const runtime_file = @import("runtime_file.zig");
 const runtime_net = @import("runtime_net.zig");
 const runtime_peer = @import("runtime_peer.zig");
+const weather_job = @import("weather_job.zig");
 
 const default_allocator = std.heap.page_allocator;
 
 pub const command_open = "strangelion.smart-shelf.open";
 pub const action_copy_path = "shelf.copy_path";
+pub const action_copy_name = "shelf.copy_name";
+pub const action_reveal = "shelf.reveal";
+pub const action_search = "shelf.search";
+pub const action_collect = "shelf.collect";
 pub const action_refresh = "shelf.refresh";
 pub const action_select_next = "shelf.select_next";
 pub const action_close = "shelf.close";
@@ -509,6 +514,15 @@ pub const Instance = struct {
     native_surface: native.Surface = .{},
     island: island_mod.Island = .{},
     edit_slot: usize = 0,
+    session_open: bool = false,
+    profile_dirty: bool = false,
+    weather_task: ?async_host.Task = null,
+    weather_work: weather_job.Job = .{},
+    weather_badge_buf: [64]u8 = @splat(0),
+    weather_badge_len: usize = 0,
+    weather_fetched_ms: u64 = 0,
+    weather_city_fetched: u32 = 0xFFFF,
+    slot_label_buf: [64]u8 = @splat(0),
 
     status_buf: [256]u8 = @splat(0),
     status_len: usize = 0,
@@ -531,8 +545,76 @@ pub const Instance = struct {
         self.reducer.init(.{ .sector_count = 6 });
         try self.registerLocalActions();
         _ = self.wheel_config.assign(.inner, 0, action_copy_path);
-        _ = self.wheel_config.assign(.inner, 1, action_select_next);
+        _ = self.wheel_config.assign(.inner, 1, action_copy_name);
+        _ = self.wheel_config.assign(.inner, 2, action_select_next);
+        _ = self.wheel_config.assign(.inner, 3, action_reveal);
+        _ = self.wheel_config.assign(.inner, 4, action_search);
+        _ = self.wheel_config.assign(.inner, 5, action_collect);
         _ = self.wheel_config.assign(.outer, 0, action_refresh);
+    }
+
+    fn markProfileEdited(self: *Instance) void {
+        self.profile_dirty = true;
+        if (self.visual.auto_save != 0) {
+            if (profile.encodeFull(&self.wheel_config, self.visual, &self.profile_buf)) |encoded| {
+                if (native.saveProfile(encoded)) self.profile_dirty = false;
+            } else |_| {}
+        }
+    }
+
+    fn weatherBusy(self: *const Instance) bool {
+        return if (self.weather_task) |task| task.occupied() else false;
+    }
+
+    fn startWeatherFetch(self: *Instance, explicit: bool) void {
+        if (!self.active or self.destroyed or !self.panelActive() or self.visual.widget_weather == 0 or self.weatherBusy()) return;
+        const table = async_host.taskTable(self.host) catch {
+            if (explicit) {
+                self.setStatus("宿主任务接口不可用，无法联网获取天气");
+                self.refreshPanel();
+            }
+            return;
+        };
+        if (!self.weather_work.prepare(self.visual.weather_city)) return;
+        self.weather_task = async_host.Task.init(table) catch return;
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf weather fetch");
+        desc.type = abi.view("smart-shelf.weather");
+        desc.work = &weather_job.Job.work;
+        desc.on_cancel = &weather_job.Job.cancel;
+        desc.user = &self.weather_work;
+        self.timer.set(true) catch return;
+        self.weather_task.?.start(&desc) catch return;
+        if (explicit) {
+            self.setStatus("正在后台获取天气（api.open-meteo.com）...");
+            self.refreshPanel();
+        }
+    }
+
+    fn finishWeatherFetch(self: *Instance) void {
+        if (self.weather_task) |*task| {
+            if (!task.occupied()) return;
+            const state = (task.pollReleasedTerminal() catch return) orelse return;
+            if (!self.active or self.destroyed) return;
+            if (state == .completed and self.weather_work.ok and self.visual.widget_weather != 0 and self.weather_work.city_index == self.visual.weather_city) {
+                const badge = weather_job.formatBadge(self.weather_work.city_index, self.weather_work.reading, &self.weather_badge_buf);
+                self.weather_badge_len = badge.len;
+                self.weather_fetched_ms = native.nowMs();
+                self.weather_city_fetched = self.weather_work.city_index;
+                self.setStatus("天气已更新");
+                self.island.signal(2);
+            } else if (state != .cancelled and self.visual.widget_weather != 0) {
+                self.setStatus("天气获取失败，稍后可重试");
+                self.island.signal(3);
+            }
+            self.refreshPanel();
+        }
+    }
+
+    fn cancelWeatherFetch(self: *Instance) void {
+        weather_job.Job.cancel(&self.weather_work, 0);
+        if (self.weather_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-weather-cancel", @intFromError(err));
     }
 
     fn profileAction(self: *Instance, operation: u32) void {
@@ -546,6 +628,7 @@ pub const Instance = struct {
                     return;
                 };
                 const ok = if (operation == 0) native.saveProfile(encoded) else self.writeClipboard(encoded);
+                if (operation == 0 and ok) self.profile_dirty = false;
                 self.setStatus(if (ok) "配置已保存或导出" else "无法保存或导出配置");
             },
             1, 3 => {
@@ -1067,7 +1150,7 @@ pub const Instance = struct {
     }
 
     fn updateIsland(self: *Instance) void {
-        self.island.task_active = @intFromBool(self.fileBusy());
+        self.island.task_active = @intFromBool(self.fileBusy() or self.weatherBusy());
         self.island.drag_ready = @intFromBool(self.evaluateAction(action_copy_path).enabled and self.selection.count == 1);
         if (self.visual.island_style != 8) self.island.liquid_allowed = 0;
         const drag_x = self.island.visual.island_x;
@@ -1080,6 +1163,31 @@ pub const Instance = struct {
         self.island.count = @intCast(self.tray_view.items.len);
         self.island.selected = @intCast(self.selection.count);
         self.island.drop_ready = @intFromBool(self.active and self.tray != null and self.tray.?.collect != null);
+        // Populate selected item display name & 1-based index for the Island item browser.
+        self.island.selected_index = 0;
+        if (self.selection.count == 1) {
+            const first_id = self.selection.selectedIds()[0];
+            if (self.tray_view.findById(first_id)) |item| {
+                self.island.setSelectedName(self.tray_view.nameOf(item.*));
+                for (self.tray_view.items, 0..) |entry, idx| {
+                    if (entry.item_id == first_id) {
+                        self.island.selected_index = @intCast(idx + 1);
+                        break;
+                    }
+                }
+            } else self.island.setSelectedName("");
+        } else if (self.selection.scope == .whole_tray and self.tray_view.items.len > 1) {
+            var buf: [64]u8 = undefined;
+            const label = std.fmt.bufPrint(&buf, "全部 {d} 项 · 点 ◀ ▶ 选单项", .{self.tray_view.items.len}) catch "";
+            self.island.setSelectedName(label);
+        } else {
+            self.island.setSelectedName("");
+        }
+        if (self.visual.widget_weather != 0 and self.weather_badge_len > 0 and self.weather_city_fetched == self.visual.weather_city) {
+            self.island.setWeatherText(self.weather_badge_buf[0..self.weather_badge_len]);
+        } else {
+            self.island.setWeatherText("");
+        }
         self.island.update();
     }
 
@@ -1092,7 +1200,10 @@ pub const Instance = struct {
             self.island.drop = &onIslandDrop;
             self.updateIsland();
             self.island.gpu_peer = self.native_surface.window;
-            if (!self.island.open()) self.setStatus("原生灵动架不可用") else self.watchPanelLifetime();
+            if (!self.island.open()) self.setStatus("原生灵动架不可用") else {
+                self.watchPanelLifetime();
+                if (self.visual.widget_weather != 0 and self.weather_badge_len == 0) self.startWeatherFetch(false);
+            }
         }
         self.refreshPanel();
     }
@@ -1137,8 +1248,12 @@ pub const Instance = struct {
             .lua_runtime => return self.startRuntime(entry),
         } else switch (action_sdk.Action.parse(id) orelse return .refused) {
             .copy_path => self.executeCopy(false),
+            .copy_name => self.executeCopy(true),
             .select_next => self.selectNext(),
             .refresh => self.refreshTray(),
+            .reveal => return self.invokeHostAction(.reveal, .path),
+            .search => return self.invokeHostAction(.search, .name),
+            .collect => return self.invokeHostAction(.collect, .selection_path),
         };
         return if (ok) .completed else .failed;
     }
@@ -1691,7 +1806,27 @@ pub const Instance = struct {
             const id = self.wheel_config.idAt(i);
             s.set(self.slotLabel(id), editing or (id.len != 0 and self.evaluateAction(id).enabled));
         }
-        f.slots[dual.center_slot].set(if (editing) "完成编辑" else "设置", true);
+        var center_buf: [32]u8 = undefined;
+        const center_label = if (editing)
+            "完成编辑"
+        else if (self.selection.count == 1 and self.tray_view.items.len > 0) blk: {
+            var pos: usize = 0;
+            const first_id = self.selection.selectedIds()[0];
+            for (self.tray_view.items, 0..) |item, idx| {
+                if (item.item_id == first_id) {
+                    pos = idx + 1;
+                    break;
+                }
+            }
+            break :blk if (pos > 0)
+                std.fmt.bufPrint(&center_buf, "设置 {d}/{d}", .{ pos, self.tray_view.items.len }) catch "设置"
+            else
+                "设置";
+        } else if (self.selection.scope == .whole_tray and self.tray_view.items.len > 1)
+            std.fmt.bufPrint(&center_buf, "设置 · {d}项", .{self.tray_view.items.len}) catch "设置"
+        else
+            "设置";
+        f.slots[dual.center_slot].set(center_label, true);
         self.native_surface.visual = self.visual;
         self.native_surface.edit_mode = @intFromBool(editing);
         self.native_surface.invocation = if (editing) 0 else invocation;
@@ -1707,30 +1842,34 @@ pub const Instance = struct {
         } else self.watchPanelLifetime();
     }
 
-    fn slotLabel(self: *const Instance, id: []const u8) []const u8 {
-        if (self.visual.icons != 0) {
-            if (std.mem.eql(u8, id, action_copy_path)) return "▣ 复制";
-            if (std.mem.eql(u8, id, action_select_next)) return "↻ 切换";
-            if (std.mem.eql(u8, id, action_refresh)) return "↺ 刷新";
+    fn slotLabel(self: *Instance, id: []const u8) []const u8 {
+        const icons = self.visual.icons != 0;
+        if (std.mem.eql(u8, id, action_copy_path)) return if (icons) "▣ 复制路径" else "复制路径";
+        if (std.mem.eql(u8, id, action_copy_name)) return if (icons) "✎ 复制名称" else "复制名称";
+        if (std.mem.eql(u8, id, action_select_next)) return if (icons) "↻ 切换项目" else "切换项目";
+        if (std.mem.eql(u8, id, action_refresh)) return if (icons) "↺ 刷新托盘" else "刷新托盘";
+        if (std.mem.eql(u8, id, action_reveal)) return if (icons) "⌖ 定位文件" else "定位文件";
+        if (std.mem.eql(u8, id, action_search)) return if (icons) "⌕ 搜索同名" else "搜索同名";
+        if (std.mem.eql(u8, id, action_collect)) return if (icons) "＋ 收进托盘" else "收进托盘";
+        if (self.catalog.find(id)) |entry| {
+            const icon = entry.iconText();
+            if (icons and icon.len > 0 and icon.len <= 8) {
+                return std.fmt.bufPrint(&self.slot_label_buf, "{s} {s}", .{ icon, entry.titleText() }) catch entry.titleText();
+            }
+            return entry.titleText();
         }
-        if (self.catalog.find(id)) |entry| return entry.titleText();
         return if (self.registry.find(id)) |desc| desc.label else if (catalog_mod.validId(id)) "动作未加载" else "空槽";
     }
 
     fn editWheelSlot(self: *Instance, slot: usize) void {
         self.edit_slot = slot;
-        if (comptime native_manager) {
-            self.closeWheel();
-            self.setStatus("为选中的扇区选择一个动作，或清空该扇区");
-            self.refreshPanel();
-            self.settings_window.focusBinding();
-            return;
-        }
         const next = self.nextBinding(self.wheel_config.idAt(slot));
         self.storeBinding(slot, next);
+        self.markProfileEdited();
         self.native_surface.frame.slots[slot].set(self.slotLabel(self.wheel_config.idAt(slot)), true);
         native.repaint(&self.native_surface);
-        self.setStatus("已编辑槽位，完成后保存配置");
+        self.setStatus("点击扇区循环切换绑定，点中心「完成编辑」结束");
+        self.refreshPanel();
     }
 
     fn changeVisual(self: *Instance, id: []const u8) void {
@@ -1760,15 +1899,22 @@ pub const Instance = struct {
         if (std.mem.eql(u8, id, action_dwell)) self.visual.dwell_ms = if (self.visual.dwell_ms >= 1000) 150 else @min(1000, self.visual.dwell_ms + 50);
         if (std.mem.eql(u8, id, action_gesture)) self.visual.gesture_dip = if (self.visual.gesture_dip >= 64) 12 else @min(64, self.visual.gesture_dip + 4);
         if (std.mem.eql(u8, id, action_icons)) self.visual.icons = 1 - self.visual.icons;
+        self.markProfileEdited();
+        self.refreshPanel();
+    }
+
+    fn setWheelCount(self: *Instance, ring: dual.Ring, count: u8) void {
+        if (count < 2 or count > dual.max_slots) return;
+        self.closeWheel();
+        _ = self.wheel_config.setCount(ring, count);
+        if (self.edit_slot % dual.max_slots >= self.wheel_config.count(if (self.edit_slot < dual.max_slots) .inner else .outer)) self.edit_slot = 0;
+        self.markProfileEdited();
         self.refreshPanel();
     }
 
     fn changeWheelCount(self: *Instance, ring: dual.Ring) void {
-        self.closeWheel();
         const current = self.wheel_config.count(ring);
-        _ = self.wheel_config.setCount(ring, @intCast(if (current == dual.max_slots) 2 else current + 1));
-        if (self.edit_slot % dual.max_slots >= self.wheel_config.count(if (self.edit_slot < dual.max_slots) .inner else .outer)) self.edit_slot = 0;
-        self.refreshPanel();
+        self.setWheelCount(ring, @intCast(if (current == dual.max_slots) 2 else current + 1));
     }
 
     fn nextEditSlot(self: *Instance) void {
@@ -1782,27 +1928,29 @@ pub const Instance = struct {
         self.closeWheel();
         const next = self.nextBinding(self.wheel_config.idAt(self.edit_slot));
         self.storeBinding(self.edit_slot, next);
+        self.markProfileEdited();
         self.refreshPanel();
     }
 
     fn registerLocalActions(self: *Instance) !void {
+        const single_item: shelf.action.SelectionMask = .{
+            .allow_empty = false,
+            .allow_single_file = true,
+            .allow_single_folder = true,
+            .allow_multiple = false,
+        };
         try self.registry.register(.{
             .id = action_copy_path,
-            .label = "Copy path",
+            .label = "复制路径",
             .slot = 0,
             .level = 0,
             .risk = .clipboard,
-            .selection = .{
-                .allow_empty = false,
-                .allow_single_file = true,
-                .allow_single_folder = true,
-                .allow_multiple = false,
-            },
+            .selection = single_item,
             .evaluate = &evalCopyPath,
         });
         try self.registry.register(.{
             .id = action_select_next,
-            .label = "Cycle selection",
+            .label = "切换项目",
             .slot = 1,
             .level = 0,
             .risk = .read_only,
@@ -1811,8 +1959,45 @@ pub const Instance = struct {
         });
         try self.registry.register(.{
             .id = action_refresh,
-            .label = "Refresh tray",
+            .label = "刷新托盘",
             .slot = 2,
+            .level = 0,
+            .risk = .read_only,
+            .selection = .{ .allow_empty = true },
+            .evaluate = &evalTrayAvailable,
+            .user = self,
+        });
+        try self.registry.register(.{
+            .id = action_copy_name,
+            .label = "复制名称",
+            .slot = 3,
+            .level = 0,
+            .risk = .clipboard,
+            .selection = single_item,
+            .evaluate = &evalCopyPath,
+        });
+        try self.registry.register(.{
+            .id = action_reveal,
+            .label = "定位文件",
+            .slot = 4,
+            .level = 0,
+            .risk = .read_only,
+            .selection = single_item,
+            .evaluate = &evalCopyPath,
+        });
+        try self.registry.register(.{
+            .id = action_search,
+            .label = "搜索同名",
+            .slot = 5,
+            .level = 0,
+            .risk = .read_only,
+            .selection = single_item,
+            .evaluate = &evalCopyPath,
+        });
+        try self.registry.register(.{
+            .id = action_collect,
+            .label = "收进托盘",
+            .slot = 6,
             .level = 0,
             .risk = .read_only,
             .selection = .{ .allow_empty = true },
@@ -1828,6 +2013,14 @@ pub const Instance = struct {
     }
 
     fn evaluateAction(self: *const Instance, action_id: []const u8) shelf.action.Capability {
+        if (std.mem.eql(u8, action_id, action_reveal)) {
+            if (!sdk_actions.revealAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable);
+        } else if (std.mem.eql(u8, action_id, action_search)) {
+            if (!sdk_actions.searchAvailable(self.host)) return shelf.action.Capability.deny(.provider_unavailable);
+        } else if (std.mem.eql(u8, action_id, action_collect)) {
+            const table = self.host.sdk(.tray_v1) catch return shelf.action.Capability.deny(.provider_unavailable);
+            return if (table.collect != null and sdk_actions.contextAvailable(self.host, true)) shelf.action.Capability.allow() else shelf.action.Capability.deny(.provider_unavailable);
+        }
         const base_id = if (catalog_mod.validId(action_id)) blk: {
             const e = self.catalog.find(action_id) orelse return shelf.action.Capability.deny(.provider_unavailable);
             if (self.fileBusy() or catalog_job.dirty(self.catalog_watch) or !self.catalog_prefs.enabled(e.digest)) return shelf.action.Capability.deny(.policy_denied);
@@ -1885,9 +2078,9 @@ pub const Instance = struct {
 
     fn applyTraySnapshot(self: *Instance, snapshot: [*c]const raw.PulseTraySnapshot) void {
         if (!self.active or self.destroyed) return;
-        self.closeWheel();
-        if (!self.active or self.destroyed) return;
         const next_view = shelf.model.TrayView.fromRaw(self.alloc, self.owner_epoch, snapshot) catch |err| {
+            self.closeWheel();
+            if (!self.active or self.destroyed) return;
             self.runtime_bank.clear();
             if (self.running_lua) self.runtime_work.cancelled.store(true, .release);
             self.tray_error = true;
@@ -1909,6 +2102,14 @@ pub const Instance = struct {
             return;
         }
         const changed = self.tray_snapshot_ready and next_view.revision != self.tray_view.revision;
+        if (changed) {
+            self.closeWheel();
+            if (!self.active or self.destroyed) {
+                var drop_view = next_view;
+                drop_view.deinit();
+                return;
+            }
+        }
         self.tray_view.deinit();
         self.tray_view = next_view;
         self.tray_error = false;
@@ -1936,7 +2137,7 @@ pub const Instance = struct {
     }
 
     fn panelActive(self: *const Instance) bool {
-        if (comptime native_manager) return self.settings_window.window != null;
+        if (comptime native_manager) return self.session_open;
         return self.panel != null;
     }
 
@@ -1954,9 +2155,22 @@ pub const Instance = struct {
             if (self.destroyed or self.settings_window.window == null) return;
             self.settings_window.label(@intCast(row), abi.slice(node.text.value) orelse "", node.enabled.present == 0 or node.enabled.value != 0);
         }
+        // Extra widget & quick-action controls (80..88)
+        self.settings_window.label(80, if (self.visual.widget_clock != 0) "本地时钟：开启" else "本地时钟：关闭", true);
+        self.settings_window.label(81, if (self.visual.widget_media != 0) "媒体控制（播放/切歌）：开启" else "媒体控制（播放/切歌）：关闭", true);
+        self.settings_window.label(82, if (self.visual.widget_weather != 0) "天气显示（联网）：开启" else "天气显示（联网）：关闭", true);
+        self.settings_window.label(83, if (self.weatherBusy()) "天气刷新中..." else "立即刷新天气", self.visual.widget_weather != 0 and !self.weatherBusy());
+        self.settings_window.label(84, if (self.visual.hide_fullscreen != 0) "全屏自动隐藏：开启" else "全屏自动隐藏：关闭", true);
+        self.settings_window.label(85, if (self.visual.auto_save != 0) "自动保存：开启" else if (self.profile_dirty) "自动保存：关闭（有未保存改动）" else "自动保存：关闭", true);
+        self.settings_window.label(86, "复制选中名称 / Copy name", self.evaluateAction(action_copy_name).enabled);
+        self.settings_window.label(87, "在宿主中定位 / Reveal", self.evaluateAction(action_reveal).enabled);
+        self.settings_window.label(88, "收进暂存托盘 / Collect", self.evaluateAction(action_collect).enabled);
+        // Clarify full quit button on Overview tab
+        self.settings_window.label(59, "退出灵动架（关闭岛与热键）", true);
+
         const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
         self.settings_window.label(settings_mod.status_index, status, true);
-        self.settings_window.appearance(&self.visual, self.island.liquid_allowed);
+        self.settings_window.appearance(&self.visual, self.island.liquid_allowed, self.wheel_config.inner_count, self.wheel_config.outer_count);
         self.updateBindingChoices();
     }
 
@@ -1964,7 +2178,16 @@ pub const Instance = struct {
         if (comptime !native_manager) return;
         self.settings_window.resetBindings();
         const bound = self.wheel_config.idAt(self.edit_slot);
-        const labels = [_][]const u8{ "清空槽位", "复制路径", "切换选中项", "刷新托盘" };
+        const labels = [_][]const u8{
+            "清空槽位",
+            "复制路径",
+            "切换选中项",
+            "刷新托盘",
+            "复制文件名",
+            "在宿主中定位",
+            "在宿主中搜索",
+            "收进暂存托盘",
+        };
         for (profile.ids, labels, 0..) |id, label, index| {
             self.settings_window.addBinding(@intCast(index), label, std.mem.eql(u8, id, bound));
         }
@@ -1984,7 +2207,8 @@ pub const Instance = struct {
             break :blk self.catalog.entries[index].idText();
         };
         self.storeBinding(self.edit_slot, id);
-        self.setStatus("已修改轮盘槽位。可在配置管理中保存。");
+        self.markProfileEdited();
+        self.setStatus(if (self.profile_dirty) "已修改轮盘槽位，记得保存配置" else "已修改并自动保存轮盘槽位");
         self.refreshPanel();
     }
 
@@ -1994,8 +2218,16 @@ pub const Instance = struct {
         self.settings_window.callback = &onSettingsCommand;
         if (!self.settings_window.open()) {
             self.setStatus("独立设置窗口不可用");
-        } else self.watchPanelLifetime();
+        } else {
+            self.settings_window.setQuery(self.catalog_query[0..self.catalog_query_len]);
+            self.watchPanelLifetime();
+        }
         self.refreshPanel();
+    }
+
+    fn closeSettingsOnly(self: *Instance) void {
+        if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
+        self.setStatus("设置窗口已关闭，灵动岛继续在后台运行");
     }
 
     fn watchesPanelLifetime(self: *const Instance) bool {
@@ -2122,6 +2354,42 @@ pub const Instance = struct {
         return true;
     }
 
+    fn selectPrev(self: *Instance) bool {
+        self.closeWheel();
+        if (self.runtime_committing and !runtimeSurfaceGate(self)) return false;
+        if (self.tray_view.items.len == 0) {
+            self.setStatus("Tray has no usable items / 暂存托盘暂无可用项目");
+            self.refreshPanel();
+            return false;
+        }
+        if (self.explicit_item_id) |id| {
+            var idx: ?usize = null;
+            for (self.tray_view.items, 0..) |item, i| {
+                if (item.item_id == id) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx) |i| {
+                self.explicit_item_id = if (i > 0)
+                    self.tray_view.items[i - 1].item_id
+                else if (!self.tray_view.isOverflowed() and self.tray_view.items.len > 1)
+                    null
+                else
+                    self.tray_view.items[self.tray_view.items.len - 1].item_id;
+            } else {
+                self.explicit_item_id = self.tray_view.items[self.tray_view.items.len - 1].item_id;
+            }
+        } else {
+            self.explicit_item_id = self.tray_view.items[self.tray_view.items.len - 1].item_id;
+        }
+        self.syncSelectionFromTray();
+        self.island.signal(2);
+        self.setStatus("Selection updated / 已切换至上一项");
+        self.refreshPanel();
+        return true;
+    }
+
     fn executeRefresh(self: *Instance) void {
         _ = self.refreshTray();
     }
@@ -2167,7 +2435,12 @@ pub const Instance = struct {
         try self.retireClosedHostPanel();
         if (!self.active or self.destroyed) return error.State;
         if (self.panelActive()) {
-            if (comptime native_manager) if (!self.settings_window.open()) return error.State;
+            if (comptime native_manager) {
+                self.settings_window.user = self;
+                self.settings_window.callback = &onSettingsCommand;
+                if (!self.settings_window.open()) return error.State;
+                self.settings_window.setQuery(self.catalog_query[0..self.catalog_query_len]);
+            }
             if (!self.consent_session and !self.consentBusy()) {
                 self.consent_attempted = false;
                 self.ensureConsent();
@@ -2176,6 +2449,7 @@ pub const Instance = struct {
             return;
         }
         self.finishProfileFile();
+        self.finishWeatherFetch();
         if (!self.active or self.destroyed) return error.State;
         if (!self.profile_loaded) {
             self.profile_loaded = true;
@@ -2194,6 +2468,7 @@ pub const Instance = struct {
             self.settings_window.user = self;
             self.settings_window.callback = &onSettingsCommand;
             if (!self.settings_window.open()) return error.Unavailable;
+            self.session_open = true;
             self.settings_window.setQuery(self.catalog_query[0..self.catalog_query_len]);
         } else {
             self.panel_frame.build(self);
@@ -2242,6 +2517,7 @@ pub const Instance = struct {
 
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.manager_close_pending = false;
+        self.session_open = false;
         if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
         self.closeWheel();
         if (self.destroyed) return error.State;
@@ -2261,6 +2537,7 @@ pub const Instance = struct {
         self.catalog_reload_pending = false;
         catalog_job.close(&self.catalog_watch);
         self.cancelProfileFile();
+        self.cancelWeatherFetch();
         if (self.destroyed) return error.State;
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         if (self.destroyed) return error.State;
@@ -2294,7 +2571,7 @@ pub const Instance = struct {
     }
 
     fn canFreeDestroyed(self: *const Instance) bool {
-        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
+        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.weatherBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
             !self.timer.delivering and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and
             self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
     }
@@ -2520,7 +2797,12 @@ fn onOwnerTick(user: *anyopaque) void {
         return;
     }
     if (self.manager_close_pending) {
-        self.closePanel() catch |err| diag.status("smart-shelf-close-window", @intFromError(err));
+        self.manager_close_pending = false;
+        if (self.island.window != null) {
+            self.closeSettingsOnly();
+        } else {
+            self.closePanel() catch |err| diag.status("smart-shelf-close-window", @intFromError(err));
+        }
         if (!self.active or self.destroyed) return;
     }
     if (self.watchesPanelLifetime()) {
@@ -2531,13 +2813,20 @@ fn onOwnerTick(user: *anyopaque) void {
     self.serviceRuntimeRpc();
     if (self.destroyed or !self.active) return;
     self.finishProfileFile();
+    self.finishWeatherFetch();
     self.finishConsentTask();
     if (self.destroyed or !self.active) return;
+    if (self.island.window != null and self.visual.widget_weather != 0 and !self.weatherBusy()) {
+        const now = native.nowMs();
+        if (self.weather_city_fetched != self.visual.weather_city or self.weather_fetched_ms == 0 or (now > self.weather_fetched_ms and now - self.weather_fetched_ms >= 1800_000)) {
+            self.startWeatherFetch(false);
+        }
+    }
     self.retryRuntimeWorkerProviders();
     self.advanceConsentClose();
     if (self.destroyed or !self.active) return;
     if (self.panelActive() and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.weatherBusy() and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -2681,10 +2970,15 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (event == 6) self.openWheelFrom(false, 2);
     if (event == 2) self.island.signal(4);
     if (event == 4) self.dragSelected();
+    if (event == 8) _ = self.selectPrev();
+    if (event == 9) _ = self.selectNext();
+    if (event == 10) self.openSettingsWindow();
+    if (event == 11) self.startWeatherFetch(true);
     if (event == 7) {
         self.visual.island_x = self.island.visual.island_x;
         self.visual.island_y = self.island.visual.island_y;
-        self.setStatus("灵动岛位置已调整，保存配置后持久化");
+        self.markProfileEdited();
+        self.setStatus(if (self.profile_dirty) "灵动岛位置已调整，保存配置后持久化" else "灵动岛位置已自动保存");
         self.refreshPanel();
     }
     if (event == 3) {
@@ -2695,7 +2989,10 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
         if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
             self.visual = previous;
             self.setStatus("宿主快捷键不支持或冲突，保留旧设置");
-        } else self.setStatus("快捷键已修改，保存后持久化");
+        } else {
+            self.markProfileEdited();
+            self.setStatus(if (self.profile_dirty) "快捷键已修改，保存后持久化" else "快捷键已修改并自动保存");
+        }
         self.refreshPanel();
     }
 }
@@ -2740,14 +3037,17 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
         const hit = layout.hit((@as(f32, @floatFromInt(x)) - radius) * scale, (@as(f32, @floatFromInt(y)) - radius) * scale) orelse return -1;
         return @intCast(hit);
     }
-    // Dwell and gesture never invoke an arbitrary script or external provider.
+    // Dwell and gesture never invoke an arbitrary script or host navigation/collection.
     if (event == 3) {
         if (self.editor_mode or x < 0 or x >= dual.center_slot) return -1;
         const id = self.wheel_config.idAt(@intCast(x));
         if (self.catalog.find(id)) |entry| {
             return if (entry.operation == .copy or entry.operation == .select or entry.operation == .refresh) 1 else 0;
         }
-        return if (action_sdk.Action.parse(id) != null) 1 else 0;
+        return if (action_sdk.Action.parse(id)) |act| switch (act) {
+            .copy_path, .copy_name, .select_next, .refresh => 1,
+            else => 0,
+        } else 0;
     }
     if (event != 1 or x < 0 or x > dual.center_slot) return -1;
     const slot: usize = @intCast(x);
@@ -2774,7 +3074,10 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
     }
     const id = self.wheel_config.idAt(slot);
     if (!self.evaluateAction(id).enabled) return -1;
-    const needs_selection = if (self.catalog.find(id)) |entry| (entry.operation == .copy or entry.operation == .reveal or entry.operation == .search or (entry.operation == .lua_runtime and self.selection.count != 0)) else std.mem.eql(u8, id, action_copy_path);
+    const needs_selection = if (self.catalog.find(id)) |entry|
+        (entry.operation == .copy or entry.operation == .reveal or entry.operation == .search or (entry.operation == .lua_runtime and self.selection.count != 0))
+    else
+        (std.mem.eql(u8, id, action_copy_path) or std.mem.eql(u8, id, action_copy_name) or std.mem.eql(u8, id, action_reveal) or std.mem.eql(u8, id, action_search));
     if (self.catalog.find(id)) |entry| {
         if (entry.operation == .lua_runtime and !std.mem.eql(u64, self.wheel_ticket.selectedIds(), self.selection.selectedIds())) return -1;
     }
@@ -2802,8 +3105,14 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     defer self.leaveCallback(false);
     if (!self.active or self.destroyed or !self.panelActive()) return;
     if (index == settings_mod.close_request) {
+        // Decoupled lifecycle: closing the Settings window keeps Island/Wheel/Hotkey
+        // alive whenever the Island is open. Use the explicit Quit button to stop all.
         if (self.callback_depth == 1 and !self.runtime_committing) {
-            self.closePanel() catch |err| diag.status("smart-shelf-close-window", @intFromError(err));
+            if (self.island.window != null) {
+                self.closeSettingsOnly();
+            } else {
+                self.closePanel() catch |err| diag.status("smart-shelf-close-window", @intFromError(err));
+            }
         } else {
             self.manager_close_pending = true;
             self.timer.set(true) catch |err| diag.status("smart-shelf-close-deferred", @intFromError(err));
@@ -2815,6 +3124,69 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.applyBindingChoice(index - settings_mod.binding_first);
         return;
     }
+    if (index >= settings_mod.inner_count_first + 2 and index <= settings_mod.inner_count_first + dual.max_slots) {
+        self.setWheelCount(.inner, @intCast(index - settings_mod.inner_count_first));
+        return;
+    }
+    if (index >= settings_mod.outer_count_first + 2 and index <= settings_mod.outer_count_first + dual.max_slots) {
+        self.setWheelCount(.outer, @intCast(index - settings_mod.outer_count_first));
+        return;
+    }
+    if (index >= settings_mod.weather_city_first and index < settings_mod.weather_city_first + profile.weather_city_count) {
+        self.visual.weather_city = index - settings_mod.weather_city_first;
+        self.weather_badge_len = 0;
+        self.weather_fetched_ms = 0;
+        self.markProfileEdited();
+        if (self.visual.widget_weather != 0) self.startWeatherFetch(true) else self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 9) {
+        switch (index - settings_mod.extra_cmd_first) {
+            0 => {
+                self.visual.widget_clock = 1 - self.visual.widget_clock;
+                self.markProfileEdited();
+                self.refreshPanel();
+            },
+            1 => {
+                self.visual.widget_media = 1 - self.visual.widget_media;
+                self.markProfileEdited();
+                self.refreshPanel();
+            },
+            2 => {
+                self.visual.widget_weather = 1 - self.visual.widget_weather;
+                self.markProfileEdited();
+                if (self.visual.widget_weather != 0) {
+                    self.startWeatherFetch(true);
+                } else {
+                    self.cancelWeatherFetch();
+                    self.weather_badge_len = 0;
+                    self.setStatus("已关闭天气联网显示");
+                    self.refreshPanel();
+                }
+            },
+            3 => self.startWeatherFetch(true),
+            4 => {
+                self.visual.hide_fullscreen = 1 - self.visual.hide_fullscreen;
+                self.markProfileEdited();
+                self.refreshPanel();
+            },
+            5 => {
+                self.visual.auto_save = 1 - self.visual.auto_save;
+                if (self.visual.auto_save != 0) {
+                    self.markProfileEdited();
+                    self.setStatus("已开启自动保存配置");
+                } else {
+                    self.setStatus("已关闭自动保存（需手动点保存配置）");
+                }
+                self.refreshPanel();
+            },
+            6 => _ = self.dispatchLocal(action_copy_name),
+            7 => _ = self.dispatchLocal(action_reveal),
+            8 => _ = self.dispatchLocal(action_collect),
+            else => {},
+        }
+        return;
+    }
     if (index >= settings_mod.manager_first and index - settings_mod.manager_first < manager_nodes.len) {
         const node = manager_nodes[index - settings_mod.manager_first] orelse return;
         const id = abi.slice(self.panel_frame.nodes[node].command.value) orelse return;
@@ -2823,16 +3195,19 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     }
     if (index >= settings_mod.position_first and index < settings_mod.position_first + 10) {
         self.visual.island_position = index - settings_mod.position_first;
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
     if (index >= settings_mod.monitor_first and index <= settings_mod.monitor_first + 257) {
         self.visual.island_monitor = index - settings_mod.monitor_first;
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
     if (index >= settings_mod.palette_first and index < settings_mod.palette_first + 8) {
         self.visual.island_palette = index - settings_mod.palette_first;
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
@@ -2840,6 +3215,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         const style = index - settings_mod.style_first;
         if (style != 0 and style < 6) return;
         self.visual.island_style = style;
+        self.markProfileEdited();
         if (self.visual.island_style == 8) self.setStatus("真实折射需读取所在显示器桌面图像，仅保留 GPU 局部纹理，不保存、不上传；岛会被排除于系统捕获。请单独授权。");
         self.refreshPanel();
         return;
@@ -2853,11 +3229,13 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     if (index >= settings_mod.quality_first and index < settings_mod.quality_first + 5) {
         self.visual.render_quality = index - settings_mod.quality_first;
         self.closeWheel();
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
     if (index >= settings_mod.refresh_first and index < settings_mod.refresh_first + 4) {
         self.visual.lens_refresh = index - settings_mod.refresh_first;
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
@@ -2879,6 +3257,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
             },
             else => return,
         }
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
@@ -2903,6 +3282,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
             },
             else => return,
         }
+        self.markProfileEdited();
         self.refreshPanel();
         return;
     }
@@ -2919,6 +3299,14 @@ fn handlePanelCommand(self: *Instance, id: []const u8) void {
         self.catalogCommand(id);
     } else if (std.mem.eql(u8, id, action_copy_path)) {
         self.executeCopyPath();
+    } else if (std.mem.eql(u8, id, action_copy_name)) {
+        _ = self.dispatchLocal(action_copy_name);
+    } else if (std.mem.eql(u8, id, action_reveal)) {
+        _ = self.dispatchLocal(action_reveal);
+    } else if (std.mem.eql(u8, id, action_search)) {
+        _ = self.dispatchLocal(action_search);
+    } else if (std.mem.eql(u8, id, action_collect)) {
+        _ = self.dispatchLocal(action_collect);
     } else if (std.mem.eql(u8, id, action_select_next)) {
         self.executeSelectNext();
     } else if (std.mem.eql(u8, id, action_refresh)) {
@@ -2932,6 +3320,7 @@ fn handlePanelCommand(self: *Instance, id: []const u8) void {
         self.refreshPanel();
     } else if (std.mem.eql(u8, id, action_cancel_file)) {
         self.cancelProfileFile();
+        self.cancelWeatherFetch();
     } else if (std.mem.eql(u8, id, action_file_import)) {
         self.chooseProfileFile(false);
     } else if (std.mem.eql(u8, id, action_file_export)) {
@@ -2957,6 +3346,7 @@ fn handlePanelCommand(self: *Instance, id: []const u8) void {
     } else if (std.mem.eql(u8, id, action_lines)) {
         self.closeWheel();
         self.wheel_config.separators = !self.wheel_config.separators;
+        self.markProfileEdited();
         self.refreshPanel();
     } else if (std.mem.eql(u8, id, action_save_profile)) {
         self.profileAction(0);
@@ -2978,10 +3368,11 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     if (self.destroyed or self.destroying or self.callback_depth != 1) return abi.error_state;
     if (self.active) return abi.ok;
     self.finishProfileFile();
+    self.finishWeatherFetch();
     self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
-    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     self.finishConsentSession();
 
@@ -3050,7 +3441,7 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
-    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
@@ -3063,6 +3454,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.timer_retained_at_destroy = timer_outcome == .callback_retained;
     if (self.profile_task) |*task| task.retireAtHostDestroy();
+    if (self.weather_task) |*task| task.retireAtHostDestroy();
     if (self.consent_task) |*task| task.retireAtHostDestroy();
     catalog_job.close(&self.catalog_scan.watch);
     catalog_job.close(&self.catalog_watch);
@@ -3722,4 +4114,50 @@ test "SDK 3 session commits and actual mock tray callback enqueue only authorize
     var retired = inst.runtime_bank.begin(digest, inst.owner_epoch, runtime_plan.session_caps).?;
     try std.testing.expectEqual(@as([3]u32, .{ 0, 0, 0 }), inst.runtime_bank.call(&retired, inst.owner_epoch, .{ .seq = 1, .method = "storage.get", .arg = 0 }).?);
     try std.testing.expect(inst.runtime_bank.call(&retired, inst.owner_epoch, .{ .seq = 2, .method = "events.poll", .arg = handle }) == null);
+}
+
+test "Smart Shelf built-in actions, Island item browser, UTF-16 CJK labels, and weather parser work end-to-end" {
+    std.testing.refAllDecls(weather_job);
+
+    // UTF-16 slot label preserves >10 CJK characters instead of truncating at 31 UTF-8 bytes
+    var slot: native.Slot = .{};
+    const cjk = "这是一个超过十个汉字的动作名称测试";
+    slot.set(cjk, true);
+    try std.testing.expect(slot.label[16] != 0 and slot.label[17] == 0);
+
+    const entries = [_]raw.PulseTrayEntry{
+        .{ .item_id = 10, .batch_id = 1, .size_bytes = 50, .path = abi.view("C:\\work\\alpha.txt"), .name = abi.view("alpha.txt") },
+        .{ .item_id = 20, .batch_id = 1, .size_bytes = 80, .path = abi.view("C:\\work\\beta.pdf"), .name = abi.view("beta.pdf") },
+    };
+    var mock: MockHost = .{ .provide_tray = true, .tray_entries = &entries, .tray_revision = 3 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    inst.clipboard_writer = &MockHost.clipboardCapture;
+    inst.clipboard_ctx = &mock;
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+
+    // Default inner ring is populated with 6 real built-in actions
+    try std.testing.expectEqualStrings(action_copy_path, inst.wheel_config.idAt(0));
+    try std.testing.expectEqualStrings(action_copy_name, inst.wheel_config.idAt(1));
+    try std.testing.expectEqualStrings(action_select_next, inst.wheel_config.idAt(2));
+    try std.testing.expectEqualStrings(action_reveal, inst.wheel_config.idAt(3));
+    try std.testing.expectEqualStrings(action_search, inst.wheel_config.idAt(4));
+    try std.testing.expectEqualStrings(action_collect, inst.wheel_config.idAt(5));
+
+    // Multi-item tray starts whole_tray; selectPrev picks last item ("beta.pdf") cleanly
+    try std.testing.expectEqual(@as(u32, 0), inst.island.selected_index);
+    try std.testing.expect(inst.selectPrev());
+    try std.testing.expectEqual(@as(u32, 2), inst.island.selected_index);
+    try std.testing.expectEqual(catalog_mod.Result.completed, inst.invokeAction(action_copy_name));
+    try std.testing.expectEqualStrings("beta.pdf", mock.copied_buf[0..mock.copied_len]);
+
+    // selectPrev steps back to item 1 ("alpha.txt")
+    try std.testing.expect(inst.selectPrev());
+    try std.testing.expectEqual(@as(u32, 1), inst.island.selected_index);
+    try std.testing.expectEqual(catalog_mod.Result.completed, inst.invokeAction(action_copy_name));
+    try std.testing.expectEqualStrings("alpha.txt", mock.copied_buf[0..mock.copied_len]);
 }

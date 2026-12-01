@@ -18,7 +18,7 @@ pub const MotionTrack = extern struct {
 };
 
 comptime {
-    if (@sizeOf(Visual) != 104) @compileError("native visual ABI mismatch");
+    if (@sizeOf(Visual) != 128) @compileError("native visual ABI mismatch");
     if (@sizeOf(MotionTrack) != 40 or @offsetOf(MotionTrack, "velocity") != 24) @compileError("native motion ABI mismatch");
 }
 
@@ -41,16 +41,25 @@ pub const Slot = extern struct {
 
     pub fn set(self: *Slot, text: []const u8, enabled: bool) void {
         @memset(&self.label, 0);
-        // Truncate at a UTF-8 codepoint boundary when a custom label exceeds
-        // the fixed native slot buffer; never leave a partially encoded label.
-        var end = @min(text.len, 31);
-        while (end > 0) {
-            if (std.unicode.utf8ValidateSlice(text[0..end])) {
-                _ = std.unicode.utf8ToUtf16Le(self.label[0..31], text[0..end]) catch 0;
-                break;
+        // Encode up to 31 UTF-16 code units at full Unicode codepoint boundaries
+        // so CJK labels are not prematurely truncated at 31 UTF-8 bytes (~10 chars).
+        var pos: usize = 0;
+        if (std.unicode.Utf8View.init(text)) |view| {
+            var it = view.iterator();
+            while (it.nextCodepoint()) |cp| {
+                if (cp <= 0xFFFF) {
+                    if (pos + 1 > 31) break;
+                    self.label[pos] = std.mem.nativeToLittle(u16, @intCast(cp));
+                    pos += 1;
+                } else {
+                    if (pos + 2 > 31) break;
+                    const adj = cp - 0x10000;
+                    self.label[pos] = std.mem.nativeToLittle(u16, @intCast(0xD800 + (adj >> 10)));
+                    self.label[pos + 1] = std.mem.nativeToLittle(u16, @intCast(0xDC00 + (adj & 0x3FF)));
+                    pos += 2;
+                }
             }
-            end -= 1;
-        }
+        } else |_| {}
         self.enabled = @intFromBool(enabled);
     }
 };

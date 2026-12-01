@@ -10,11 +10,19 @@ pub const Action = enum {
     copy_path,
     select_next,
     refresh,
+    copy_name,
+    reveal,
+    search,
+    collect,
 
     pub fn parse(id: []const u8) ?Action {
         if (std.mem.eql(u8, id, "shelf.copy_path")) return .copy_path;
         if (std.mem.eql(u8, id, "shelf.select_next")) return .select_next;
         if (std.mem.eql(u8, id, "shelf.refresh")) return .refresh;
+        if (std.mem.eql(u8, id, "shelf.copy_name")) return .copy_name;
+        if (std.mem.eql(u8, id, "shelf.reveal")) return .reveal;
+        if (std.mem.eql(u8, id, "shelf.search")) return .search;
+        if (std.mem.eql(u8, id, "shelf.collect")) return .collect;
         return null;
     }
 };

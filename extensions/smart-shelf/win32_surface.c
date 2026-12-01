@@ -112,16 +112,24 @@ static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
     float c=f->width*0.5f*q;
     BOOL high=FALSE; HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)) high=(hc.dwFlags&HCF_HIGHCONTRASTON)!=0;
-    COLORREF inner=high?GetSysColor(COLOR_WINDOW):RGB(63,116,155);
-    COLORREF outer=high?GetSysColor(COLOR_WINDOW):RGB(65,75,92);
-    COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):shelf_accent(s->visual);
-    COLORREF inactive=high?GetSysColor(COLOR_BTNFACE):RGB(49,55,66);
+    PulseMaterialVisual pal=pulse_render_material(s->visual.island_palette,s->visual.theme,0);
+    COLORREF pal_base=pulse_window_rgb(pal.base);
+    COLORREF pal_accent=pulse_window_rgb(pal.accent);
+    COLORREF pal_ink=pulse_window_rgb(pal.ink);
+    int light_theme=(!high&&s->visual.island_palette==7);
+    COLORREF outer=high?GetSysColor(COLOR_WINDOW):shelf_blend(pal_base,pal_accent,light_theme?.06f:.12f);
+    COLORREF inner=high?GetSysColor(COLOR_WINDOW):shelf_blend(pal_base,pal_accent,light_theme?.16f:.28f);
+    COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):pal_accent;
+    COLORREF inactive=high?GetSysColor(COLOR_BTNFACE):shelf_blend(pal_base,pal_ink,light_theme?.08f:.06f);
+    COLORREF text_normal=high?GetSysColor(COLOR_WINDOWTEXT):pal_ink;
+    COLORREF text_disabled=high?GetSysColor(COLOR_GRAYTEXT):shelf_blend(pal_base,pal_ink,.46f);
     RECT bounds={0,0,f->width*q,f->height*q};
     if(d)pulse_d2d_clear(d,outer);
     else {HBRUSH base_brush=CreateSolidBrush(outer);
         if(base_brush){FillRect(dc,&bounds,base_brush);DeleteObject(base_brush);}
     }
     disk(d,dc,c,(f->outer_radius*q),outer); disk(d,dc,c,(f->split_radius*q),inner);
+    uint64_t now=GetTickCount64();
     for(int i=0;i<CENTER;i++) {
         if(!valid_slot(f,i)) continue;
         const Slot *slot=&f->slots[i];
@@ -129,29 +137,36 @@ static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
         float r1=i<N?(f->split_radius*q):(f->outer_radius*q);
         COLORREF normal=i<N?inner:outer;
         COLORREF col=!slot->enabled?inactive:high?(s->hover==i?selected:normal):shelf_blend(normal,selected,s->hover_weights[i]);
-        if(!high&&s->pressed==i&&slot->enabled) col=shelf_blend(col,RGB(24,43,64),0.22f);
+        if(!high&&s->pressed==i&&slot->enabled) col=shelf_blend(col,light_theme?RGB(200,215,232):RGB(24,43,64),0.22f);
         /* The base disks already cover unchanged enabled sectors. */
         if(col!=normal)sector(d,dc,c,r0,r1,slot,col);
+        // Visual dwell/gesture progress fill on the candidate sector so confirmation is predictable.
+        if(!high&&!s->edit_mode&&s->auto_state.armed&&s->visual.confirm>=2&&s->auto_state.candidate==i&&slot->enabled){
+            uint32_t target_ms=s->visual.confirm==2?s->visual.dwell_ms:(i<N?110u:55u);
+            float progress=target_ms?shelf_unit((float)(now>=s->auto_state.hover_since?now-s->auto_state.hover_since:0)/(float)target_ms):1.0f;
+            float fill_r1=r0+(r1-r0)*progress;
+            if(fill_r1>r0+1.0f)sector(d,dc,c,r0,fill_r1,slot,shelf_blend(col,RGB(255,255,255),light_theme?.25f:.22f));
+        }
         // Decorative highlight breathes with the spring; sector hit geometry is unchanged.
         if(!high&&s->visual.effect&&s->hover==i&&slot->enabled&&s->hover_track.active) {
             float inset=fminf((r1-r0)*0.22f,(float)(shelf_dpi_scale(w,5)*q));
             sector(d,dc,c,r0+inset,r1-inset,slot,shelf_blend(col,RGB(210,230,255),shelf_spring_glow(s->hover_track.current)*.38f));
         }
     }
-    COLORREF center=high?GetSysColor(COLOR_BTNFACE):RGB(34,43,56);
+    COLORREF center=high?GetSysColor(COLOR_BTNFACE):shelf_blend(pal_base,light_theme?RGB(255,255,255):RGB(0,0,0),light_theme?.35f:.25f);
     disk(d,dc,c,(f->center_radius*q),high?(s->hover==CENTER?selected:center):shelf_blend(center,selected,s->hover_weights[CENTER]));
+    COLORREF sep_ink=high?GetSysColor(COLOR_WINDOWTEXT):shelf_blend(pal_base,pal_ink,.34f);
     if(f->separators&&d){
-        COLORREF ink=RGB(132,151,170);
         for(int i=0;i<CENTER;i++)if(valid_slot(f,i)){
             float r0=i<N?f->center_radius*q:f->split_radius*q;
             float r1=i<N?f->split_radius*q:f->outer_radius*q;
             pulse_d2d_line(d,pulse_d2d_polar(c,r0,f->slots[i].start_deg),
-                pulse_d2d_polar(c,r1,f->slots[i].start_deg),ink,(float)q);
+                pulse_d2d_polar(c,r1,f->slots[i].start_deg),sep_ink,(float)q);
         }
-        pulse_d2d_disk(d,c,f->split_radius*q,ink,(float)q);
-        pulse_d2d_disk(d,c,f->center_radius*q,ink,(float)q);
+        pulse_d2d_disk(d,c,f->split_radius*q,sep_ink,(float)q);
+        pulse_d2d_disk(d,c,f->center_radius*q,sep_ink,(float)q);
     }else if(f->separators) {
-        HPEN pen=CreatePen(PS_SOLID,q,high?GetSysColor(COLOR_WINDOWTEXT):RGB(132,151,170));
+        HPEN pen=CreatePen(PS_SOLID,q,sep_ink);
         if(pen) {
             HGDIOBJ old=SelectObject(dc,pen),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
             for(int i=0;i<CENTER;i++) {
@@ -176,15 +191,16 @@ static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
         int hw=(int)fminf((float)(shelf_dpi_scale(w,54)*q),chord*0.85f);
         int hh=(shelf_dpi_scale(w,11)*q);
         if(hw<4) hw=4;
-        COLORREF color=high?GetSysColor(s->hover==i?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT):RGB(245,248,255);
+        COLORREF color=high?GetSysColor(s->hover==i?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT):
+            (f->slots[i].enabled?(light_theme&&s->hover==i?RGB(255,255,255):text_normal):text_disabled);
         if(!s->edit_mode&&lstrcmpW(f->slots[i].label,L"空槽")==0)continue;
-        label(d,dc,c,r,&f->slots[i],high||f->slots[i].enabled!=0,hw,hh,color);
+        label(d,dc,c,r,&f->slots[i],1,hw,hh,color);
     }
     if(high) {
         RECT box={(LONG)(c-(f->center_radius*q)),(LONG)(c-(f->center_radius*q)),(LONG)(c+(f->center_radius*q)),(LONG)(c+(f->center_radius*q))};
         SetTextColor(dc,GetSysColor(s->hover==CENTER?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT));
         DrawTextW(dc,f->slots[CENTER].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    } else label(d,dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),RGB(245,248,255));
+    } else label(d,dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),light_theme&&s->hover==CENTER?RGB(255,255,255):text_normal);
 }
 
 static void recover_cpu(Surface *,HWND);
@@ -286,8 +302,9 @@ static int automatic_tick(Surface *s,HWND w) {
     int allowed=i>=0&&i<CENTER;
     if(allowed&&s->visual.confirm>=2)
         allowed=s->callback&&s->callback(s->user,3,i,0)==1;
-    int result=shelf_confirm_tick(&s->auto_state,s->visual.confirm,GetTickCount64(),p.x,p.y,
-        i,allowed,trigger_down(s),shelf_dpi_scale(w,(int)s->visual.gesture_dip),s->visual.dwell_ms);
+    uint32_t settle=(i>=0&&i<N)?110u:55u;
+    int result=shelf_confirm_tick_ring(&s->auto_state,s->visual.confirm,GetTickCount64(),p.x,p.y,
+        i,allowed,trigger_down(s),shelf_dpi_scale(w,(int)s->visual.gesture_dip),s->visual.dwell_ms,settle);
     if(result==SHELF_CONFIRM_CANCEL){dismiss(s,w);return 1;}
     if(result>=0){
         Callback cb=s->callback;void *user=s->user;
@@ -295,6 +312,7 @@ static int automatic_tick(Surface *s,HWND w) {
         if(cb)(void)cb(user,1,result,1);
         return 1;
     }
+    if(s->visual.confirm>=2&&s->auto_state.candidate>=0)InvalidateRect(w,NULL,FALSE);
     return 0;
 }
 uint64_t shelf_native_now(void) { return GetTickCount64(); }
@@ -520,11 +538,13 @@ size_t shelf_profile_load(unsigned char *out,size_t cap,int clipboard) {
         if(bytes>=sizeof(WCHAR)&&bytes<=(cap+1)*sizeof(WCHAR)) {
             const WCHAR *text=(const WCHAR *)GlobalLock(h);
             if(text) {
-                size_t units=bytes/sizeof(WCHAR);
-                for(size_t i=0;i<units&&i<=cap;i++) {
-                    if(text[i]==0) { result=i; break; }
-                    if(i==cap||text[i]>127) break;
-                    out[i]=(unsigned char)text[i];
+                size_t units=bytes/sizeof(WCHAR),len=0;
+                while(len<units&&text[len]!=0)++len;
+                if(len>0&&len<units){
+                    int need=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text,(int)len,NULL,0,NULL,NULL);
+                    if(need>0&&(size_t)need<=cap&&
+                       WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text,(int)len,(char *)out,need,NULL,NULL)==need)
+                        result=(size_t)need;
                 }
                 GlobalUnlock(h);
             }
@@ -559,12 +579,29 @@ size_t shelf_profile_file(const unsigned char *path,size_t path_len,unsigned cha
         if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)) goto done;
         if((j<len||write_file)&&!(attrs&FILE_ATTRIBUTE_DIRECTORY)) goto done;
     }
+    HANDLE file=INVALID_HANDLE_VALUE;
     if(write_file) {
-        static const WCHAR name[]=L"\\SmartShelf.shelf-profile";
-        for(size_t j=0;j<sizeof(name)/sizeof(name[0]);j++) wide[len+j]=name[j];
+        for(unsigned attempt=0;attempt<100u;attempt++) {
+            WCHAR suffix[40];
+            if(attempt==0) lstrcpynW(suffix,L"\\SmartShelf.shelf-profile",40);
+            else {
+                /* Manual decimal suffix avoids dragging in stdio formatting. */
+                WCHAR *p=suffix;
+                static const WCHAR pre[]=L"\\SmartShelf-";
+                static const WCHAR ext[]=L".shelf-profile";
+                for(size_t k=0;pre[k];k++) *p++=pre[k];
+                if(attempt>=10u) *p++=(WCHAR)(L'0'+(attempt/10u));
+                *p++=(WCHAR)(L'0'+(attempt%10u));
+                for(size_t k=0;ext[k];k++) *p++=ext[k];
+                *p=0;
+            }
+            for(size_t j=0;;j++){wide[len+(int)j]=suffix[j];if(!suffix[j])break;}
+            file=CreateFileW(wide,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+            if(file!=INVALID_HANDLE_VALUE||GetLastError()!=ERROR_FILE_EXISTS) break;
+        }
+    } else {
+        file=CreateFileW(wide,GENERIC_READ,0,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
     }
-    HANDLE file=CreateFileW(wide,write_file?GENERIC_WRITE:GENERIC_READ,0,NULL,
-                           write_file?CREATE_NEW:OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
     if(file==INVALID_HANDLE_VALUE) goto done;
     BY_HANDLE_FILE_INFORMATION info;
     DWORD transferred=0;

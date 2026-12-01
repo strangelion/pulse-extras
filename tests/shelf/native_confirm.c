@@ -23,5 +23,14 @@ int main(void){
     CHECK(shelf_confirm_tick(&s,2,30100,30,0,1,1,0,24,300)==SHELF_CONFIRM_CANCEL);
     shelf_confirm_start(&s,100,0,0);
     CHECK(shelf_confirm_tick(&s,1,110,15,0,32,1,0,24,300)==SHELF_CONFIRM_CANCEL);
+    /* Ring-aware gesture mode: fast outward flick through inner ring reaches outer ring */
+    shelf_confirm_start(&s,100,0,0);
+    CHECK(shelf_confirm_tick_ring(&s,3,130,45,0,1,1,0,24,300,110)==SHELF_CONFIRM_WAIT);
+    CHECK(shelf_confirm_tick_ring(&s,3,170,95,0,16,1,0,24,300,55)==SHELF_CONFIRM_WAIT);
+    CHECK(shelf_confirm_tick_ring(&s,3,230,105,0,16,1,0,24,300,55)==16);
+    /* Settling on inner ring still commits inner slot after settle_ms */
+    shelf_confirm_start(&s,100,0,0);
+    CHECK(shelf_confirm_tick_ring(&s,3,120,45,0,2,1,0,24,300,110)==SHELF_CONFIRM_WAIT);
+    CHECK(shelf_confirm_tick_ring(&s,3,235,48,0,2,1,0,24,300,110)==2);
     return 0;
 }

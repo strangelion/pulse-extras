@@ -80,6 +80,44 @@ pub const Island = extern struct {
     move_start: [2]i32 = @splat(0),
     gpu_peer: ?*anyopaque = null,
     material: MaterialTransition = .{},
+    selected_index: u32 = 0, // 0 = none/whole tray, 1..N = 1-based selected item index
+    hover_btn: u32 = 0,
+    press_btn: u32 = 0,
+    fullscreen_hidden: u32 = 0,
+    clock_minute: u32 = 0xFFFF,
+    selected_name: [64]u16 = @splat(0),
+    weather_text: [32]u16 = @splat(0),
+
+    fn encodeUtf16(dest: []u16, text: []const u8) void {
+        @memset(dest, 0);
+        if (dest.len <= 1) return;
+        const limit = dest.len - 1;
+        var pos: usize = 0;
+        if (std.unicode.Utf8View.init(text)) |view| {
+            var it = view.iterator();
+            while (it.nextCodepoint()) |cp| {
+                if (cp <= 0xFFFF) {
+                    if (pos + 1 > limit) break;
+                    dest[pos] = std.mem.nativeToLittle(u16, @intCast(cp));
+                    pos += 1;
+                } else {
+                    if (pos + 2 > limit) break;
+                    const adj = cp - 0x10000;
+                    dest[pos] = std.mem.nativeToLittle(u16, @intCast(0xD800 + (adj >> 10)));
+                    dest[pos + 1] = std.mem.nativeToLittle(u16, @intCast(0xDC00 + (adj & 0x3FF)));
+                    pos += 2;
+                }
+            }
+        } else |_| {}
+    }
+
+    pub fn setSelectedName(self: *Island, text: []const u8) void {
+        encodeUtf16(&self.selected_name, text);
+    }
+
+    pub fn setWeatherText(self: *Island, text: []const u8) void {
+        encodeUtf16(&self.weather_text, text);
+    }
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
