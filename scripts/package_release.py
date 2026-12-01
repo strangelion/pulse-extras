@@ -64,8 +64,12 @@ def plan(extension: str, artifacts: Path):
         raise ValueError(
             "missing build output(s): " + ", ".join(missing)
             + "; build with: " + "; ".join(product["build"]))
-    for member, _ in members if product["build_profile"] == "companion" else ():
-        digest = hashlib.sha256(member.read_bytes()).hexdigest()
+    for member, name in members if product["build_profile"] == "companion" else ():
+        if name in release_registry.COMPANION_NOTICES:
+            if package_common.sha256(member, 1024 * 1024) != release_registry.COMPANION_NOTICES[name]:
+                raise ValueError("pinned libwebp notice mismatch: " + name)
+            continue
+        digest = package_common.sha256(member, package_common.FILE_MAX)
         if digest.encode("ascii") not in library.read_bytes():
             option = ("-Dcompanion-helper-sha256=" if member.suffix == ".exe"
                       else "-Dcompanion-runtime-sha256=")

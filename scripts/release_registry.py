@@ -7,7 +7,11 @@ import re
 import tomllib
 
 _NATIVE_BUILD = ("zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe",)
-_COMPANION_MEMBERS = ("pulse_companion_runtime.dll", "pulse-pet.exe")
+COMPANION_NOTICES = {
+    "libwebp-COPYING.txt": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf",
+    "libwebp-PATENTS.txt": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
+}
+_COMPANION_MEMBERS = ("pulse_companion_runtime.dll", "pulse-pet.exe", *COMPANION_NOTICES)
 SHARE_HELPERS = ("lan", "local", "worker", "pake")
 SHARE_MEMBERS = tuple(f"pulse-share-{key}.exe" for key in SHARE_HELPERS) + (
     "pulse-share-desktop.exe", "pulse-share-pake-notices.txt", "pulse-share-go-notices.txt",
@@ -44,7 +48,9 @@ _PROFILES = {
     ),
     "companion": _NATIVE_BUILD + (
         "zig build companion-runtime-bridge -Doptimize=ReleaseSafe -Dpet-vulkan=true",
-        "zig build pet -Doptimize=ReleaseSafe -Dpet-vulkan=true",
+        "python scripts/install_pet_webp.py",
+        "zig build pet -Doptimize=ReleaseSafe -Dpet-vulkan=true -Dpet-libwebp=true",
+        "Copy pinned COPYING and PATENTS into the artifact directory as libwebp-COPYING.txt and libwebp-PATENTS.txt",
     ),
 }
 _FIELDS = {"key", "id", "manifest", "library", "members", "build_profile"}
@@ -80,7 +86,7 @@ def discover(root: Path) -> dict:
         if (not isinstance(members, list)
                 or any(not flat_name(name, (".dll", ".exe", ".txt", ".md", ".lua", ".py", ".shelf-action")
                                      if profile == "smart-shelf" else (".dll", ".exe", ".txt")
-                                     if profile == "share" else (".dll", ".exe")) for name in members)
+                                     if profile in ("share", "companion") else (".dll", ".exe")) for name in members)
                 or len({name.lower() for name in [library, *members]}) != len(members) + 1):
             raise ValueError("invalid or duplicate package members: " + key)
         if profile == "companion" and (library != "pulse_companion.dll"

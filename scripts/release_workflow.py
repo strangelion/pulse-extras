@@ -284,7 +284,12 @@ def build(items: list[dict], output: Path, sdk: Path, *, candidate: bool = False
     flags = ["-Doptimize=ReleaseSafe", "--prefix", str(prefix), "--summary", "all"]
     entry_flags = []
     if any(package.PRODUCTS[item["product"]]["build_profile"] == "companion" for item in items):
-        run("zig", "build", "pet", "-Dpet-vulkan=true", *flags)
+        run(sys.executable, "scripts/install_pet_webp.py")
+        run("zig", "build", "pet", "-Dpet-vulkan=true", "-Dpet-libwebp=true", *flags)
+        webp_source = ROOT / ".local/deps/libwebp-1.6.0"
+        for name, digest in release_registry.COMPANION_NOTICES.items():
+            source = webp_source / name.removeprefix("libwebp-").removesuffix(".txt")
+            common.copy_checked(source, prefix / "bin" / name, digest, 1024 * 1024)
         run("zig", "build", "companion-runtime-bridge", "-Dpet-vulkan=true", *flags)
         helper = common.sha256(prefix / "bin/pulse-pet.exe", common.FILE_MAX)
         runtime = common.sha256(prefix / "bin/pulse_companion_runtime.dll", common.FILE_MAX)

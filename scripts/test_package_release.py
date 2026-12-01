@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 import package_release
+import release_registry
 
 
 class VersionTests(unittest.TestCase):
@@ -38,6 +39,11 @@ class DeclarationTests(unittest.TestCase):
         self.assertIn("pulse_companion.dll", str(raised.exception))
         self.assertIn("zig build", str(raised.exception))
 
+    def stage_companion_notices(self, root):
+        for name in release_registry.COMPANION_NOTICES:
+            source = package_release.ROOT / "LICENSES" / name.replace("libwebp-", "libwebp-1.6.0-")
+            (root / name).write_bytes(source.read_bytes())
+
     def test_plan_binds_declared_flat_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -46,11 +52,12 @@ class DeclarationTests(unittest.TestCase):
             digests = [hashlib.sha256((root / name).read_bytes()).hexdigest()
                        for name in ("pulse_companion_runtime.dll", "pulse-pet.exe")]
             (root / "pulse_companion.dll").write_bytes("--".join(digests).encode())
+            self.stage_companion_notices(root)
             plan = package_release.plan("companion", root)
         self.assertEqual(plan["id"], "strangelion.companion")
         self.assertEqual(plan["library"].name, "pulse_companion.dll")
         self.assertEqual([name for _, name in plan["members"]],
-                         ["pulse_companion_runtime.dll", "pulse-pet.exe"])
+                         ["pulse_companion_runtime.dll", "pulse-pet.exe", *release_registry.COMPANION_NOTICES])
         self.assertTrue(plan["template"].is_file())
 
     def test_unbound_companion_library_is_rejected(self):
@@ -59,9 +66,26 @@ class DeclarationTests(unittest.TestCase):
             for name in ("pulse_companion.dll", "pulse_companion_runtime.dll",
                          "pulse-pet.exe"):
                 (root / name).write_bytes(b"x")
+            self.stage_companion_notices(root)
             package_release.plan("companion", root)
         self.assertIn("was not built against", str(raised.exception))
         self.assertIn("-Dcompanion-runtime-sha256=", str(raised.exception))
+
+    def test_companion_requires_exact_pinned_notices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("pulse_companion_runtime.dll", "pulse-pet.exe"):
+                (root / name).write_bytes(b"x")
+            digest = hashlib.sha256(b"x").hexdigest()
+            (root / "pulse_companion.dll").write_text(digest, encoding="ascii")
+            self.stage_companion_notices(root)
+            notice = root / "libwebp-PATENTS.txt"
+            notice.unlink()
+            with self.assertRaisesRegex(ValueError, "missing build output"):
+                package_release.plan("companion", root)
+            notice.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "pinned libwebp notice mismatch"):
+                package_release.plan("companion", root)
 
     def test_share_exact_members_and_digest_chain(self):
         with tempfile.TemporaryDirectory() as tmp:

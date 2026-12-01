@@ -26,13 +26,16 @@ here does not automatically make the package available in the store.
 
 Ordinary regression CI does not package. The separate manual preview workflow can build and package on an ephemeral Windows runner; local packaging remains supported.
 
-Companion bundles a runtime DLL and a helper executable, so the entry DLL must
+Companion bundles a runtime DLL, a helper executable and the pinned libwebp 1.6.0 COPYING and PATENTS notices. The entry DLL must
 be compiled against their exact digests; otherwise the panel reports
 `未打包运行时；无法启动桌宠` and start stays disabled. Build the bundled
 files first, then rebuild the entry with both pins:
 
-    zig build pet -Doptimize=ReleaseSafe
-    zig build companion-runtime-bridge -Doptimize=ReleaseSafe
+    python scripts/install_pet_webp.py
+    zig build pet -Doptimize=ReleaseSafe -Dpet-libwebp=true -Dpet-vulkan=true
+    zig build companion-runtime-bridge -Doptimize=ReleaseSafe -Dpet-vulkan=true
+    Copy-Item .local/deps/libwebp-1.6.0/COPYING zig-out/bin/libwebp-COPYING.txt
+    Copy-Item .local/deps/libwebp-1.6.0/PATENTS zig-out/bin/libwebp-PATENTS.txt
     zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe `
         -Dcompanion-runtime-sha256=<sha256 of pulse_companion_runtime.dll> `
         -Dcompanion-helper-sha256=<sha256 of pulse-pet.exe>
@@ -47,7 +50,7 @@ VCS has no bundled binaries:
     zig build -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe
 
 Then run the product composer (it calls the pinned official author tool, and
-refuses a Companion DLL that does not embed the digests of its packaged members):
+refuses a Companion DLL that does not embed the digests of its packaged binaries, or missing/modified libwebp notices):
 
     python scripts/package_release.py --extension companion --version 0.1.0 \
         --pulse "C:\Program Files\Pulse\pulse.exe" --sdk-root .local/sdk --out dist
@@ -362,7 +365,7 @@ official signature/policy options; consult the tool version's help rather than g
 
 ## 5. Release assets and evidence
 
-Unsigned preview releases include the archive, raw manifest, release evidence, SHA256SUMS.txt, AGPL license and retained Apache license. The exact public source tag/commit is linked in the notes; the current composition uses the system WIC backend and no bundled libwebp or third-party pet assets. Before any composition change, review dependency notices and corresponding-source obligations. Stable/registry releases must additionally satisfy the following.
+Unsigned preview releases include the archive, raw manifest, release evidence, SHA256SUMS.txt, AGPL license and retained Apache license. The exact public source tag/commit is linked in the notes; the new Companion composition enables the pinned libwebp 1.6.0 static decoder and animation demuxer, with exact upstream COPYING and PATENTS notices in the archive; JPEG retains the system WIC backend. No third-party pet assets are bundled. The pinned source archive URL, size and SHA-256 are recorded in scripts/install_pet_webp.py; builds verify that source before compilation. Corresponding-source obligations still apply. Candidates built with the former two-member composition must be rebuilt and accepted against the new package composition. Stable/registry releases must additionally satisfy the following.
 
 Each signed official-registry product release includes at minimum:
 
