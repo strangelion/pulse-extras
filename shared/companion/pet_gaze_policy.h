@@ -36,9 +36,23 @@ typedef struct {
 static inline int pet_gaze_direction(double dx, double dy) {
     if (!isfinite(dx) || !isfinite(dy) || dx * dx + dy * dy <= 576.0)
         return PET_GAZE_NONE;
-    const double sector_angle = 0.39269908169872415481; /* pi/8 */
-    int sector = (int)floor((atan2(dx, -dy) + sector_angle / 2.0) / sector_angle);
-    return (sector + 16) % 16;
+    /* Clockwise quadrant basis: compare vector components against
+     * half-sector slopes. Symmetry keeps multipliers below one. */
+    const double t1=0.19891236737965800691; /* tan(pi/16) */
+    const double t2=0.66817863791929891999; /* tan(3*pi/16) */
+    double u,v;
+    int base;
+    if(dx>=0){
+        if(dy<=0){base=0;u=-dy;v=dx;}
+        else{base=4;u=dx;v=dy;}
+    }else{
+        if(dy>=0){base=8;u=dy;v=-dx;}
+        else{base=12;u=-dx;v=-dy;}
+    }
+    int sector;
+    if(v<=u)sector=v>=u*t2?2:(v>=u*t1?1:0);
+    else sector=u<=v*t1?4:(u<=v*t2?3:2);
+    return (base+sector)&15;
 }
 
 static inline void pet_gaze_reset(pet_gaze *g) {

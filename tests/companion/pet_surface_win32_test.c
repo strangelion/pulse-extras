@@ -195,6 +195,17 @@ int main(void) {
         double angle = i * 0.39269908169872415481;
         CHECK(pet_gaze_direction(100 * sin(angle), -100 * cos(angle)) == (int)i);
     }
+    /* Compare the vector classification against the old angle formula. */
+    for(int y=-128;y<=128;y++)for(int x=-128;x<=128;x++){
+        int expected=PET_GAZE_NONE;
+        if(x*x+y*y>576){
+            const double sector_angle=0.39269908169872415481;
+            expected=((int)floor((atan2((double)x,-(double)y)+sector_angle/2.0)/sector_angle)+16)%16;
+        }
+        CHECK(pet_gaze_direction((double)x,(double)y)==expected);
+    }
+    CHECK(pet_gaze_direction(NAN,1)==PET_GAZE_NONE);
+    CHECK(pet_gaze_direction(1,INFINITY)==PET_GAZE_NONE);
     CHECK(pet_gaze_direction(24, 0) == PET_GAZE_NONE);
     CHECK(pet_gaze_direction(25, 0) == 4);
     CHECK(pet_gaze_direction(-100, 0) == 12);

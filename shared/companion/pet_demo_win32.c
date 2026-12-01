@@ -440,7 +440,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
 #endif
     int ready_sent = 0;
     const volatile LONG *state_slot = NULL;
-    BOOL state_policy_v2=FALSE;
+    BOOL state_policy_v2=FALSE,state_policy_v3=FALSE;
     const uint32_t gaze_seed=GetCurrentProcessId();
     DWORD last_word = 0;
     int received_testing = 0;
@@ -542,7 +542,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         else if(!render_wake&&!wcscmp(argv[i],L"--render-wake")&&i+1<argc&&
             (render_wake=parse_inherited_handle(memory->resource_bridge,argv[i+1],render_map,stop,state_map)))++i;
 #endif
-        else if(!state_policy_v2&&!wcscmp(argv[i],L"--state-policy-v2"))state_policy_v2=TRUE;
+        else if(!state_policy_v2&&!state_policy_v3&&!wcscmp(argv[i],L"--state-policy-v2"))state_policy_v2=TRUE;
+        else if(!state_policy_v2&&!state_policy_v3&&!wcscmp(argv[i],L"--state-policy-v3"))state_policy_v3=TRUE;
         else if(!builtin_map_arg&&!wcscmp(argv[i],L"--builtin-atlas-v1")&&i+1<argc)
             builtin_map_arg=argv[++i];
         else if(!diag_map&&!wcscmp(argv[i],L"--render-diag")&&i+1<argc&&
@@ -604,7 +605,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         (stress_seconds && (stress_seconds < 10 || smoke || remember || reset_position ||
             state_map || check_package || check_task || activity_path)) ||
         (reset_position && !remember) || (!!state_map != !!state_event) ||
-        (state_policy_v2&&(!state_map||!ready_event||smoke)) ||
+        ((state_policy_v2||state_policy_v3)&&(!state_map||!ready_event||smoke)) ||
         (ready_event && (!state_map || ready_event == stop || ready_event == state_map || ready_event == state_event)) ||
         (state_map && (!stop || state_map == stop || state_event == stop || state_map == state_event))) {
         usage();
@@ -634,7 +635,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     }
     if (state_map) {
         if (!pet_reserve(memory->resource_bridge, PET_RESOURCE_IPC, 1)) goto cleanup;
-        state_slot = MapViewOfFile(state_map, FILE_MAP_READ, 0, 0, (state_policy_v2?PET_STATE_POLICY_WORDS:1u)*sizeof(LONG));
+        state_slot = MapViewOfFile(state_map, FILE_MAP_READ, 0, 0, (state_policy_v3?PET_STATE_CURSOR_WORDS:(state_policy_v2?PET_STATE_POLICY_WORDS:1u))*sizeof(LONG));
         if (!state_slot) {
             pet_release(memory->resource_bridge, PET_RESOURCE_IPC, 1);
             goto cleanup;
@@ -1299,8 +1300,13 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                      * space. In per-monitor mode both are physical pixels. */
                     const DPI_AWARENESS awareness = GetAwarenessFromDpiAwarenessContext(
                         GetThreadDpiAwarenessContext());
-                    BOOL cursor_ok = awareness == DPI_AWARENESS_PER_MONITOR_AWARE ?
-                        GetPhysicalCursorPos(&mouse) : GetCursorPos(&mouse);
+                    BOOL cursor_ok;
+                    if(state_policy_v3&&awareness==DPI_AWARENESS_PER_MONITOR_AWARE){
+                        /* A stale sample suspends gaze instead of causing
+                         * all children to issue simultaneous fallback calls. */
+                        cursor_ok=pet_state_cursor_read(state_slot,(DWORD)now,&mouse);
+                    }else cursor_ok=awareness==DPI_AWARENESS_PER_MONITOR_AWARE?
+                        GetPhysicalCursorPos(&mouse):GetCursorPos(&mouse);
                     if (cursor_ok && pet_gaze_stationary(&gaze,now,mouse.x,mouse.y)) {
                         /* Neutral stationary gaze needs no window bounds. */
                     } else if (cursor_ok && GetWindowRect(surface.window, &bounds))
@@ -1310,7 +1316,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                         pet_gaze_reset(&gaze);
                         gaze.next = now + PET_GAZE_INTERVAL;
                     }
-                    if(state_policy_v2&&now>=gaze.suspended_until){
+                    if((state_policy_v2||state_policy_v3)&&now>=gaze.suspended_until){
                         unsigned population=pet_state_read(state_slot+1);
                         if(population>PET_STATE_POPULATION_MAX)population=PET_STATE_POPULATION_MAX;
                         gaze.next=pet_gaze_poll_after(now,pet_gaze_population_interval(population),gaze_seed);

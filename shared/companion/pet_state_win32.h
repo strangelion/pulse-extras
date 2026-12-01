@@ -19,6 +19,8 @@ enum {
 };
 #define PET_STATE_MAX_GENERATION 0x07ffffffu
 #define PET_STATE_POLICY_WORDS 2u
+#define PET_STATE_CURSOR_WORDS 7u
+#define PET_STATE_CURSOR_MAX_AGE_MS 350u
 #define PET_STATE_POPULATION_MAX 128u
 
 static inline BOOL pet_state_valid(DWORD word) {
@@ -28,5 +30,29 @@ static inline BOOL pet_state_valid(DWORD word) {
 
 static inline DWORD pet_state_read(const volatile LONG *slot) {
     return (DWORD)*slot;
+}
+
+/* V3: one serialized writer, read-only readers. An odd sequence means
+ * publication in progress. Readers never do an RMW on the read-only view. */
+static inline void pet_state_cursor_publish(volatile LONG *slot,const POINT *point,DWORD tick,BOOL valid){
+    InterlockedIncrement(slot+2);
+    slot[3]=point->x;slot[4]=point->y;
+    slot[5]=(LONG)tick;slot[6]=valid?1:0;
+    MemoryBarrier();
+    InterlockedIncrement(slot+2);
+}
+static inline BOOL pet_state_cursor_read(const volatile LONG *slot,DWORD now,POINT *out){
+    for(unsigned attempt=0;attempt<2u;attempt++){
+        DWORD first=pet_state_read(slot+2);
+        if(!first||(first&1u))continue;
+        MemoryBarrier();
+        POINT value={slot[3],slot[4]};
+        DWORD stamp=pet_state_read(slot+5),valid=pet_state_read(slot+6);
+        MemoryBarrier();
+        if(first!=pet_state_read(slot+2))continue;
+        if(valid!=1u||(DWORD)(now-stamp)>PET_STATE_CURSOR_MAX_AGE_MS)return FALSE;
+        *out=value;return TRUE;
+    }
+    return FALSE;
 }
 #endif

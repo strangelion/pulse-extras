@@ -19,6 +19,8 @@
 static LONG live_owner = 0;
 static pet_supervisor_group *active_group = NULL;
 static BOOL adaptive_admission=FALSE;
+static uint64_t cursor_sampled_ms=0;
+static BOOL cursor_sampled=FALSE;
 static HANDLE builtin_shared=NULL; /* worker-owned, read-only */
 static void release_builtin_shared(void){
     if(builtin_shared){CloseHandle(builtin_shared);builtin_shared=NULL;}
@@ -273,10 +275,10 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     if (!stop || !DuplicateHandle(GetCurrentProcess(), stop, GetCurrentProcess(),
         &inherited[0], SYNCHRONIZE, TRUE, 0)) goto cleanup;
     mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-        PET_STATE_POLICY_WORDS*sizeof(LONG), NULL);
+        PET_STATE_CURSOR_WORDS*sizeof(LONG), NULL);
     event = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!mapping || !event) goto cleanup;
-    slot = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PET_STATE_POLICY_WORDS*sizeof(LONG));
+    slot = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PET_STATE_CURSOR_WORDS*sizeof(LONG));
     if (!slot) goto cleanup;
     InterlockedExchange(slot, 1 << 4);
     InterlockedExchange(slot+1,group?(LONG)group->count:1);
@@ -366,7 +368,7 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
         written+=appended;
     }
     if(group&&adaptive_admission&&image_sha&&!options->smoke){
-        int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --state-policy-v2");
+        int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --state-policy-v3");
         if(appended<0||(unsigned)appended>=CMD_CAP-(unsigned)written)goto cleanup;
         written+=appended;
     }
@@ -569,6 +571,7 @@ pet_child_result pet_group_open(pet_supervisor_group *group, unsigned limit, SIZ
     memset(group, 0, sizeof(*group));
     group->limit = limit; group->commit_budget = commit_budget; group->next_id = 1;
     adaptive_admission=FALSE;
+    cursor_sampled=FALSE;cursor_sampled_ms=0;
     active_group = group;
     return PET_CHILD_OK;
 }
@@ -785,9 +788,25 @@ pet_child_result pet_group_force_stop(pet_supervisor_group *group, uint64_t id) 
     return monitor_ok && target_ok ? PET_CHILD_OK : PET_CHILD_CONTAINMENT_FAILED;
 }
 
+/* Reuse normal serialized lifecycle ticks, with a group-wide 100 ms
+ * rate limit. No extra timer, worker, event or window hook. */
+static void publish_group_cursor(pet_supervisor_group *group){
+    if(!adaptive_admission||!group->count)return;
+    uint64_t now=GetTickCount64();
+    if(cursor_sampled&&now>=cursor_sampled_ms&&now-cursor_sampled_ms<100u)return;
+    cursor_sampled=TRUE;cursor_sampled_ms=now;
+    POINT point={0};
+    BOOL valid=GetPhysicalCursorPos(&point);
+    for(unsigned i=0;i<PET_GROUP_MAX;i++){
+        volatile LONG *words=group->slots[i].child.state_slot;
+        if(group->slots[i].id&&words)pet_state_cursor_publish(words,&point,(DWORD)now,valid);
+    }
+}
+
 pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD *exit_code) {
     pet_group_slot *slot = group_find(group, id);
     if (!slot || !exit_code) return PET_CHILD_INVALID;
+    publish_group_cursor(group);
     pet_crash_monitor *monitor = &group->monitors[slot - group->slots];
     /* Bound capture even without an explicit stop. Only owned jobs
      * may be terminated; a timeout remains an abnormal outcome. */

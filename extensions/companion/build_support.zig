@@ -170,6 +170,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, pet_target: std.Buil
         runtime_root.addCSourceFile(.{ .file = b.path("shared/companion/pet_render_host_win32.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     }
     runtime_root.linkSystemLibrary("psapi", .{});
+    runtime_root.linkSystemLibrary("user32", .{});
     runtime_root.linkSystemLibrary("advapi32", .{});
     runtime_root.linkSystemLibrary("winhttp", .{});
     const runtime_bridge = b.addLibrary(.{
