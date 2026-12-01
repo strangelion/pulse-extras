@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "pet_resources.h"
+#include "pet_render_status.h"
 
 #define PET_FRAME_WIDTH 192u
 #define PET_FRAME_HEIGHT 208u
@@ -51,6 +52,8 @@ typedef struct {
     POINT menu_cursor;
     BOOL menu_cursor_known, menu_cancelled;
     const pet_resources *resources;
+    pet_render_diag *render_diag; /* borrowed until close */
+    unsigned render_reason;
 #ifdef PULSE_PET_VULKAN
     struct pet_vk *gpu;
     void *render_mailbox; /* borrowed private mapped view */

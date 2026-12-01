@@ -187,6 +187,7 @@ int pet_vk_tick(pet_vk *v){
     }
     return completed;
 }
+int pet_vk_is_shared(const pet_vk *v){return v&&v->mailbox!=NULL;}
 int pet_vk_busy(const pet_vk *v){return v&&(v->scene.phase||v->queued||v->peer_pending);}
 void pet_vk_retire(pet_vk *v){
     if(!v||v->retiring)return;

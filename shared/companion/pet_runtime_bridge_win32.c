@@ -49,6 +49,14 @@ __declspec(dllexport) pet_child_result pulse_companion_crash_stats_v1(
     return pet_group_crash_stats(group, saved, failed);
 }
 
+/* Optional read-only diagnostics; the v2 query table remains unchanged. */
+__declspec(dllexport) pet_child_result pulse_companion_render_summary_v1(
+    pet_supervisor_group *group,SIZE_T size,pet_render_summary *out,SIZE_T out_size,
+    pet_render_row *rows,SIZE_T row_size,SIZE_T capacity){
+    if(size!=sizeof(*group)||out_size!=sizeof(*out)||row_size!=sizeof(*rows))return PET_CHILD_INVALID;
+    return pet_group_render_summary(group,out,rows,capacity);
+}
+
 /* Independent versioned lease ABI; all storage belongs to the caller. */
 __declspec(dllexport) pet_private_result pulse_companion_private_open_v1(
     pet_private_root *lease, SIZE_T size, const wchar_t *parent) {

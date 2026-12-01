@@ -87,6 +87,8 @@ const Instance = struct {
     session: library.Session = .{},
     running_rows: library.RunningSnapshot = .{},
     running_digest: u64 = 0,
+    render_digest: u64 = 0,
+    render_report: library.RenderReport = .{},
     stop_requested: bool = false,
     task_state: u32 = raw.PULSE_TASK_RUNNING,
     work_done: std.atomic.Value(bool) = .init(false),
@@ -184,7 +186,9 @@ const Content = struct {
     library_actions: [3]ui.Node = undefined,
     market_toolbar: [3]ui.Node = undefined,
     visibility_frame: [3]ui.Node = undefined,
-    settings_sections: [5]ui.Node = undefined,
+    settings_sections: [6]ui.Node = undefined,
+    render_text: [3][384]u8 = undefined,
+    render_ids: [3][64]u8 = undefined,
     settings_overview: [2]ui.Node = undefined,
     // The library's fallback can render 16 individual rows alongside
     // selection, launch profiles, and recovery controls.
@@ -947,6 +951,44 @@ fn fillPolicyEditor(content: *Content, enabled: bool) ui.Node {
     return stack("settings.policy-editor", &content.policy_nodes, 8);
 }
 
+fn renderBackendText(status: u32) []const u8 {
+    return switch (status & 255) {
+        1 => switch ((status >> 8) & 255) {
+            1 => "CPU · 诊断/禁用 GPU",
+            2 => "CPU · GPU 初始化失败",
+            3 => "CPU · GPU 运行失败或超时",
+            4 => "CPU · 重建期间或重建失败",
+            5 => "CPU · 鼠标穿透兼容",
+            else => "CPU",
+        },
+        2 => "Vulkan · 独立",
+        3 => "Vulkan · 共享",
+        else => "未确认",
+    };
+}
+
+fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize) void {
+    const report = &instance.render_report;
+    const active = instance.session_worker != null;
+    if (!active or !report.available) {
+        content.children[first] = captionLabel("render.unavailable", if (!active) "暂无运行实例；启动桌宠后显示实际后端。" else "渲染数据尚未确认（旧运行时可能不支持此诊断）。");
+        content.children[first + 1] = captionLabel("render.no-rate", "呈现速率：未采样");
+        content.children[first + 2] = captionLabel("render.no-broker", "共享服务：未确认");
+        return;
+    }
+    const s = &report.summary;
+    const modes = std.fmt.bufPrint(&content.render_text[0], "实际呈现 · 共享 Vulkan {d} · 独立 Vulkan {d} · CPU {d} · 未确认 {d}", .{ s.shared, s.local, s.cpu, s.unknown }) catch unreachable;
+    content.children[first] = changingLabel(&content.render_ids[0], "render.backends", modes);
+    const rate = if (s.rate_samples != 0)
+        std.fmt.bufPrint(&content.render_text[1], "合计呈现 {d}.{d} 帧/秒（{d} 个已采样实例） · 当前实例累计 {d} 帧；CPU 原因：禁用 {d} / 初始化 {d} / 运行 {d} / 重建 {d} / 穿透 {d}", .{ s.rate_x10 / 10, s.rate_x10 % 10, s.rate_samples, s.frames, s.forced, s.init_failed, s.runtime_failed, s.rebuild, s.input }) catch unreachable
+    else
+        std.fmt.bufPrint(&content.render_text[1], "呈现速率：待采样 · 当前实例累计 {d} 帧；CPU 原因：禁用 {d} / 初始化 {d} / 运行 {d} / 重建 {d} / 穿透 {d}", .{ s.frames, s.forced, s.init_failed, s.runtime_failed, s.rebuild, s.input }) catch unreachable;
+    content.children[first + 1] = changingCaption(&content.render_ids[1], "render.rate", rate);
+    const broker = if (s.broker_active == 0) "未运行" else if (s.broker_available == 0) "运行中，GPU 未就绪" else "GPU 已就绪";
+    const stats = std.fmt.bufPrint(&content.render_text[2], "共享服务：{s} · Dispatch {d} · Sprite {d} · 缓存命中 {d} · 上传 {d}（本服务生命周期）", .{ broker, s.dispatches, s.sprites, s.hits, s.uploads }) catch unreachable;
+    content.children[first + 2] = changingCaption(&content.render_ids[2], "render.broker", stats);
+}
+
 fn fillSettingsSections(content: *Content) []const ui.Node {
     content.settings_overview = .{
         settingsGroup("settings.download", "下载偏好", content.children[2..5]),
@@ -958,6 +1000,7 @@ fn fillSettingsSections(content: *Content) []const ui.Node {
         content.children[1],
         grid("settings.overview", &content.settings_overview, 2),
         settingsGroup("settings.policy", "启动与退出", content.children[8..11]),
+        settingsGroup("settings.render", "渲染后端与性能", content.children[13..17]),
         settingsGroup("settings.diagnostics-group", "诊断", content.children[11..13]),
     };
     return &content.settings_sections;
@@ -1170,6 +1213,8 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                 }, instance.session.ready.load(.acquire), instance.session.owned.load(.acquire), instance.session.denied.load(.acquire), instance.session.working_set.load(.acquire) / 1024, instance.session.private_bytes.load(.acquire) / 1024, reason }) catch unreachable;
                 content.children[6] = changingCaption(&content.dynamic_ids[1], "running.metrics", status);
                 count = 7;
+                fillRenderSummary(instance, content, count);
+                count += 3;
                 if (instance.running_rows.count != 0) {
                     content.stop_toolbar[0] = inputField("running.stop-id", "实例 ID", "输入实例 ID");
                     const can_stop = !instance.stop_requested and instance.session.pending_stop.load(.acquire) == 0 and instance.session.stopping_id.load(.acquire) == 0 and phase == .running and !instance.session.pending_start.load(.acquire);
@@ -1220,6 +1265,14 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                             const tail = std.fmt.bufPrint(row[length..], " · 启动配置 {s}", .{initial}) catch unreachable;
                             length += tail.len;
                         }
+                        const report = instance.render_report.find(item.native_id orelse 0);
+                        const backend = if (report) |r| renderBackendText(r.status) else "未确认";
+                        const render_tail = if (report) |r| blk: {
+                            if ((r.status & 255) == 0 or r.rate_x10 == std.math.maxInt(u32))
+                                break :blk std.fmt.bufPrint(row[length..], "\n渲染：{s} · 呈现速率未采样", .{backend}) catch unreachable;
+                            break :blk std.fmt.bufPrint(row[length..], "\n渲染：{s} · {d}.{d} 帧/秒 · 累计 {d} 帧", .{ backend, r.rate_x10 / 10, r.rate_x10 % 10, r.frames }) catch unreachable;
+                        } else std.fmt.bufPrint(row[length..], "\n渲染：{s}", .{backend}) catch unreachable;
+                        length += render_tail.len;
                         const full_body = row[0..length];
                         const id = std.fmt.bufPrint(&content.row_ids[slot], "instance-{x}-{x}", .{ item.id, std.hash.Wyhash.hash(0, full_body) }) catch unreachable;
                         content.children[count] = label(id, full_body);
@@ -1287,7 +1340,9 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
             content.children[11] = styledAction("settings.diagnostics", "导出脱敏诊断", commands[87], instance.active and instance.task_id == 0 and instance.tasks != null and instance.dispatch != null, "standard", 140);
             const diagnostic = if (instance.diagnostic_pending) "正在导出脱敏诊断" else if (instance.diagnostic_path_len != 0) instance.diagnostic_path[0..instance.diagnostic_path_len] else instance.diagnostic_status;
             content.children[12] = changingCaption(&content.diagnostic_id, "settings.diagnostic-status", diagnostic);
-            count = 13;
+            content.children[13] = captionLabel("settings.render-policy", "Vulkan 优先：共享服务 → 独立 Vulkan → CPU。按实际呈现采样，每秒更新；呈现速率不是显示器刷新率。");
+            fillRenderSummary(instance, content, 14);
+            count = 17;
         },
     }
     const sections = if (instance.section == .global) fillSettingsSections(content) else content.children[0..count];
@@ -2059,6 +2114,8 @@ fn collectSession(instance: *Instance, stopping: bool) void {
     instance.runtime_task_state = if (instance.runtime_error != null) raw.PULSE_TASK_FAILED else if (instance.session_cancel.load(.acquire)) raw.PULSE_TASK_CANCELLED else raw.PULSE_TASK_COMPLETED;
     diag.status("companion-runtime-terminal", instance.runtime_task_state);
     instance.running_rows.clear();
+    instance.render_report.available = false;
+    instance.render_digest = 0;
     instance.running_digest = 0;
     instance.stop_requested = false;
     const fatal_runtime = if (instance.runtime_error) |err|
@@ -2632,6 +2689,11 @@ fn runningStateDigest(instance: *const Instance) u64 {
     };
     hasher.update(std.mem.asBytes(&header));
     hasher.update(instance.runtime_status);
+    hasher.update(std.mem.asBytes(&instance.render_report.available));
+    if (instance.render_report.available) {
+        hasher.update(std.mem.asBytes(&instance.render_report.summary));
+        hasher.update(std.mem.asBytes(&instance.render_report.rows));
+    }
     hasher.update(instance.running_query[0..instance.running_query_len]);
     for (instance.running_rows.rows[0..instance.running_rows.count], 0..) |item, n| {
         const src = &instance.running_rows.sources[n];
@@ -2660,6 +2722,19 @@ fn pollRuntime(instance: *Instance) void {
             instance.session.copyRows(&instance.running_rows);
             if (!instance.stop_requested and instance.session.phase.load(.acquire) == @backingInt(library.Phase.running)) {
                 instance.runtime_status = "桌宠后台运行中";
+            }
+            if (instance.section == .running or instance.section == .global) {
+                instance.session.copyRender(&instance.render_report);
+            }
+            if (instance.section == .global) {
+                var hasher = std.hash.Wyhash.init(0);
+                hasher.update(std.mem.asBytes(&instance.render_report.available));
+                if (instance.render_report.available) hasher.update(std.mem.asBytes(&instance.render_report.summary));
+                const digest = hasher.final();
+                if (digest != instance.render_digest) {
+                    instance.render_digest = digest;
+                    refresh(instance);
+                }
             }
             if (instance.section == .running) {
                 const digest = runningStateDigest(instance);
@@ -3966,6 +4041,7 @@ fn onCommand(user: ?*anyopaque, panel: u64, command: abi.StringView) callconv(.c
                     if (instance.search_pending) armTimer(instance);
                     if (!instance.library_loaded and instance.task_id == 0 and !instance.search_pending) startLibrary(instance, false);
                 }
+                if (instance.section == .global) instance.render_digest = 0;
                 if (instance.section == .running) {
                     instance.running_digest = 0;
                     startRuntimeCheck(instance);
@@ -4458,7 +4534,7 @@ test "four section tree declares only real navigation and preference actions" {
         }
         const expected: u32 = switch (instance.section) {
             .library => 5,
-            .global => 5,
+            .global => 6,
             .running => 6,
             .market => 7,
         };
@@ -4492,7 +4568,7 @@ test "running view exposes bounded start and stop actions" {
     instance.task_kind = .builtin_session;
     instance.session.set(.running);
     fill(instance, &content, &tree);
-    try std.testing.expectEqual(@as(u32, 7), content.root.children.count);
+    try std.testing.expectEqual(@as(u32, 10), content.root.children.count);
     try std.testing.expectEqual(@as(u32, 0), content.toolbar[0].enabled.value);
     try std.testing.expectEqual(@as(u32, 1), content.toolbar[1].enabled.value);
     instance.stop_requested = true;
@@ -4911,18 +4987,18 @@ test "running page bounds rendered controls at full storage capacity" {
     var tree: ui.Tree = undefined;
     fill(instance, &content, &tree);
     try std.testing.expectEqual(@as(usize, 1020), runningPageStart(1024, library.session_limit));
-    try std.testing.expectEqual(@as(u32, 23), content.root.children.count);
+    try std.testing.expectEqual(@as(u32, 26), content.root.children.count);
     instance.running_offset = 1024;
     fill(instance, &content, &tree);
-    try std.testing.expectEqual(@as(u32, 15), content.root.children.count);
-    try std.testing.expect(std.mem.startsWith(u8, abi.slice(content.children[9].id).?, "instance-3fd-"));
+    try std.testing.expectEqual(@as(u32, 18), content.root.children.count);
+    try std.testing.expect(std.mem.startsWith(u8, abi.slice(content.children[12].id).?, "instance-3fd-"));
     instance.running_rows.count = 1;
     fill(instance, &content, &tree);
-    try std.testing.expectEqual(@as(u32, 11), content.root.children.count);
+    try std.testing.expectEqual(@as(u32, 14), content.root.children.count);
     try std.testing.expectEqual(@as(u32, 0), content.stop_toolbar[0].max_width.present);
     try std.testing.expectEqual(@as(i64, 1), content.stop_toolbar[0].flex.value);
     try std.testing.expectEqualStrings(commands[14], abi.slice(content.stop_toolbar[1].command.value).?);
-    try std.testing.expectEqualStrings("center", abi.slice(content.children[8].alignment.value).?);
+    try std.testing.expectEqualStrings("center", abi.slice(content.children[11].alignment.value).?);
     try std.testing.expectEqualStrings("running.visibility", abi.slice(content.visibility_frame[1].id).?);
     try std.testing.expectEqual(@as(u32, 4), content.visibility_frame[1].children.count);
 }
@@ -5176,4 +5252,12 @@ test "pickerCompleted uses file vs folder wording accurately across cancel, erro
     const dir_res = pickers.Result{ .size = @sizeOf(pickers.Result), .outcome = pickers.accepted, .request_id = 5, .path_count = 1, .paths = &good_dir };
     pickerCompleted(instance, &dir_res);
     try std.testing.expect(std.mem.indexOf(u8, instance.library_status, "已填入所选目录") != null);
+}
+
+test "render diagnostic labels distinguish confirmed GPU from unknown and CPU fallback" {
+    try std.testing.expectEqualStrings("未确认", renderBackendText(0));
+    try std.testing.expectEqualStrings("Vulkan · 独立", renderBackendText(2));
+    try std.testing.expectEqualStrings("Vulkan · 共享", renderBackendText(3));
+    try std.testing.expectEqualStrings("CPU · GPU 初始化失败", renderBackendText(1 | (2 << 8)));
+    try std.testing.expectEqualStrings("CPU · GPU 运行失败或超时", renderBackendText(1 | (3 << 8)));
 }

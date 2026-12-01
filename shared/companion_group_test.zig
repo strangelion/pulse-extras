@@ -107,3 +107,18 @@ test "group adapter binds two approved demo children and recovers reservations" 
     try group.beginDrain(false);
     try std.testing.expectEqual(Drain.force, group.drain);
 }
+
+test "render report never aliases missing or reused native instance IDs" {
+    const report = try std.testing.allocator.create(adapter.RenderReport);
+    defer std.testing.allocator.destroy(report);
+    report.* = .{};
+    report.rows[5] = .{ .native_id = 42, .status = 3, .frames = 9, .rate_x10 = 120 };
+    try std.testing.expect(report.find(42) == null);
+    report.available = true;
+    try std.testing.expect(report.find(0) == null);
+    try std.testing.expect(report.find(41) == null);
+    try std.testing.expectEqual(@as(u32, 3), report.find(42).?.status);
+    report.rows[5] = .{ .native_id = 43, .status = 1 };
+    try std.testing.expect(report.find(42) == null);
+    try std.testing.expectEqual(@as(u32, 1), report.find(43).?.status);
+}

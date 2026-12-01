@@ -161,6 +161,13 @@ pub const Owner = struct {
         try self.group.configureCrash(callback);
     }
 
+    pub fn renderReport(self: *Owner, out: *runtime.RenderReport) !void {
+        out.available = false;
+        if (!self.opened) return error.OwnerUnavailable;
+        const callback: runtime.RenderQuery = @ptrCast(GetProcAddress(self.module, "pulse_companion_render_summary_v1") orelse return error.MissingRenderApi);
+        try self.group.renderReport(callback, out);
+    }
+
     pub fn crashStats(self: *Owner) ![2]u32 {
         if (!self.opened) return error.OwnerUnavailable;
         const callback: runtime.CrashStats = @ptrCast(GetProcAddress(self.module, "pulse_companion_crash_stats_v1") orelse return error.MissingCrashApi);

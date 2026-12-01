@@ -111,3 +111,13 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
     InterlockedExchange(&slot->state,PET_RENDER_REGISTERED);
     SetEvent(h->wake);return 1;
 }
+
+void pet_render_host_summary(pet_render_host *h,pet_render_summary *out){
+    if(!h||!out||!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return;
+    out->broker_active=1;
+    out->broker_available=pet_render_read(&h->control->availability)==PET_RENDER_IDLE;
+    out->dispatches=(uint64_t)InterlockedCompareExchange64(&h->control->dispatches,0,0);
+    out->sprites=(uint64_t)InterlockedCompareExchange64(&h->control->sprites,0,0);
+    out->hits=(uint64_t)InterlockedCompareExchange64(&h->control->hits,0,0);
+    out->uploads=(uint64_t)InterlockedCompareExchange64(&h->control->uploads,0,0);
+}

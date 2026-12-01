@@ -17,6 +17,9 @@
 /* 0 = none, 1 = legacy singleton, 2 = group. Group identity is worker-owned. */
 static LONG live_owner = 0;
 static pet_supervisor_group *active_group = NULL;
+/* Private sidecars, never included in caller-owned ABI v2 storage. */
+static pet_render_diag *render_views[PET_GROUP_MAX];
+static uint64_t render_previous[PET_GROUP_MAX],render_sampled[PET_GROUP_MAX];
 #ifdef PULSE_PET_BROKER
 /* Exactly one active group is admitted by live_owner. Keep private broker
  * state with that native owner, not in caller-allocated v2 ABI storage.
@@ -166,7 +169,7 @@ done: ;
 }
 
 static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approved_exe,
-    const pet_child_options *options, const wchar_t *directory, const wchar_t *package_id, const wchar_t *expected_sha, const uint8_t *image_sha, pet_crash_monitor *monitor, pet_supervisor_group *group) {
+    const pet_child_options *options, const wchar_t *directory, const wchar_t *package_id, const wchar_t *expected_sha, const uint8_t *image_sha, pet_crash_monitor *monitor, pet_supervisor_group *group, pet_render_diag **diag_out) {
     if (!owner || !options || options->scale < PET_MIN_SCALE ||
         options->scale > PET_MAX_SCALE ||
         (options->smoke && (options->remember || options->reduced || options->topmost)))
@@ -187,8 +190,10 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     pet_child_result result = PET_CHILD_OS_ERROR;
     HANDLE image = INVALID_HANDLE_VALUE, job = NULL, stop = NULL;
     HANDLE mapping = NULL, event = NULL, ready = NULL;
-    HANDLE inherited[6] = {0};
+    HANDLE inherited[7] = {0};
     unsigned inherited_count=4;
+    HANDLE diag_map=NULL,diag_inherit=NULL;
+    pet_render_diag *diag_view=NULL;
 #ifdef PULSE_PET_BROKER
     pet_render_offer render_offer={0};
 #else
@@ -251,6 +256,15 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
         }
     }
 #endif
+    if(diag_out&&image_sha&&!options->smoke){
+        diag_map=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(pet_render_diag),NULL);
+        if(diag_map)diag_view=MapViewOfFile(diag_map,FILE_MAP_WRITE,0,0,sizeof(*diag_view));
+        if(diag_view&&DuplicateHandle(GetCurrentProcess(),diag_map,GetCurrentProcess(),&diag_inherit,
+            SECTION_MAP_READ|SECTION_MAP_WRITE,TRUE,0)){
+            diag_view->magic=PET_RENDER_DIAG_MAGIC;
+            inherited[inherited_count++]=diag_inherit;
+        }else if(diag_view){UnmapViewOfFile(diag_view);diag_view=NULL;}
+    }
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(NULL, 2, 0, &bytes);
     if (!bytes || bytes > 65536) goto cleanup;
@@ -273,13 +287,19 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
         (unsigned long long)(uintptr_t)inherited[3]);
     if (written < 0 || (unsigned)written >= CMD_CAP) { result = PET_CHILD_INVALID; goto cleanup; }
 #ifdef PULSE_PET_BROKER
-    if(inherited_count==6){
+    if(render_offer.mapping){
         int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --render-map %llu --render-wake %llu",
             (unsigned long long)(uintptr_t)inherited[4],(unsigned long long)(uintptr_t)inherited[5]);
         if(appended<0||(unsigned)appended>=CMD_CAP-(unsigned)written)goto cleanup;
         written+=appended;
     }
 #endif
+    if(diag_inherit){
+        int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --render-diag %llu",
+            (unsigned long long)(uintptr_t)diag_inherit);
+        if(appended<0||(unsigned)appended>=CMD_CAP-(unsigned)written)goto cleanup;
+        written+=appended;
+    }
     if (directory) {
         size_t remaining = CMD_CAP - (unsigned)written;
         int appended = swprintf(command + written, remaining, L" --package \"%ls\" %ls", directory, package_id);
@@ -322,7 +342,7 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
      * Normal unmonitored launches still require exactly one.
      * A renderer is not ready until the separate ready event is observed. */
 #ifdef PULSE_PET_BROKER
-    if(inherited_count==6)(void)pet_render_host_register(&render_offer,child.hProcess);
+    if(render_offer.mapping)(void)pet_render_host_register(&render_offer,child.hProcess);
 #endif
     DWORD previous = ResumeThread(child.hThread);
     if (previous == (DWORD)-1) {
@@ -340,6 +360,7 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     owner->state_slot = slot; owner->generation = 1; owner->reaction = PET_STATE_IDLE;
     job = NULL; child.hProcess = NULL; stop = NULL;
     mapping = NULL; event = NULL; slot = NULL;
+    if(diag_out){*diag_out=diag_view;diag_view=NULL;}
     result = PET_CHILD_OK;
 cleanup: ;
     DWORD launch_error = result == PET_CHILD_OK ? ERROR_SUCCESS : GetLastError();
@@ -364,6 +385,9 @@ cleanup: ;
     if (initialized) DeleteProcThreadAttributeList(attributes);
     free(attributes);
     for (unsigned i = 0; i < 4; ++i) if (inherited[i]) CloseHandle(inherited[i]);
+    if(diag_inherit)CloseHandle(diag_inherit);
+    if(diag_view)UnmapViewOfFile(diag_view);
+    if(diag_map)CloseHandle(diag_map);
 #ifdef PULSE_PET_BROKER
     pet_render_offer_close(&render_offer);
 #endif
@@ -387,7 +411,7 @@ pet_child_result pet_child_start(pet_supervisor *owner, const wchar_t *approved_
     if (owner->job || owner->process || owner->stop || owner->state_mapping ||
         owner->state_event || owner->state_slot || owner->ready_event) return PET_CHILD_BUSY;
     if (InterlockedCompareExchange(&live_owner, 1, 0) != 0) return PET_CHILD_BUSY;
-    pet_child_result result = start_child(owner, approved_exe, options, NULL, NULL, NULL, NULL, NULL, NULL);
+    pet_child_result result = start_child(owner, approved_exe, options, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     if (result != PET_CHILD_OK) {
         /* Preserve legacy last-resort cleanup semantics. Group callers use
          * start_child directly and retain ambiguous termination ownership. */
@@ -529,7 +553,7 @@ static pet_child_result group_start(pet_supervisor_group *group, const wchar_t *
         slot->id = group->next_id++;
         ++group->count;
         pet_child_result result = start_child(&slot->child, approved_exe, options, directory, package_id, expected_sha, image_sha,
-            group->capture_crashes ? &group->monitors[i] : NULL, group);
+            group->capture_crashes ? &group->monitors[i] : NULL, group, &render_views[i]);
         if (result != PET_CHILD_OK && !slot->child.process) {
             *slot = (pet_group_slot){0};
             --group->count;
@@ -670,6 +694,9 @@ pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD 
         release_monitor(monitor);
     }
     release_child(&slot->child);
+    unsigned index=(unsigned)(slot-group->slots);
+    if(render_views[index]){UnmapViewOfFile(render_views[index]);render_views[index]=NULL;}
+    render_previous[index]=render_sampled[index]=0;
     *slot = (pet_group_slot){0};
     --group->count;
 #ifdef PULSE_PET_BROKER
@@ -702,8 +729,52 @@ pet_child_result pet_group_abandon(pet_supervisor_group *group) {
         if (group->slots[i].id) {
             release_monitor(&group->monitors[i]);
             release_child(&group->slots[i].child);
+            if(render_views[i]){UnmapViewOfFile(render_views[i]);render_views[i]=NULL;}
+            render_previous[i]=render_sampled[i]=0;
         }
     }
     group->count = 0;
     return pet_group_close(group);
+}
+
+pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render_summary *out,pet_render_row *rows,SIZE_T capacity){
+    if(!group||group!=active_group||!out||!rows||capacity!=PET_GROUP_MAX)return PET_CHILD_INVALID;
+    *out=(pet_render_summary){0};
+    memset(rows,0,capacity*sizeof(*rows));
+    uint64_t now=GetTickCount64();
+    for(unsigned i=0;i<PET_GROUP_MAX;i++)if(group->slots[i].id){
+        pet_render_row *row=&rows[i];row->native_id=group->slots[i].id;row->rate_x10=UINT32_MAX;
+        pet_render_diag *d=render_views[i];
+        if(!d||d->magic!=PET_RENDER_DIAG_MAGIC){++out->unknown;continue;}
+        unsigned status=(unsigned)InterlockedCompareExchange(&d->status,0,0);
+        unsigned mode=status&255u,reason=(status>>8)&255u;
+        switch(mode){
+            case PET_RENDER_CPU:++out->cpu;break;
+            case PET_RENDER_LOCAL:++out->local;break;
+            case PET_RENDER_SHARED:++out->shared;break;
+            default:++out->unknown;break;
+        }
+        if(mode==PET_RENDER_CPU)switch(reason){
+            case PET_RENDER_REASON_FORCED:++out->forced;break;
+            case PET_RENDER_REASON_INIT:++out->init_failed;break;
+            case PET_RENDER_REASON_RUNTIME:++out->runtime_failed;break;
+            case PET_RENDER_REASON_REBUILD:++out->rebuild;break;
+            case PET_RENDER_REASON_INPUT:++out->input;break;
+        }
+        uint64_t frames=(uint64_t)InterlockedCompareExchange64(&d->frames,0,0);
+        row->status=status;row->frames=frames;
+        out->frames=frames>UINT64_MAX-out->frames?UINT64_MAX:out->frames+frames;
+        if(mode!=PET_RENDER_UNKNOWN&&render_sampled[i]&&now>render_sampled[i]&&
+           frames>=render_previous[i]&&frames-render_previous[i]<=1000000u){
+            uint64_t rate=(frames-render_previous[i])*10000u/(now-render_sampled[i]);
+            if(rate<UINT32_MAX&&rate<=UINT32_MAX-out->rate_x10){
+                row->rate_x10=(uint32_t)rate;out->rate_x10+=(uint32_t)rate;++out->rate_samples;
+            }
+        }
+        render_previous[i]=frames;render_sampled[i]=now;
+    }
+#ifdef PULSE_PET_BROKER
+    pet_render_host_summary(render_host,out);
+#endif
+    return PET_CHILD_OK;
 }

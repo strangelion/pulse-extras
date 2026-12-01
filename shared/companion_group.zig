@@ -142,6 +142,50 @@ pub const Drain = enum { normal, cooperative, force };
 
 pub const CrashPolicy = *const fn (*Native, usize, c_int) callconv(.c) c_int;
 pub const CrashStats = *const fn (*Native, usize, *u32, *u32) callconv(.c) c_int;
+pub const RenderSummary = extern struct {
+    unknown: u32 = 0,
+    cpu: u32 = 0,
+    local: u32 = 0,
+    shared: u32 = 0,
+    forced: u32 = 0,
+    init_failed: u32 = 0,
+    runtime_failed: u32 = 0,
+    rebuild: u32 = 0,
+    input: u32 = 0,
+    broker_active: u32 = 0,
+    broker_available: u32 = 0,
+    rate_samples: u32 = 0,
+    rate_x10: u32 = 0,
+    reserved: u32 = 0,
+    frames: u64 = 0,
+    dispatches: u64 = 0,
+    sprites: u64 = 0,
+    hits: u64 = 0,
+    uploads: u64 = 0,
+};
+pub const RenderRow = extern struct {
+    native_id: u64 = 0,
+    frames: u64 = 0,
+    status: u32 = 0,
+    rate_x10: u32 = std.math.maxInt(u32),
+};
+pub const RenderReport = struct {
+    summary: RenderSummary = .{},
+    rows: [model.max_instances]RenderRow = @splat(.{}),
+    available: bool = false,
+
+    pub fn find(self: *const RenderReport, native_id: u64) ?RenderRow {
+        if (!self.available or native_id == 0) return null;
+        for (&self.rows) |*row| {
+            if (row.native_id == native_id) return row.*;
+        }
+        return null;
+    }
+};
+comptime {
+    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 24) @compileError("render diagnostic ABI mismatch");
+}
+pub const RenderQuery = *const fn (*Native, usize, *RenderSummary, usize, [*]RenderRow, usize, usize) callconv(.c) c_int;
 
 pub const Group = struct {
     native: Native = undefined,
@@ -168,6 +212,13 @@ pub const Group = struct {
     pub fn configureCrash(self: *Group, callback: CrashPolicy) !void {
         _ = try self.active();
         try check(callback(&self.native, @sizeOf(Native), 1));
+    }
+
+    pub fn renderReport(self: *Group, callback: RenderQuery, out: *RenderReport) !void {
+        _ = try self.active();
+        out.available = false;
+        try check(callback(&self.native, @sizeOf(Native), &out.summary, @sizeOf(RenderSummary), &out.rows, @sizeOf(RenderRow), out.rows.len));
+        out.available = true;
     }
 
     pub fn crashStats(self: *Group, callback: CrashStats) ![2]u32 {

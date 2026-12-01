@@ -265,6 +265,8 @@ int main(void) {
     CHECK(pet_frame_bgra(atlas, bytes, 1, 0, 0, out, PET_FRAME_BYTES) == PET_SURFACE_INVALID);
 
     CHECK(pet_surface_open(&surface, FALSE, TRUE) == PET_SURFACE_OK);
+    pet_render_diag render_diag={.magic=PET_RENDER_DIAG_MAGIC};
+    surface.render_diag=&render_diag;
     CHECK(!IsWindowVisible(surface.window));
     CHECK(!surface.schedule_dirty);
     SendMessageW(surface.window, WM_TIMECHANGE, 0, 0);
@@ -279,7 +281,11 @@ int main(void) {
     CHECK((styles & (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) ==
         (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT));
     CHECK(pet_surface_show(&surface, TRUE) == PET_SURFACE_INVALID);
+    CHECK(render_diag.status==PET_RENDER_UNKNOWN&&render_diag.frames==0);
+    CHECK(pet_surface_present(&surface, atlas, bytes, 2, 11, 7, 20, 20, 255) == PET_SURFACE_INVALID);
+    CHECK(render_diag.status==PET_RENDER_UNKNOWN&&render_diag.frames==0);
     CHECK(pet_surface_present(&surface, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
+    CHECK(render_diag.status==PET_RENDER_CPU&&render_diag.frames==1);
     CHECK(memcmp(surface.pixels, out, PET_FRAME_BYTES) == 0);
     CHECK(!IsWindowVisible(surface.window));
     CHECK(pet_surface_policy(&surface, TRUE, FALSE) == PET_SURFACE_OK);

@@ -215,6 +215,10 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 if(pet_render_read(&control->slots[i].state)==PET_RENDER_REGISTERED)++remaining;
             if(!remaining&&!batch->phase)break;
         }
+        InterlockedExchange64(&control->dispatches,(LONG64)batch->dispatches);
+        InterlockedExchange64(&control->sprites,(LONG64)batch->sprites);
+        InterlockedExchange64(&control->hits,(LONG64)batch->hits);
+        InterlockedExchange64(&control->uploads,(LONG64)batch->uploads);
         cursor=(cursor+1)%PET_RENDER_SLOTS;
         if(WaitForMultipleObjects(nwait,waits,FALSE,delay)==WAIT_FAILED)ExitProcess(2);
     }

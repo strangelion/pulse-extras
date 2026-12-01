@@ -17,6 +17,7 @@ typedef struct {
 typedef struct {
     uint32_t magic,version;
     volatile LONG shutdown,availability;
+    volatile LONG64 dispatches,sprites,hits,uploads;
     pet_render_registration slots[PET_RENDER_SLOTS];
 } pet_render_control;
 typedef struct {

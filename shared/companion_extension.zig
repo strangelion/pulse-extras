@@ -903,6 +903,8 @@ const AutoVisibility = struct {
     }
 };
 pub const RunningRow = model.Instance;
+pub const RenderReport = group.RenderReport;
+pub const RenderRow = group.RenderRow;
 pub const RunningSource = struct {
     id: u64 = 0,
     profile: Profile = .{},
@@ -965,6 +967,9 @@ pub const Session = struct {
     stopping_id: std.atomic.Value(u64) = .init(0),
     snapshot_lock: std.atomic.Value(bool) = .init(false),
     snapshot: RunningSnapshot = .{},
+    render_lock: std.atomic.Value(bool) = .init(false),
+    render_report: RenderReport = .{},
+    render_sampled: u64 = 0,
 
     pub fn set(self: *Session, phase: Phase) void {
         self.phase.store(@backingInt(phase), .release);
@@ -1062,6 +1067,12 @@ pub const Session = struct {
         _ = self.denied.fetchAdd(1, .monotonic);
     }
 
+    pub fn copyRender(self: *Session, out: *RenderReport) void {
+        if (self.render_lock.swap(true, .acquire)) return;
+        defer self.render_lock.store(false, .release);
+        out.* = self.render_report;
+    }
+
     pub fn reset(self: *Session) void {
         self.plan_active.store(false, .release);
         self.plan_cancel.store(false, .release);
@@ -1082,6 +1093,11 @@ pub const Session = struct {
     }
 
     fn clearLive(self: *Session) void {
+        if (!self.render_lock.swap(true, .acquire)) {
+            self.render_report.available = false;
+            self.render_lock.store(false, .release);
+        }
+        self.render_sampled = 0;
         self.host_window_state.store(@backingInt(HostWindowState.unknown), .release);
         self.plan_active.store(false, .release);
         self.visibility_busy.store(false, .release);
@@ -1460,6 +1476,16 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
         session.ready.store(ready, .release);
         session.working_set.store(working_set, .release);
         session.private_bytes.store(private_bytes, .release);
+        const render_now = GetTickCount64();
+        if (session.render_sampled == 0 or render_now - session.render_sampled >= 1000) {
+            if (!session.render_lock.swap(true, .acquire)) {
+                owner.renderReport(&session.render_report) catch {
+                    session.render_report.available = false;
+                };
+                session.render_lock.store(false, .release);
+                session.render_sampled = render_now;
+            }
+        }
         if (owned == 0) {
             if (child_failed and failure == null) failure = error.ChildExited;
             session.set(.stopping);
