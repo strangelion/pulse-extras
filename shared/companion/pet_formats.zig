@@ -1109,7 +1109,7 @@ pub fn deriveSourceId(raw_name: []const u8, out: *[64]u8) usize {
     // Strip path components and known archive/image extensions.
     var base = raw_name;
     if (std.mem.lastIndexOfAny(u8, base, "\\/")) |sep| base = base[sep + 1 ..];
-    for ([_][]const u8{ ".zip", ".gif", ".png", ".apng", ".webp" }) |ext| {
+    for ([_][]const u8{ ".zip", ".gif", ".png", ".apng", ".webp", ".jpg", ".jpeg" }) |ext| {
         if (base.len > ext.len and std.ascii.eqlIgnoreCase(base[base.len - ext.len ..], ext)) {
             base = base[0 .. base.len - ext.len];
             break;
@@ -1230,6 +1230,46 @@ pub fn cleanupConvertedStage(io: std.Io, scratch: std.Io.Dir) !void {
         root.deleteFile(io, "spritesheet.webp") catch |err| if (err != error.FileNotFound) return err;
     } else |err| if (err == error.FileNotFound) return else return err;
     try scratch.deleteDir(io, "unpacked");
+}
+
+// The isolated native helper returns a small, tightly packed RGBA8 image.
+// Validate every field before trusting the helper output or allocating.
+pub const still_packet_limit: usize = 12 + 176 * 192 * 4;
+
+fn stillPacketSize(packet: []const u8) Error!struct { width: u32, height: u32 } {
+    if (packet.len < 12 or packet.len > still_packet_limit or !std.mem.eql(u8, packet[0..4], "IMG1")) return error.InvalidFormat;
+    const width = readU32Le(packet, 4);
+    const height = readU32Le(packet, 8);
+    if (width == 0 or height == 0 or width > 176 or height > 192 or packet.len != 12 + @as(usize, width) * height * 4) return error.InvalidFormat;
+    return .{ .width = width, .height = height };
+}
+
+pub fn convertStillPacketToClassic(io: std.Io, allocator: std.mem.Allocator, packet: []const u8, scratch: std.Io.Dir, source_id: []const u8) !void {
+    if (!inventory.validSource(source_id)) return error.InvalidFormat;
+    const size = try stillPacketSize(packet);
+    var image: Image = .{ .width = size.width, .height = size.height, .pixels = try allocator.dupe(u8, packet[12..]) };
+    defer image.deinit(allocator);
+    const atlas = try buildFrameSequenceAtlas(allocator, &.{image});
+    defer allocator.free(atlas);
+    const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
+    defer allocator.free(webp);
+    const meta = try formatClassicMetadata(allocator, source_id, source_id, "从独立静态图像导入转换");
+    defer allocator.free(meta);
+    try writeClassicStage(io, scratch, meta, webp);
+}
+
+test "native still packet validates dimensions and exact payload size" {
+    const packet = [_]u8{ 'I', 'M', 'G', '1', 1, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 255 };
+    const size = try stillPacketSize(&packet);
+    try std.testing.expectEqual(@as(u32, 1), size.width);
+    try std.testing.expectEqual(@as(u32, 1), size.height);
+    try std.testing.expectError(error.InvalidFormat, stillPacketSize(packet[0..15]));
+    var invalid = packet;
+    invalid[4] = 177;
+    try std.testing.expectError(error.InvalidFormat, stillPacketSize(&invalid));
+    invalid = packet;
+    invalid[8] = 0;
+    try std.testing.expectError(error.InvalidFormat, stillPacketSize(&invalid));
 }
 
 const NamedBlob = struct {

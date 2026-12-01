@@ -460,6 +460,140 @@ void pet_package_stage_close(const pet_memory *memory, HANDLE root_pin) {
     if (root_pin) tracked_close(memory, root_pin);
 }
 
+/* Import-only still image decoder: invoked in the digest-approved helper,
+ * never from the Pulse extension process. Output is a bounded cell-sized
+ * RGBA packet on stdout, not an executable or a temporary file. */
+static BOOL import_write(HANDLE out,const void *data,DWORD bytes){
+    const uint8_t *p=data;
+    while(bytes){
+        DWORD n=0;
+        if(!WriteFile(out,p,bytes,&n,NULL)||!n||n>bytes)return FALSE;
+        p+=n;bytes-=n;
+    }
+    return TRUE;
+}
+static uint32_t import_le32(const uint8_t *p){
+    return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+static BOOL import_static_webp(const uint8_t *p,DWORD size){
+    if(size<20||memcmp(p,"RIFF",4)||memcmp(p+8,"WEBP",4)||import_le32(p+4)!=size-8)return FALSE;
+    BOOL image=FALSE;
+    size_t at=12;
+    while(at<size){
+        if(size-at<8||image)return FALSE;
+        uint32_t n=import_le32(p+at+4);
+        if(n>size-at-8)return FALSE;
+        const uint8_t *tag=p+at;
+        const uint8_t *body=tag+8;
+        if(!memcmp(tag,"VP8X",4)){
+            if(at!=12||n!=10||(body[0]&0xef))return FALSE;
+        }else if(!memcmp(tag,"VP8 ",4)||!memcmp(tag,"VP8L",4)){
+            image=TRUE;
+        }else if(memcmp(tag,"ALPH",4))return FALSE;
+        at+=8u+(size_t)n;
+        if(n&1u){if(at>=size||p[at])return FALSE;++at;}
+    }
+    return image;
+}
+static void import_fit(UINT w,UINT h,UINT *dw,UINT *dh){
+    *dw=w;*dh=h;
+    if(w<=176u&&h<=192u)return;
+    if((uint64_t)w*192u>=(uint64_t)h*176u){
+        *dw=176u;*dh=(UINT)((uint64_t)h*176u/w);if(!*dh)*dh=1;
+    }else{
+        *dh=192u;*dw=(UINT)((uint64_t)w*192u/h);if(!*dw)*dw=1;
+    }
+}
+int pet_import_still(const pet_memory *memory,const wchar_t *path,BOOL webp){
+    DWORD length=0;
+    uint8_t *input=read_local(memory,path,MAX_COMPRESSED,&length);
+    if(!input)return 1;
+    int rc=1,com=0;
+    UINT width=0,height=0,w=0,h=0,bytes=0,count=0;
+    uint8_t *pixels=NULL;
+    IWICImagingFactory *factory=NULL;
+    IWICStream *stream=NULL;
+    IWICBitmapDecoder *decoder=NULL;
+    IWICBitmapFrameDecode *frame=NULL;
+    IWICBitmapScaler *scaler=NULL;
+    IWICFormatConverter *converter=NULL;
+    if(!pet_reserve(memory->resource_bridge,PET_RESOURCE_CODEC,1)){
+        pet_free(memory,input,length);return 1;
+    }
+    if(webp){
+        if(!import_static_webp(input,length))goto done;
+    }else if(length<4||input[0]!=0xff||input[1]!=0xd8||input[2]!=0xff)goto done;
+#ifdef PULSE_PET_LIBWEBP
+    if(webp){
+        WebPDecoderConfig config;
+        if(WebPGetDecoderVersion()!=0x010600||!WebPInitDecoderConfig(&config)||
+           WebPGetFeatures(input,length,&config.input)!=VP8_STATUS_OK||config.input.has_animation||
+           config.input.width<1||config.input.height<1||config.input.width>2048||config.input.height>2048)goto done;
+        width=(UINT)config.input.width;height=(UINT)config.input.height;
+        import_fit(width,height,&w,&h);bytes=w*h*4u;
+        pixels=pet_alloc(memory,bytes);if(!pixels)goto done;
+        config.options.use_scaling=(w!=width||h!=height);
+        config.options.scaled_width=(int)w;config.options.scaled_height=(int)h;
+        config.output.colorspace=MODE_RGBA;config.output.is_external_memory=1;
+        config.output.u.RGBA.rgba=pixels;config.output.u.RGBA.stride=(int)(w*4u);config.output.u.RGBA.size=bytes;
+        pet_webp_budget budget={memory->context,memory->allocate,memory->release,0};
+        AcquireSRWLockExclusive(&webp_decode_lock);
+        if(!pet_webp_budget_begin(&budget)){ReleaseSRWLockExclusive(&webp_decode_lock);goto done;}
+        VP8StatusCode status=WebPDecode(input,length,&config);
+        WebPFreeDecBuffer(&config.output);
+        int drained=pet_webp_budget_end();ReleaseSRWLockExclusive(&webp_decode_lock);
+        if(status!=VP8_STATUS_OK||!drained)goto done;
+        goto output;
+    }
+#endif
+    if(FAILED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED)))goto done;
+    com=1;
+    if(FAILED(CoCreateInstance(&CLSID_WICImagingFactory,NULL,CLSCTX_INPROC_SERVER,&IID_IWICImagingFactory,(void **)&factory))||
+       FAILED(IWICImagingFactory_CreateStream(factory,&stream))||
+       FAILED(IWICStream_InitializeFromMemory(stream,input,length)))goto done;
+    if(webp){
+        if(FAILED(IWICImagingFactory_CreateDecoderFromStream(factory,(IStream *)stream,NULL,WICDecodeMetadataCacheOnDemand,&decoder)))goto done;
+    }else{
+        if(FAILED(CoCreateInstance(&CLSID_WICJpegDecoder,NULL,CLSCTX_INPROC_SERVER,&IID_IWICBitmapDecoder,(void **)&decoder))||
+           FAILED(IWICBitmapDecoder_Initialize(decoder,(IStream *)stream,WICDecodeMetadataCacheOnDemand)))goto done;
+    }
+    if(FAILED(IWICBitmapDecoder_GetFrameCount(decoder,&count))||count!=1||
+       FAILED(IWICBitmapDecoder_GetFrame(decoder,0,&frame))||
+       FAILED(IWICBitmapFrameDecode_GetSize(frame,&width,&height))||
+       !width||!height||width>2048u||height>2048u)goto done;
+    import_fit(width,height,&w,&h);bytes=w*h*4u;
+    IWICBitmapSource *source=(IWICBitmapSource *)frame;
+    if(w!=width||h!=height){
+        if(FAILED(IWICImagingFactory_CreateBitmapScaler(factory,&scaler))||
+           FAILED(IWICBitmapScaler_Initialize(scaler,source,w,h,WICBitmapInterpolationModeFant)))goto done;
+        source=(IWICBitmapSource *)scaler;
+    }
+    if(FAILED(IWICImagingFactory_CreateFormatConverter(factory,&converter))||
+       FAILED(IWICFormatConverter_Initialize(converter,source,&GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,NULL,0,WICBitmapPaletteTypeCustom)))goto done;
+    pixels=pet_alloc(memory,bytes);if(!pixels)goto done;
+    if(FAILED(IWICFormatConverter_CopyPixels(converter,NULL,w*4u,bytes,pixels)))goto done;
+#ifdef PULSE_PET_LIBWEBP
+output:
+#endif
+    {
+        const uint32_t header[3]={0x31474d49u,w,h}; /* IMG1, LE */
+        HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
+        if(out&&out!=INVALID_HANDLE_VALUE&&import_write(out,header,sizeof(header))&&import_write(out,pixels,bytes))rc=0;
+    }
+done:
+    if(converter)IWICFormatConverter_Release(converter);
+    if(scaler)IWICBitmapScaler_Release(scaler);
+    if(frame)IWICBitmapFrameDecode_Release(frame);
+    if(decoder)IWICBitmapDecoder_Release(decoder);
+    if(stream)IWICStream_Release(stream);
+    if(factory)IWICImagingFactory_Release(factory);
+    if(com)CoUninitialize();
+    pet_free(memory,pixels,bytes);pet_free(memory,input,length);
+    pet_release(memory->resource_bridge,PET_RESOURCE_CODEC,1);
+    if(rc)fputs("Still image import rejected or codec unavailable.\n",stderr);
+    return rc;
+}
+
 static uint8_t *decode_static(const pet_memory *memory, const wchar_t *path, HANDLE pinned, unsigned kind,
     UINT width, UINT height, DWORD limit, pet_demo_validate_fn validate,
     size_t *decoded_bytes) {

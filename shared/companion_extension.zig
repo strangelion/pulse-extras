@@ -310,7 +310,7 @@ pub fn isArchivePath(path: []const u8) bool {
 }
 
 pub fn isSupportedFilePath(path: []const u8) bool {
-    for ([_][]const u8{ ".zip", ".gif", ".png", ".apng", ".webp" }) |ext| {
+    for ([_][]const u8{ ".zip", ".gif", ".png", ".apng", ".webp", ".jpg", ".jpeg" }) |ext| {
         if (std.ascii.endsWithIgnoreCase(path, ext)) return true;
     }
     return false;
@@ -324,6 +324,8 @@ test "local archive suffix is case insensitive and does not match directory name
     try std.testing.expect(isSupportedFilePath("C:\\Pets\\cat.gif"));
     try std.testing.expect(isSupportedFilePath("C:\\Pets\\cat.APNG"));
     try std.testing.expect(isSupportedFilePath("C:\\Pets\\cat.WEBP"));
+    try std.testing.expect(isSupportedFilePath("C:\\Pets\\cat.JPG"));
+    try std.testing.expect(isSupportedFilePath("C:\\Pets\\cat.JPEG"));
     try std.testing.expect(!isSupportedFilePath("C:\\Pets\\cat.apng.exe"));
     try std.testing.expect(!isSupportedFilePath("C:\\Pets\\cat.webp.exe"));
     try std.testing.expect(isSupportedFilePath("C:\\Pets\\cat.PNG"));

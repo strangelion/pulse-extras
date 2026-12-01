@@ -29,6 +29,7 @@ typedef int (*pet_demo_validate_fn)(uint32_t, const uint8_t *, size_t);
 /* Explicit local file only. No automatic codec installation or discovery.
  * Returns a memory-domain-owned tightly packed RGBA8 atlas, or NULL on failure.
  * COM initialization and cleanup are internal to the calling thread. */
+int pet_import_still(const pet_memory *memory, const wchar_t *path, BOOL webp);
 uint8_t *pet_demo_load_webp(const pet_memory *memory, const wchar_t *path, unsigned version,
     pet_demo_validate_fn validate, size_t *decoded_bytes);
 /* The same callback shape takes an activity frame count instead of a

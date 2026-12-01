@@ -491,6 +491,10 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         rc = pet_pick_file();
         goto cleanup;
     }
+    if (argc == 3 && (!wcscmp(argv[1], L"--import-jpeg-still") || !wcscmp(argv[1], L"--import-webp-still"))) {
+        rc = pet_import_still(memory, argv[2], !wcscmp(argv[1], L"--import-webp-still"));
+        goto cleanup;
+    }
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"--smoke") == 0 && !smoke) smoke = 1;
         else if (!stress_seconds && wcscmp(argv[i], L"--stress-seconds") == 0 &&

@@ -86,7 +86,46 @@ pub fn runReported(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, ex
 }
 
 fn isDirectImagePath(path: []const u8) bool {
-    return std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".apng") or std.ascii.endsWithIgnoreCase(path, ".webp");
+    return std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".apng") or std.ascii.endsWithIgnoreCase(path, ".webp") or std.ascii.endsWithIgnoreCase(path, ".jpg") or std.ascii.endsWithIgnoreCase(path, ".jpeg");
+}
+
+// Isolate native codecs from the host. Only a cell-sized raw pixel packet
+// crosses stdout; the existing package fingerprint path still owns admission.
+fn convertNativeStill(io: std.Io, private: [:0]const u16, exe: [:0]const u16, digest: [32]u8, source: []const u8, scratch: std.Io.Dir, source_id: []const u8) !void {
+    var exe_buf: [4096]u8 = undefined;
+    const exe_len = try std.unicode.utf16LeToUtf8(&exe_buf, exe);
+    var root_buf: [4096]u8 = undefined;
+    const root_len = try std.unicode.utf16LeToUtf8(&root_buf, private);
+    const root = root_buf[0..root_len];
+    var system_wide: [1024]u16 = undefined;
+    const n = GetWindowsDirectoryW(&system_wide, system_wide.len);
+    if (n == 0 or n >= system_wide.len) return error.InvalidSystemDirectory;
+    var system_buf: [4096]u8 = undefined;
+    const system_len = try std.unicode.utf16LeToUtf8(&system_buf, system_wide[0..n]);
+    var environ = std.process.Environ.Map.init(std.heap.page_allocator);
+    defer environ.deinit();
+    try environ.put("SystemRoot", system_buf[0..system_len]);
+    try environ.put("TEMP", root);
+    try environ.put("TMP", root);
+    var runner = process.Runner.init(std.heap.page_allocator, io);
+    try runner.configureApproved(.{ .path = exe_buf[0..exe_len], .digest = digest }, 60 * std.time.ns_per_s);
+    try runner.configureTree(.windows_job);
+    const is_webp = std.ascii.endsWithIgnoreCase(source, ".webp");
+    const outcome: anyerror!void = blk: {
+        var result = runner.run(.{
+            .argv = &.{ exe_buf[0..exe_len], if (is_webp) "--import-webp-still" else "--import-jpeg-still", source },
+            .cwd = root,
+            .environ_map = &environ,
+            .timeout_ns = 60 * std.time.ns_per_s,
+            .stdout_limit = formats.still_packet_limit,
+            .stderr_limit = 16 * 1024,
+        }) catch |err| break :blk err;
+        defer result.deinit();
+        if (!result.succeeded()) break :blk error.UnsupportedFormat;
+        formats.convertStillPacketToClassic(io, std.heap.page_allocator, result.stdout, scratch, source_id) catch |err| break :blk err;
+    };
+    try runner.checkDrained();
+    return outcome;
 }
 
 fn leafName(path: []const u8) []const u8 {
@@ -148,7 +187,16 @@ pub fn runArchive(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe
             var resolved_id = converted_id;
             if (direct_image) {
                 used_converted = true;
-                _ = formats.convertSingleFileToClassic(io, std.heap.page_allocator, archive, leafName(source), scratch, converted_id) catch |err| break :inner err;
+                if (std.ascii.endsWithIgnoreCase(source, ".jpg") or std.ascii.endsWithIgnoreCase(source, ".jpeg")) {
+                    convertNativeStill(io, private, exe, digest, source, scratch, converted_id) catch |err| break :inner err;
+                } else {
+                    _ = formats.convertSingleFileToClassic(io, std.heap.page_allocator, archive, leafName(source), scratch, converted_id) catch |err| fallback: {
+                        if (err != error.UnsupportedFormat or !std.ascii.endsWithIgnoreCase(source, ".webp")) break :inner err;
+                        cancel.check() catch |cancel_err| break :inner cancel_err;
+                        convertNativeStill(io, private, exe, digest, source, scratch, converted_id) catch |decode_err| break :inner decode_err;
+                        break :fallback .webp_atlas;
+                    };
+                }
             } else if (stage.extract(io, archive, scratch)) |_| {
                 const native = scratch.openDir(io, "unpacked", .{ .follow_symlinks = false }) catch |err| break :inner err;
                 defer native.close(io);
