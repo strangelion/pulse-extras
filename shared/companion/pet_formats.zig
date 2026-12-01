@@ -46,6 +46,7 @@ pub const FormatKind = enum {
     gif,
     apng,
     webp_atlas,
+    native_frames,
     png_atlas,
     png_frames,
     png_static,
@@ -1304,6 +1305,21 @@ pub fn convertNativePacketToClassic(io: std.Io, allocator: std.mem.Allocator, pa
     try writeClassicStage(io, scratch, meta, webp);
 }
 
+test "native image callback validates output and owns only one still frame" {
+    const Fake = struct {
+        fn decode(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const u8) anyerror![]u8 {
+            return allocator.dupe(u8, &.{ 'I', 'M', 'G', '1', 1, 0, 0, 0, 1, 0, 0, 0, 9, 8, 7, 255 });
+        }
+    };
+    var marker: u8 = 0;
+    var image = try decodeNativeImage(std.testing.allocator, .{ .context = &marker, .decode = Fake.decode }, "frame.JPEG", "fixture");
+    defer image.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(u8, &.{ 9, 8, 7, 255 }, image.pixels);
+    try std.testing.expect(isImagePath("cat.WEBP"));
+    try std.testing.expect(isImagePath("cat.JPEG"));
+    try std.testing.expect(!isImagePath("cat.jpeg.exe"));
+}
+
 test "native animation packet rejects count and length mismatches" {
     const packet = [_]u8{ 'A', 'N', 'M', '1', 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255 };
     const size = try animationPacketSize(&packet);
@@ -1314,6 +1330,30 @@ test "native animation packet rejects count and length mismatches" {
     try std.testing.expectError(error.InvalidFormat, animationPacketSize(&invalid));
     invalid[12] = 0;
     try std.testing.expectError(error.InvalidFormat, animationPacketSize(&invalid));
+}
+
+pub fn isNativeImagePath(path: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(path, ".webp") or std.ascii.endsWithIgnoreCase(path, ".jpg") or std.ascii.endsWithIgnoreCase(path, ".jpeg");
+}
+
+pub fn isImagePath(path: []const u8) bool {
+    return isNativeImagePath(path) or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".apng");
+}
+
+/// The callback returns allocator-owned IMG1/ANM1 bytes. It is serialized;
+/// the platform adapter owns isolation, cancellation and temporary files.
+pub const NativeDecoder = struct {
+    context: *anyopaque,
+    decode: *const fn (*anyopaque, std.mem.Allocator, []const u8, []const u8) anyerror![]u8,
+};
+
+fn decodeNativeImage(allocator: std.mem.Allocator, native: NativeDecoder, name: []const u8, bytes: []const u8) !Image {
+    const packet = try native.decode(native.context, allocator, name, bytes);
+    defer allocator.free(packet);
+    // A multi-image sequence must contain still images. An embedded
+    // animated WebP is not silently reduced to its first frame.
+    const size = try stillPacketSize(packet);
+    return .{ .width = size.width, .height = size.height, .pixels = try allocator.dupe(u8, packet[12..]) };
 }
 
 const NamedBlob = struct {
@@ -1327,18 +1367,28 @@ fn convertBlobsToClassic(
     scratch: std.Io.Dir,
     source_id: []const u8,
     blobs: []NamedBlob,
+    native: ?NativeDecoder,
 ) !FormatKind {
     if (!inventory.validSource(source_id) or blobs.len == 0) return error.InvalidFormat;
 
     // A standalone Classic V1 WebP atlas already is the canonical encoded
     // asset. Preserve its bytes instead of decoding and re-encoding it.
     // General-size WebP and animated WebP require a separate decoder.
-    if (blobs.len == 1 and std.ascii.endsWithIgnoreCase(blobs[0].name, ".webp")) {
-        assets.preflightWebp(.v1, blobs[0].bytes) catch return error.UnsupportedFormat;
-        const meta = try formatClassicMetadata(allocator, source_id, source_id, "从 Classic V1 WebP 精灵图导入");
-        defer allocator.free(meta);
-        try writeClassicStage(io, scratch, meta, blobs[0].bytes);
-        return .webp_atlas;
+    if (blobs.len == 1 and isNativeImagePath(blobs[0].name)) {
+        const blob = blobs[0];
+        if (std.ascii.endsWithIgnoreCase(blob.name, ".webp")) {
+            if (assets.preflightWebp(.v1, blob.bytes)) |_| {
+                const meta = try formatClassicMetadata(allocator, source_id, source_id, "从 Classic V1 WebP 精灵图导入");
+                defer allocator.free(meta);
+                try writeClassicStage(io, scratch, meta, blob.bytes);
+                return .webp_atlas;
+            } else |_| {}
+        }
+        const decoder = native orelse return error.UnsupportedFormat;
+        const packet = try decoder.decode(decoder.context, allocator, blob.name, blob.bytes);
+        defer allocator.free(packet);
+        try convertNativePacketToClassic(io, allocator, packet, scratch, source_id);
+        return .native_frames;
     }
 
     // APNG is detected by content as well as extension; do not silently
@@ -1416,7 +1466,7 @@ fn convertBlobsToClassic(
     var png_indices: std.ArrayListUnmanaged(usize) = .empty;
     defer png_indices.deinit(allocator);
     for (blobs, 0..) |blob, i| {
-        if (std.ascii.endsWithIgnoreCase(blob.name, ".png")) {
+        if (std.ascii.endsWithIgnoreCase(blob.name, ".png") or (native != null and isNativeImagePath(blob.name))) {
             try png_indices.append(allocator, i);
         }
     }
@@ -1433,6 +1483,7 @@ fn convertBlobsToClassic(
 
     // Check if there is a direct 1536x1872 Classic v1 PNG spritesheet.
     for (png_indices.items) |pi| {
+        if (!std.ascii.endsWithIgnoreCase(blobs[pi].name, ".png")) continue;
         const bytes = blobs[pi].bytes;
         // Only potential atlas dimensions need a full decode on this pass.
         if (bytes.len < 24 or readU32Be(bytes, 16) != atlas_w or readU32Be(bytes, 20) != atlas_h) continue;
@@ -1461,13 +1512,22 @@ fn convertBlobsToClassic(
     }
     for (png_indices.items) |pi| {
         if (frames.items.len >= max_frames) break;
-        if (decodePng(allocator, blobs[pi].bytes)) |img| {
+        const blob = blobs[pi];
+        const decoded = if (isNativeImagePath(blob.name))
+            decodeNativeImage(allocator, native orelse return error.UnsupportedFormat, blob.name, blob.bytes)
+        else
+            decodePng(allocator, blob.bytes);
+        if (decoded) |img| {
             errdefer allocator.free(img.pixels);
             try retainFrameBytes(&retained, img.pixels.len);
             try frames.append(allocator, img);
-        } else |err| switch (err) {
-            error.OutOfMemory, error.ResourceLimit => return err,
-            else => {},
+        } else |err| {
+            // Never hide a native decoder, cancellation or cleanup error.
+            if (isNativeImagePath(blob.name)) return err;
+            switch (err) {
+                error.OutOfMemory, error.ResourceLimit => return err,
+                else => {},
+            }
         }
     }
     if (frames.items.len == 0) return error.InvalidFormat;
@@ -1476,8 +1536,15 @@ fn convertBlobsToClassic(
     defer allocator.free(atlas);
     const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
     defer allocator.free(webp);
-    const kind: FormatKind = if (frames.items.len == 1) .png_static else .png_frames;
-    const desc = if (kind == .png_static) "从 PNG 图像导入转换" else "从 PNG 序列帧导入转换";
+    var has_native = false;
+    for (png_indices.items) |pi| {
+        if (isNativeImagePath(blobs[pi].name)) {
+            has_native = true;
+            break;
+        }
+    }
+    const kind: FormatKind = if (has_native) .native_frames else if (frames.items.len == 1) .png_static else .png_frames;
+    const desc = if (has_native) "从静态图像序列导入转换" else if (kind == .png_static) "从 PNG 图像导入转换" else "从 PNG 序列帧导入转换";
     const meta = try formatClassicMetadata(allocator, source_id, source_id, desc);
     defer allocator.free(meta);
     try writeClassicStage(io, scratch, meta, webp);
@@ -1502,7 +1569,7 @@ pub fn convertSingleFileToClassic(
     const name_copy = try allocator.dupe(u8, source_name);
     defer allocator.free(name_copy);
     var blobs = [_]NamedBlob{.{ .name = name_copy, .bytes = data }};
-    return convertBlobsToClassic(io, allocator, scratch, source_id, &blobs);
+    return convertBlobsToClassic(io, allocator, scratch, source_id, &blobs, null);
 }
 
 /// Convert a non-OpenPets ZIP archive (Shimeji, GIF, or PNG sequence) into a staged Classic v1 package.
@@ -1512,6 +1579,17 @@ pub fn convertZipToClassic(
     archive: std.Io.File,
     scratch: std.Io.Dir,
     source_id: []const u8,
+) !FormatKind {
+    return convertZipWithDecoder(io, allocator, archive, scratch, source_id, null);
+}
+
+pub fn convertZipWithDecoder(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    archive: std.Io.File,
+    scratch: std.Io.Dir,
+    source_id: []const u8,
+    native: ?NativeDecoder,
 ) !FormatKind {
     const stat = try archive.stat(io);
     if (stat.kind != .file or stat.size < 22 or stat.size > max_source_bytes) return error.InvalidArchive;
@@ -1569,7 +1647,7 @@ pub fn convertZipToClassic(
 
         if (name.len == 0 or name[name.len - 1] == '/') continue;
         if (isIgnoredArchiveEntry(name)) continue;
-        if (!std.ascii.endsWithIgnoreCase(name, ".png") and !std.ascii.endsWithIgnoreCase(name, ".gif") and !std.ascii.endsWithIgnoreCase(name, ".apng") and !std.ascii.endsWithIgnoreCase(name, ".webp")) continue;
+        if (!isImagePath(name)) continue;
         if (method != 0 and method != 8) continue;
         if (uncomp_size == 0 or uncomp_size > max_image_bytes or total_extracted + uncomp_size > max_source_bytes) continue;
         if (local_off + 30 > cd_off or readU32Le(raw, local_off) != 0x04034b50) return error.InvalidArchive;
@@ -1610,7 +1688,7 @@ pub fn convertZipToClassic(
         if (blobs.items.len >= max_frames + 16) break;
     }
 
-    return convertBlobsToClassic(io, allocator, scratch, source_id, blobs.items);
+    return convertBlobsToClassic(io, allocator, scratch, source_id, blobs.items, native);
 }
 
 /// Convert a local directory (Shimeji, GIF, or PNG sequence) into a staged Classic v1 package.
@@ -1620,6 +1698,17 @@ pub fn convertDirectoryToClassic(
     source_dir: std.Io.Dir,
     scratch: std.Io.Dir,
     source_id: []const u8,
+) !FormatKind {
+    return convertDirectoryWithDecoder(io, allocator, source_dir, scratch, source_id, null);
+}
+
+pub fn convertDirectoryWithDecoder(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    source_dir: std.Io.Dir,
+    scratch: std.Io.Dir,
+    source_id: []const u8,
+    native: ?NativeDecoder,
 ) !FormatKind {
     var blobs: std.ArrayListUnmanaged(NamedBlob) = .empty;
     defer {
@@ -1632,7 +1721,7 @@ pub fn convertDirectoryToClassic(
 
     var total_read: usize = 0;
     try collectDirImages(io, allocator, source_dir, "", 0, &blobs, &total_read);
-    return convertBlobsToClassic(io, allocator, scratch, source_id, blobs.items);
+    return convertBlobsToClassic(io, allocator, scratch, source_id, blobs.items, native);
 }
 
 fn collectDirImages(
@@ -1663,7 +1752,7 @@ fn collectDirImages(
         }
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.name, "._")) continue;
-        if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") and !std.ascii.endsWithIgnoreCase(entry.name, ".gif") and !std.ascii.endsWithIgnoreCase(entry.name, ".apng") and !std.ascii.endsWithIgnoreCase(entry.name, ".webp")) continue;
+        if (!isImagePath(entry.name)) continue;
         const f = dir.openFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
         defer f.close(io);
         const st = f.stat(io) catch continue;

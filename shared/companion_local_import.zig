@@ -21,6 +21,7 @@ pub const Report = struct {
 };
 
 extern "kernel32" fn GetWindowsDirectoryW([*]u16, u32) callconv(.winapi) u32;
+extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 
 pub const Result = importing.Result;
 pub const Cancel = importing.Cancel;
@@ -86,12 +87,12 @@ pub fn runReported(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, ex
 }
 
 fn isDirectImagePath(path: []const u8) bool {
-    return std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".apng") or std.ascii.endsWithIgnoreCase(path, ".webp") or std.ascii.endsWithIgnoreCase(path, ".jpg") or std.ascii.endsWithIgnoreCase(path, ".jpeg");
+    return formats.isImagePath(path);
 }
 
 // Isolate native codecs from the host. Only a cell-sized raw pixel packet
 // crosses stdout; the existing package fingerprint path still owns admission.
-fn convertNativeStill(io: std.Io, private: [:0]const u16, exe: [:0]const u16, digest: [32]u8, source: []const u8, scratch: std.Io.Dir, source_id: []const u8) !void {
+fn withNativePacket(io: std.Io, private: [:0]const u16, exe: [:0]const u16, digest: [32]u8, source: []const u8, is_webp: bool, timeout_ns: u64, context: anytype, comptime consume: anytype) !void {
     var exe_buf: [4096]u8 = undefined;
     const exe_len = try std.unicode.utf16LeToUtf8(&exe_buf, exe);
     var root_buf: [4096]u8 = undefined;
@@ -110,23 +111,88 @@ fn convertNativeStill(io: std.Io, private: [:0]const u16, exe: [:0]const u16, di
     var runner = process.Runner.init(std.heap.page_allocator, io);
     try runner.configureApproved(.{ .path = exe_buf[0..exe_len], .digest = digest }, 60 * std.time.ns_per_s);
     try runner.configureTree(.windows_job);
-    const is_webp = std.ascii.endsWithIgnoreCase(source, ".webp");
     const outcome: anyerror!void = blk: {
         var result = runner.run(.{
             .argv = &.{ exe_buf[0..exe_len], if (is_webp) "--import-webp" else "--import-jpeg-still", source },
             .cwd = root,
             .environ_map = &environ,
-            .timeout_ns = 60 * std.time.ns_per_s,
+            .timeout_ns = timeout_ns,
             .stdout_limit = if (is_webp) formats.animation_packet_limit else formats.still_packet_limit,
             .stderr_limit = 16 * 1024,
         }) catch |err| break :blk err;
         defer result.deinit();
         if (!result.succeeded()) break :blk error.UnsupportedFormat;
-        formats.convertNativePacketToClassic(io, std.heap.page_allocator, result.stdout, scratch, source_id) catch |err| break :blk err;
+        consume(context, result.stdout) catch |err| break :blk err;
     };
     try runner.checkDrained();
     return outcome;
 }
+
+fn convertNativeStill(io: std.Io, private: [:0]const u16, exe: [:0]const u16, digest: [32]u8, source: []const u8, scratch: std.Io.Dir, source_id: []const u8) !void {
+    const Context = struct {
+        io: std.Io,
+        scratch: std.Io.Dir,
+        source_id: []const u8,
+        fn consume(self: @This(), packet: []u8) !void {
+            try formats.convertNativePacketToClassic(self.io, std.heap.page_allocator, packet, self.scratch, self.source_id);
+        }
+    };
+    try withNativePacket(io, private, exe, digest, source, std.ascii.endsWithIgnoreCase(source, ".webp"), 60 * std.time.ns_per_s, Context{ .io = io, .scratch = scratch, .source_id = source_id }, Context.consume);
+}
+
+const BatchDecoder = struct {
+    io: std.Io,
+    private: [:0]const u16,
+    exe: [:0]const u16,
+    digest: [32]u8,
+    scratch: std.Io.Dir,
+    work_path: []const u8,
+    cancel: Cancel,
+    report: *Report,
+    started_ms: ?u64 = null,
+
+    fn adapter(self: *BatchDecoder) formats.NativeDecoder {
+        return .{ .context = self, .decode = decode };
+    }
+
+    fn decode(raw: *anyopaque, allocator: std.mem.Allocator, name: []const u8, bytes: []const u8) anyerror![]u8 {
+        const self: *BatchDecoder = @ptrCast(@alignCast(raw));
+        try self.cancel.check();
+        if (!formats.isNativeImagePath(name) or bytes.len == 0 or bytes.len > formats.max_image_bytes) return error.InvalidFormat;
+        const now = GetTickCount64();
+        if (self.started_ms == null) self.started_ms = now;
+        const elapsed = now -| self.started_ms.?;
+        if (elapsed >= 60_000) return error.Timeout;
+        const timeout_ns = (60_000 - elapsed) * std.time.ns_per_ms;
+        // No archive-provided name reaches the filesystem or command line.
+        const leaf = "native-decode.input";
+        var path_buf: [4096]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buf, "{s}\\\\{s}", .{ self.work_path, leaf });
+        const file = try self.scratch.createFile(self.io, leaf, .{ .exclusive = true });
+        const Copy = struct {
+            allocator: std.mem.Allocator,
+            packet: ?[]u8 = null,
+            fn consume(context: *@This(), packet: []u8) !void {
+                context.packet = try context.allocator.dupe(u8, packet);
+            }
+        };
+        var copy: Copy = .{ .allocator = allocator };
+        errdefer if (copy.packet) |packet| allocator.free(packet);
+        const outcome: anyerror!void = blk: {
+            const written = file.writeStreamingAll(self.io, bytes);
+            file.close(self.io);
+            written catch |err| break :blk err;
+            withNativePacket(self.io, self.private, self.exe, self.digest, path, std.ascii.endsWithIgnoreCase(name, ".webp"), timeout_ns, &copy, Copy.consume) catch |err| break :blk err;
+        };
+        self.scratch.deleteFile(self.io, leaf) catch |err| {
+            self.report.cleanup = err;
+            return error.CleanupFailed;
+        };
+        try outcome;
+        try self.cancel.check();
+        return copy.packet orelse error.InvalidFormat;
+    }
+};
 
 fn leafName(path: []const u8) []const u8 {
     return if (std.mem.lastIndexOfAny(u8, path, "\\/")) |sep| path[sep + 1 ..] else path;
@@ -212,7 +278,8 @@ pub fn runArchive(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe
                 // failures also must not trigger a second expensive decode attempt.
                 if (!shouldFallbackZipConvert(extract_err, had_owned_root, stat.size)) break :inner extract_err;
                 used_converted = true;
-                _ = formats.convertZipToClassic(io, std.heap.page_allocator, archive, scratch, converted_id) catch |err| break :inner err;
+                var batch: BatchDecoder = .{ .io = io, .private = private, .exe = exe, .digest = digest, .scratch = scratch, .work_path = path, .cancel = cancel, .report = report };
+                _ = formats.convertZipWithDecoder(io, std.heap.page_allocator, archive, scratch, converted_id, batch.adapter()) catch |err| break :inner err;
             }
             cancel.check() catch |err| break :inner err;
             break :inner runReported(io, owner, private, exe, digest, extracted, resolved_id, cancel, report);
@@ -272,7 +339,8 @@ pub fn runDirectoryAuto(io: std.Io, owner: *runtime.Owner, private: [:0]const u1
         const scratch = std.Io.Dir.cwd().openDir(io, path, .{ .follow_symlinks = false }) catch |err| break :blk err;
         defer scratch.close(io);
         const result: anyerror!Result = inner: {
-            _ = formats.convertDirectoryToClassic(io, std.heap.page_allocator, source_dir, scratch, resolved_id) catch |err| break :inner err;
+            var batch: BatchDecoder = .{ .io = io, .private = private, .exe = exe, .digest = digest, .scratch = scratch, .work_path = path, .cancel = cancel, .report = report };
+            _ = formats.convertDirectoryWithDecoder(io, std.heap.page_allocator, source_dir, scratch, resolved_id, batch.adapter()) catch |err| break :inner err;
             cancel.check() catch |err| break :inner err;
             break :inner runReported(io, owner, private, exe, digest, extracted, resolved_id, cancel, report);
         };
