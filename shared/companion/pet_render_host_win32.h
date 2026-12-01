@@ -1,0 +1,17 @@
+#ifndef PULSE_PET_RENDER_HOST_WIN32_H
+#define PULSE_PET_RENDER_HOST_WIN32_H
+#include "pet_render_ipc.h"
+typedef struct pet_render_host pet_render_host;
+/* Invoke while the same executable is pinned and independently verified.
+ * The host never loads the GPU driver. */
+pet_render_host *pet_render_host_open(const wchar_t *image,wchar_t *env,const wchar_t *cwd);
+void pet_render_host_close(pet_render_host **host);
+typedef struct {
+    pet_render_host *host;
+    HANDLE mapping,inherit[2];
+    unsigned slot;
+} pet_render_offer;
+int pet_render_host_offer(pet_render_host *host,pet_render_offer *offer,unsigned scale);
+int pet_render_host_register(pet_render_offer *offer,HANDLE child);
+void pet_render_offer_close(pet_render_offer *offer);
+#endif

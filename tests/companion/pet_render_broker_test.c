@@ -1,0 +1,125 @@
+/* Actual production broker executable mode and private supervisor
+ * registration. Missing Vulkan/D3D is a documented fallback, not PASS
+ * for hardware rendering. Run under the Windows Vulkan workflow. */
+#include "../../shared/companion/pet_render_host_win32.h"
+#include "../../shared/render/vulkan/interop_win32.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);exit(1);}}while(0)
+typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
+    ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
+static HANDLE arg_handle(const char *s){
+    char *end=NULL;unsigned long long n=strtoull(s,&end,10);
+    CHECK(n&&end&&!*end);return (HANDLE)(uintptr_t)n;
+}
+static int peer(HANDLE mapping,HANDLE wake,unsigned index){
+    pet_render_mailbox *m=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(*m));CHECK(m);
+    CHECK(m->magic==PET_RENDER_MAGIC&&m->width==PET_FRAME_WIDTH&&m->height==PET_FRAME_HEIGHT);
+    ULONGLONG start=GetTickCount64();LONG state;
+    while((state=pet_render_read(&m->state))==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)Sleep(5);
+    if(state==PET_RENDER_FAILED){UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);return 77;}
+    CHECK(state==PET_RENDER_IDLE);
+    HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dx);
+    D3DCreate create=(D3DCreate)(void *)GetProcAddress(dx,"D3D11CreateDevice");CHECK(create);
+    ID3D11Device *device=NULL;ID3D11DeviceContext *ctx=NULL;
+    CHECK(SUCCEEDED(create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        NULL,0,D3D11_SDK_VERSION,&device,NULL,&ctx))&&device&&ctx);
+    HANDLE texture=(HANDLE)(uintptr_t)InterlockedExchange64(&m->texture,0);CHECK(texture);
+    PulseDxPeerOutput output={0};
+    CHECK(pulse_dx_peer_open(&output,device,texture,m->adapter,PET_FRAME_WIDTH,PET_FRAME_HEIGHT)==S_OK);
+    CloseHandle(texture);
+    D3D11_TEXTURE2D_DESC td={0};
+    td.Width=PET_FRAME_WIDTH;td.Height=PET_FRAME_HEIGHT;td.MipLevels=1;td.ArraySize=1;
+    td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;td.SampleDesc.Count=1;
+    td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *read=NULL;CHECK(SUCCEEDED(device->lpVtbl->CreateTexture2D(device,&td,NULL,&read)));
+    for(unsigned pass=0;pass<2;pass++){
+        start=GetTickCount64();
+        while(pet_render_read(&m->state)!=PET_RENDER_IDLE&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(pet_render_read(&m->state)==PET_RENDER_IDLE);
+        uint8_t red=(uint8_t)(30u+index*50u),green=(uint8_t)(40u+pass*60u);
+        for(size_t i=0;i<sizeof(m->rgba);i+=4u){
+            m->rgba[i]=red;m->rgba[i+1]=green;m->rgba[i+2]=20;m->rgba[i+3]=255;
+        }
+        m->opacity=255;
+        CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_REQUEST,PET_RENDER_IDLE)==PET_RENDER_IDLE);
+        CHECK(SetEvent(wake));
+        start=GetTickCount64();
+        while(pet_render_read(&m->state)!=PET_RENDER_FRAME&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(pet_render_read(&m->state)==PET_RENDER_FRAME);
+        ID3D11Texture2D *image=NULL;HRESULT hr;
+        start=GetTickCount64();
+        while((hr=pulse_dx_peer_acquire(&output,&image))==WAIT_TIMEOUT&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(hr==S_OK&&image);
+        ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)read,(ID3D11Resource *)image);
+        CHECK(pulse_dx_peer_release(&output,ctx)==S_OK);
+        CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME)==PET_RENDER_FRAME);
+        CHECK(SetEvent(wake));
+        D3D11_MAPPED_SUBRESOURCE result={0};
+        CHECK(SUCCEEDED(ctx->lpVtbl->Map(ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&result)));
+        uint32_t expected=0xff000000u|((uint32_t)red<<16)|((uint32_t)green<<8)|20u;
+        for(unsigned y=0;y<PET_FRAME_HEIGHT;y++){
+            const uint32_t *row=(const uint32_t *)((const uint8_t *)result.pData+y*result.RowPitch);
+            for(unsigned x=0;x<PET_FRAME_WIDTH;x++)CHECK(row[x]==expected);
+        }
+        ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
+    }
+    CHECK(pulse_dx_peer_close(&output)==S_OK);
+    InterlockedExchange(&m->cancel,1);SetEvent(wake);
+    read->lpVtbl->Release(read);ctx->lpVtbl->Release(ctx);device->lpVtbl->Release(device);
+    FreeLibrary(dx);UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);
+    return 0;
+}
+int main(int argc,char **argv){
+    if(argc==4&&!strcmp(argv[1],"--render-broker"))
+        return pet_render_broker_run(arg_handle(argv[2]),arg_handle(argv[3]));
+    if(argc==5&&!strcmp(argv[1],"--peer"))
+        return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
+    CHECK(argc==1);
+    wchar_t exe[1024],cwd[1024],env[1040]=L"SystemRoot=";
+    DWORD n=GetModuleFileNameW(NULL,exe,1024);CHECK(n&&n<1024);
+    UINT root=GetWindowsDirectoryW(env+11,1024);CHECK(root&&root<1024);
+    CHECK(GetSystemDirectoryW(cwd,1024)<1024);env[11+root+1]=0;
+    pet_render_host *host=pet_render_host_open(exe,env,cwd);CHECK(host);
+    PROCESS_INFORMATION children[2]={{0},{0}};HANDLE jobs[2]={0};
+    unsigned launched=0,skipped=0;
+    for(unsigned i=0;i<2;i++){
+        pet_render_offer offer={0};
+        if(!pet_render_host_offer(host,&offer,100)){++skipped;continue;}
+        SIZE_T bytes=0;InitializeProcThreadAttributeList(NULL,2,0,&bytes);CHECK(bytes&&bytes<=65536u);
+        LPPROC_THREAD_ATTRIBUTE_LIST attrs=malloc(bytes);CHECK(attrs);
+        CHECK(InitializeProcThreadAttributeList(attrs,2,0,&bytes));
+        CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,offer.inherit,sizeof(offer.inherit),NULL,NULL));
+        jobs[i]=CreateJobObjectW(NULL,NULL);CHECK(jobs[i]);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit={0};
+        limit.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limit.BasicLimitInformation.ActiveProcessLimit=1;
+        CHECK(SetInformationJobObject(jobs[i],JobObjectExtendedLimitInformation,&limit,sizeof(limit)));
+        CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&jobs[i],sizeof(jobs[i]),NULL,NULL));
+        wchar_t cmd[1200];
+        int count=swprintf(cmd,1200,L"\"%ls\" --peer %llu %llu %u",exe,
+            (unsigned long long)(uintptr_t)offer.inherit[0],(unsigned long long)(uintptr_t)offer.inherit[1],i);
+        CHECK(count>0&&count<1200);
+        STARTUPINFOEXW si={0};si.StartupInfo.cb=sizeof(si);si.lpAttributeList=attrs;
+        CHECK(CreateProcessW(exe,cmd,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|
+            CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,env,cwd,&si.StartupInfo,&children[i]));
+        CHECK(pet_render_host_register(&offer,children[i].hProcess));
+        pet_render_offer_close(&offer);DeleteProcThreadAttributeList(attrs);free(attrs);
+        CHECK(ResumeThread(children[i].hThread)==1);CloseHandle(children[i].hThread);++launched;
+    }
+    unsigned completed=0;
+    for(unsigned i=0;i<2;i++)if(children[i].hProcess){
+        DWORD exit_code=1;
+        CHECK(WaitForSingleObject(children[i].hProcess,30000)==WAIT_OBJECT_0);
+        CHECK(GetExitCodeProcess(children[i].hProcess,&exit_code)&&(exit_code==0||exit_code==77));
+        if(exit_code==0)++completed;else ++skipped;
+        CloseHandle(children[i].hProcess);CloseHandle(jobs[i]);
+    }
+    pet_render_host_close(&host);CHECK(!host);
+    CHECK(completed+skipped==2u&&launched<=2u);
+    if(completed==2)puts("PASS: production broker, two real clients, independent frame pixels and retirement");
+    else printf("SKIP: broker hardware/admission unavailable (completed=%u, skipped=%u)\n",completed,skipped);
+    return 0;
+}

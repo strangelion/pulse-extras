@@ -43,7 +43,7 @@ _PROFILES = {
         "zig build share-dev for the desktop executable and digest-bound Pulse adapter",
     ),
     "companion": _NATIVE_BUILD + (
-        "zig build companion-runtime-bridge -Doptimize=ReleaseSafe",
+        "zig build companion-runtime-bridge -Doptimize=ReleaseSafe -Dpet-vulkan=true",
         "zig build pet -Doptimize=ReleaseSafe -Dpet-vulkan=true",
     ),
 }

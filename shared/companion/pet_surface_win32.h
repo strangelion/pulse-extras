@@ -53,6 +53,8 @@ typedef struct {
     const pet_resources *resources;
 #ifdef PULSE_PET_VULKAN
     struct pet_vk *gpu;
+    void *render_mailbox; /* borrowed private mapped view */
+    HANDLE render_wake;
     BOOL gpu_active,gpu_disabled;
     uint8_t *rebuild_cell;
     ULONGLONG rebuild_deadline;

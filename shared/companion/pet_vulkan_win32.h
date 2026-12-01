@@ -3,8 +3,9 @@
 #ifndef PULSE_PET_VULKAN_WIN32_H
 #define PULSE_PET_VULKAN_WIN32_H
 #include "pet_surface_win32.h"
+#include "pet_render_ipc.h"
 typedef struct pet_vk pet_vk;
-pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height);
+pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbox *mailbox,HANDLE wake);
 int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsigned sy,
     const uint8_t *bgra,BYTE opacity);
 /* Rebuild the latest requested CPU fallback from an owned source cell.

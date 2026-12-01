@@ -6,6 +6,9 @@ on:
       - 'shared/render/policy.h'
       - 'shared/render/liquid_win32.h'
       - 'shared/companion/pet_vulkan_win32.*'
+      - 'shared/companion/pet_render_*'
+      - 'tests/companion/pet_render_broker_test.c'
+      - 'shared/companion/pet_supervisor_win32.*'
       - 'shared/companion/pet_surface_win32.*'
       - 'shared/companion/pet_demo_win32.c'
       - 'extensions/companion/build_support.zig'
@@ -23,6 +26,9 @@ on:
       - 'shared/render/policy.h'
       - 'shared/render/liquid_win32.h'
       - 'shared/companion/pet_vulkan_win32.*'
+      - 'shared/companion/pet_render_*'
+      - 'tests/companion/pet_render_broker_test.c'
+      - 'shared/companion/pet_supervisor_win32.*'
       - 'shared/companion/pet_surface_win32.*'
       - 'shared/companion/pet_demo_win32.c'
       - 'extensions/companion/build_support.zig'
@@ -77,6 +83,16 @@ jobs:
           python scripts/embed_vulkan_shader.py zig-out/vulkan/batch2d.spv zig-out/vulkan/generated/pulse_batch_spv.h
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig build pet -Doptimize=ReleaseSafe -Dpet-vulkan=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build companion-runtime-bridge -Doptimize=ReleaseSafe -Dpet-vulkan=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test managed render broker in separate processes
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu -DVK_NO_PROTOTYPES -Izig-out/vulkan-headers/include -Izig-out/vulkan/generated shared/render/vulkan/compute.c shared/render/vulkan/batch2d.c shared/render/vulkan/lens.c shared/render/vulkan/interop_win32.c shared/render/vulkan/session_win32.c shared/render/vulkan/present_win32.c shared/companion/pet_render_broker_win32.c shared/companion/pet_render_host_win32.c shared/process/job_win32.c tests/companion/pet_render_broker_test.c -luser32 -o zig-out/vulkan/pet-broker-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & zig-out/vulkan/pet-broker-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:

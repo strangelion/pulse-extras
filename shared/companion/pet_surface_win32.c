@@ -307,7 +307,7 @@ static pet_surface_result gpu_start(pet_surface *surface,const uint8_t *atlas,
     if(surface->gpu_disabled||surface->gpu||(style&WS_EX_TRANSPARENT))return PET_SURFACE_OK;
     surface->gpu_active=TRUE;
     if(window_style(surface->window,(style&~(LONG_PTR)WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP))
-        surface->gpu=pet_vk_open(surface->window,surface->width,surface->height);
+        surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake);
     if(!surface->gpu)return gpu_fallback(surface,TRUE);
     if(!SetWindowPos(surface->window,NULL,surface->frame_x,surface->frame_y,0,0,
        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||

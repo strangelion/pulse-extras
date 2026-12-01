@@ -84,6 +84,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, pet_target: std.Buil
         pet_root.addCSourceFiles(.{
             .files = &.{
                 "shared/companion/pet_vulkan_win32.c",
+                "shared/companion/pet_render_broker_win32.c",
                 "shared/render/vulkan/compute.c",
                 "shared/render/vulkan/batch2d.c",
                 "shared/render/vulkan/lens.c",
@@ -163,6 +164,10 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, pet_target: std.Buil
         .files = &.{ "shared/companion/pet_supervisor_win32.c", "shared/companion/pet_runtime_bridge_win32.c", "shared/companion/pet_private_root_win32.c", "shared/companion/pet_catalog_store_win32.c", "shared/companion/pet_market_http_win32.c", "shared/fs/private_root_win32.c", "shared/process/image_win32.c", "shared/process/job_win32.c", "shared/process/metrics_win32.c", "shared/network/https_win32.c" },
         .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
     });
+    if (pet_vulkan) {
+        runtime_root.addCMacro("PULSE_PET_BROKER", "1");
+        runtime_root.addCSourceFile(.{ .file = b.path("shared/companion/pet_render_host_win32.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    }
     runtime_root.linkSystemLibrary("psapi", .{});
     runtime_root.linkSystemLibrary("advapi32", .{});
     runtime_root.linkSystemLibrary("winhttp", .{});

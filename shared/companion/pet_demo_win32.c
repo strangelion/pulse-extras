@@ -8,6 +8,9 @@
 #include "pet_wardrobe_clock.h"
 #include "pet_gaze_policy.h"
 #include "pet_crash_watch_win32.h"
+#ifdef PULSE_PET_VULKAN
+#include "pet_render_ipc.h"
+#endif
 #include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,6 +422,10 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     pet_language language = PET_LANGUAGE_SYSTEM;
     int language_set = 0;
     HANDLE stop = NULL, state_map = NULL, state_event = NULL, ready_event = NULL;
+#ifdef PULSE_PET_VULKAN
+    HANDLE render_map=NULL,render_wake=NULL;
+    pet_render_mailbox *render_box=NULL;
+#endif
     int ready_sent = 0;
     const volatile LONG *state_slot = NULL;
     DWORD last_word = 0;
@@ -462,6 +469,15 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         pet_release(memory->resource_bridge, PET_RESOURCE_ARGV, 1);
         ExitProcess((UINT)watch_result);
     }
+#ifdef PULSE_PET_VULKAN
+    if(argc==4&&!wcscmp(argv[1],L"--render-broker")){
+        render_map=parse_inherited_handle(memory->resource_bridge,argv[2],NULL,NULL,NULL);
+        render_wake=parse_inherited_handle(memory->resource_bridge,argv[3],render_map,NULL,NULL);
+        if(render_map&&render_wake&&render_map!=render_wake)
+            rc=pet_render_broker_run(render_map,render_wake);
+        goto cleanup;
+    }
+#endif
     if (argc == 2 && wcscmp(argv[1], L"--pick-folder") == 0) {
         extern int pet_pick_folder(void);
         rc = pet_pick_folder();
@@ -502,6 +518,12 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             (state_event = parse_inherited_handle(memory->resource_bridge, argv[i + 1], stop, state_map, ready_event)) != NULL) ++i;
         else if (wcscmp(argv[i], L"--ready-event") == 0 && !ready_event && i + 1 < argc &&
             (ready_event = parse_inherited_handle(memory->resource_bridge, argv[i + 1], stop, state_map, state_event)) != NULL) ++i;
+#ifdef PULSE_PET_VULKAN
+        else if(!render_map&&!wcscmp(argv[i],L"--render-map")&&i+1<argc&&
+            (render_map=parse_inherited_handle(memory->resource_bridge,argv[i+1],stop,state_map,state_event)))++i;
+        else if(!render_wake&&!wcscmp(argv[i],L"--render-wake")&&i+1<argc&&
+            (render_wake=parse_inherited_handle(memory->resource_bridge,argv[i+1],render_map,stop,state_map)))++i;
+#endif
         else if (wcscmp(argv[i], L"--language") == 0 && !language_set && i + 1 < argc &&
             pet_language_parse(argv[i + 1], &language)) {
             language_set = 1;
@@ -756,6 +778,21 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     }
     idle.unavailable = unavailable_activities(&package, outfit);
     if (pet_surface_open_scaled(&surface, topmost, FALSE, scale) != PET_SURFACE_OK) goto cleanup;
+#ifdef PULSE_PET_VULKAN
+    if(render_map&&render_wake&&render_map!=render_wake&&render_map!=stop&&render_map!=state_map&&
+       render_map!=state_event&&render_map!=ready_event&&render_wake!=stop&&render_wake!=state_map&&
+       render_wake!=state_event&&render_wake!=ready_event&&pet_reserve(memory->resource_bridge,PET_RESOURCE_IPC,1)){
+        render_box=MapViewOfFile(render_map,FILE_MAP_WRITE,0,0,sizeof(*render_box));
+        if(!render_box)pet_release(memory->resource_bridge,PET_RESOURCE_IPC,1);
+        else if(render_box->magic==PET_RENDER_MAGIC){
+            if(smoke||stress_hidden||GetEnvironmentVariableW(L"PULSE_PET_CPU",NULL,0)){
+                InterlockedExchange(&render_box->cancel,1);SetEvent(render_wake);
+            }else{
+                surface.render_mailbox=render_box;surface.render_wake=render_wake;
+            }
+        }
+    }
+#endif
     if (smoke || stress_hidden || GetEnvironmentVariableW(L"PULSE_PET_CPU",NULL,0))
         pet_surface_disable_gpu(&surface);
     if (smoke) {
@@ -1293,6 +1330,20 @@ cleanup:
     close_ipc(memory->resource_bridge, stop);
     if (surface.window && GetCapture() == surface.window) ReleaseCapture();
     if (pet_surface_close(&surface) != PET_SURFACE_OK) rc = 1;
+#ifdef PULSE_PET_VULKAN
+    if(render_box){
+        if(render_box->magic==PET_RENDER_MAGIC){
+            InterlockedExchange(&render_box->cancel,1);
+            if(render_wake)SetEvent(render_wake);
+        }
+        if(UnmapViewOfFile(render_box))pet_release(memory->resource_bridge,PET_RESOURCE_IPC,1);
+        else pet_cleanup_failed(memory->resource_bridge,PET_RESOURCE_IPC);
+    }
+    if(render_wake&&render_wake!=render_map&&render_wake!=stop&&render_wake!=state_map&&render_wake!=state_event&&render_wake!=ready_event)
+        close_ipc(memory->resource_bridge,render_wake);
+    if(render_map&&render_map!=stop&&render_map!=state_map&&render_map!=state_event&&render_map!=ready_event)
+        close_ipc(memory->resource_bridge,render_map);
+#endif
     pet_free(memory, activity, activity_bytes);
     pet_free(memory, atlas, bytes);
     pet_package_close(memory, &package);

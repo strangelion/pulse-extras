@@ -1,4 +1,7 @@
 #include "pet_supervisor_win32.h"
+#ifdef PULSE_PET_BROKER
+#include "pet_render_host_win32.h"
+#endif
 #include "../process/image_win32.h"
 #include "../process/job_win32.h"
 #include "../process/metrics_win32.h"
@@ -156,7 +159,7 @@ done: ;
 }
 
 static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approved_exe,
-    const pet_child_options *options, const wchar_t *directory, const wchar_t *package_id, const wchar_t *expected_sha, const uint8_t *image_sha, pet_crash_monitor *monitor) {
+    const pet_child_options *options, const wchar_t *directory, const wchar_t *package_id, const wchar_t *expected_sha, const uint8_t *image_sha, pet_crash_monitor *monitor, pet_supervisor_group *group) {
     if (!owner || !options || options->scale < PET_MIN_SCALE ||
         options->scale > PET_MAX_SCALE ||
         (options->smoke && (options->remember || options->reduced || options->topmost)))
@@ -177,7 +180,13 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     pet_child_result result = PET_CHILD_OS_ERROR;
     HANDLE image = INVALID_HANDLE_VALUE, job = NULL, stop = NULL;
     HANDLE mapping = NULL, event = NULL, ready = NULL;
-    HANDLE inherited[4] = {0};
+    HANDLE inherited[6] = {0};
+    unsigned inherited_count=4;
+#ifdef PULSE_PET_BROKER
+    pet_render_offer render_offer={0};
+#else
+    (void)group;
+#endif
     volatile LONG *slot = NULL;
     LPPROC_THREAD_ATTRIBUTE_LIST attributes = NULL;
     BOOL initialized = FALSE;
@@ -217,6 +226,24 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!ready || !DuplicateHandle(GetCurrentProcess(), ready, GetCurrentProcess(),
         &inherited[3], EVENT_MODIFY_STATE, TRUE, 0)) goto cleanup;
+    wchar_t cwd[PATH_CAP], env[PATH_CAP + 16] = L"SystemRoot=";
+    UINT cwd_len = GetSystemDirectoryW(cwd, PATH_CAP);
+    UINT root_len = GetWindowsDirectoryW(env + 11, PATH_CAP);
+    if (!cwd_len || cwd_len >= PATH_CAP || !root_len || root_len >= PATH_CAP) goto cleanup;
+    env[11 + root_len + 1] = 0;
+#ifdef PULSE_PET_BROKER
+    if(group&&image_sha&&!options->smoke){
+        SIZE_T per=group->capture_crashes?2*PET_CHILD_COMMIT_LIMIT:PET_CHILD_COMMIT_LIMIT;
+        if(!group->render_attempted&&group->count<=(group->commit_budget-PET_CHILD_COMMIT_LIMIT)/per){
+            group->render_attempted=TRUE;
+            group->render_host=pet_render_host_open(approved_exe,env,cwd);
+        }
+        if(pet_render_host_offer(group->render_host,&render_offer,options->scale)){
+            inherited[4]=render_offer.inherit[0];inherited[5]=render_offer.inherit[1];
+            inherited_count=6;
+        }
+    }
+#endif
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(NULL, 2, 0, &bytes);
     if (!bytes || bytes > 65536) goto cleanup;
@@ -224,7 +251,7 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     if (!attributes || !InitializeProcThreadAttributeList(attributes, 2, 0, &bytes)) goto cleanup;
     initialized = TRUE;
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        inherited, sizeof(inherited), NULL, NULL) ||
+        inherited, inherited_count*sizeof(HANDLE), NULL, NULL) ||
         !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
         &job, sizeof(job), NULL, NULL)) {
         result = PET_CHILD_CONTAINMENT_FAILED; goto cleanup;
@@ -238,6 +265,14 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
         (unsigned long long)(uintptr_t)inherited[1], (unsigned long long)(uintptr_t)inherited[2],
         (unsigned long long)(uintptr_t)inherited[3]);
     if (written < 0 || (unsigned)written >= CMD_CAP) { result = PET_CHILD_INVALID; goto cleanup; }
+#ifdef PULSE_PET_BROKER
+    if(inherited_count==6){
+        int appended=swprintf(command+written,CMD_CAP-(unsigned)written,L" --render-map %llu --render-wake %llu",
+            (unsigned long long)(uintptr_t)inherited[4],(unsigned long long)(uintptr_t)inherited[5]);
+        if(appended<0||(unsigned)appended>=CMD_CAP-(unsigned)written)goto cleanup;
+        written+=appended;
+    }
+#endif
     if (directory) {
         size_t remaining = CMD_CAP - (unsigned)written;
         int appended = swprintf(command + written, remaining, L" --package \"%ls\" %ls", directory, package_id);
@@ -251,11 +286,6 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     }
     /* No inherited PATH, credentials or loader variables. Use system cwd;
      * the approved installation directory still must be trusted by caller. */
-    wchar_t cwd[PATH_CAP], env[PATH_CAP + 16] = L"SystemRoot=";
-    UINT cwd_len = GetSystemDirectoryW(cwd, PATH_CAP);
-    UINT root_len = GetWindowsDirectoryW(env + 11, PATH_CAP);
-    if (!cwd_len || cwd_len >= PATH_CAP || !root_len || root_len >= PATH_CAP) goto cleanup;
-    env[11 + root_len + 1] = 0;
     STARTUPINFOEXW startup = {0};
     startup.StartupInfo.cb = sizeof(startup);
     startup.lpAttributeList = attributes;
@@ -284,6 +314,9 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
      * debugger releases its own suspension as events are continued.
      * Normal unmonitored launches still require exactly one.
      * A renderer is not ready until the separate ready event is observed. */
+#ifdef PULSE_PET_BROKER
+    if(inherited_count==6)(void)pet_render_host_register(&render_offer,child.hProcess);
+#endif
     DWORD previous = ResumeThread(child.hThread);
     if (previous == (DWORD)-1) {
         result = PET_CHILD_CONTAINMENT_FAILED; goto cleanup;
@@ -324,6 +357,9 @@ cleanup: ;
     if (initialized) DeleteProcThreadAttributeList(attributes);
     free(attributes);
     for (unsigned i = 0; i < 4; ++i) if (inherited[i]) CloseHandle(inherited[i]);
+#ifdef PULSE_PET_BROKER
+    pet_render_offer_close(&render_offer);
+#endif
     if (slot) UnmapViewOfFile((const void *)slot);
     if (mapping) CloseHandle(mapping);
     if (event) CloseHandle(event);
@@ -344,7 +380,7 @@ pet_child_result pet_child_start(pet_supervisor *owner, const wchar_t *approved_
     if (owner->job || owner->process || owner->stop || owner->state_mapping ||
         owner->state_event || owner->state_slot || owner->ready_event) return PET_CHILD_BUSY;
     if (InterlockedCompareExchange(&live_owner, 1, 0) != 0) return PET_CHILD_BUSY;
-    pet_child_result result = start_child(owner, approved_exe, options, NULL, NULL, NULL, NULL, NULL);
+    pet_child_result result = start_child(owner, approved_exe, options, NULL, NULL, NULL, NULL, NULL, NULL);
     if (result != PET_CHILD_OK) {
         /* Preserve legacy last-resort cleanup semantics. Group callers use
          * start_child directly and retain ambiguous termination ownership. */
@@ -453,7 +489,8 @@ pet_child_result pet_group_admission(const pet_supervisor_group *group,
     if (group->count >= group->limit) return PET_CHILD_COUNT_LIMIT;
     if (group->count >= PET_GROUP_MAX) return PET_CHILD_STORAGE_LIMIT;
     SIZE_T per_instance = group->capture_crashes ? 2 * PET_CHILD_COMMIT_LIMIT : PET_CHILD_COMMIT_LIMIT;
-    if (group->count >= group->commit_budget / per_instance) return PET_CHILD_BUDGET_LIMIT;
+    SIZE_T available=group->commit_budget-(group->render_host?PET_CHILD_COMMIT_LIMIT:0);
+    if (group->count >= available / per_instance) return PET_CHILD_BUDGET_LIMIT;
     /* This is a conservative launch guard, not a reservation or guarantee.
      * Other processes can change available memory immediately afterward. */
     const uint64_t need = PET_GROUP_MEMORY_HEADROOM + per_instance;
@@ -482,7 +519,7 @@ static pet_child_result group_start(pet_supervisor_group *group, const wchar_t *
         slot->id = group->next_id++;
         ++group->count;
         pet_child_result result = start_child(&slot->child, approved_exe, options, directory, package_id, expected_sha, image_sha,
-            group->capture_crashes ? &group->monitors[i] : NULL);
+            group->capture_crashes ? &group->monitors[i] : NULL, group);
         if (result != PET_CHILD_OK && !slot->child.process) {
             *slot = (pet_group_slot){0};
             --group->count;
@@ -625,12 +662,21 @@ pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD 
     release_child(&slot->child);
     *slot = (pet_group_slot){0};
     --group->count;
+#ifdef PULSE_PET_BROKER
+    if(!group->count&&group->render_host){
+        pet_render_host_close(&group->render_host);
+        group->render_attempted=FALSE;
+    }
+#endif
     return PET_CHILD_OK;
 }
 
 pet_child_result pet_group_close(pet_supervisor_group *group) {
     if (!group || group != active_group) return PET_CHILD_INVALID;
     if (group->count) return PET_CHILD_BUSY;
+#ifdef PULSE_PET_BROKER
+    pet_render_host_close(&group->render_host);
+#endif
     active_group = NULL;
     memset(group, 0, sizeof(*group));
     InterlockedExchange(&live_owner, 0);

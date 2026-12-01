@@ -282,7 +282,7 @@ def build(items: list[dict], output: Path, sdk: Path, *, candidate: bool = False
     entry_flags = []
     if any(package.PRODUCTS[item["product"]]["build_profile"] == "companion" for item in items):
         run("zig", "build", "pet", "-Dpet-vulkan=true", *flags)
-        run("zig", "build", "companion-runtime-bridge", *flags)
+        run("zig", "build", "companion-runtime-bridge", "-Dpet-vulkan=true", *flags)
         helper = common.sha256(prefix / "bin/pulse-pet.exe", common.FILE_MAX)
         runtime = common.sha256(prefix / "bin/pulse_companion_runtime.dll", common.FILE_MAX)
         entry_flags.extend(["-Dcompanion-helper-sha256=" + helper,

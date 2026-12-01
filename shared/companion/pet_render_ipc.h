@@ -1,0 +1,38 @@
+/* Private, fixed-size transport. Only the supervisor and broker share
+ * the registration block; a pet sees only its own mailbox and wake event.
+ * No named objects, PIDs, paths, or client-supplied pointers. */
+#ifndef PULSE_PET_RENDER_IPC_H
+#define PULSE_PET_RENDER_IPC_H
+#include "pet_surface_win32.h"
+#define PET_RENDER_SLOTS 4u
+#define PET_RENDER_MAGIC UINT32_C(0x31524750)
+enum { PET_RENDER_FREE=0, PET_RENDER_REGISTERED=1 };
+enum { PET_RENDER_WAIT=0,PET_RENDER_IDLE=1,PET_RENDER_REQUEST=2,
+    PET_RENDER_BUSY=3,PET_RENDER_FRAME=4,PET_RENDER_ACK=5,PET_RENDER_FAILED=6 };
+typedef struct {
+    volatile LONG state;
+    uint32_t reserved;
+    uint64_t mapping,process;
+} pet_render_registration;
+typedef struct {
+    uint32_t magic,version;
+    volatile LONG shutdown,availability;
+    pet_render_registration slots[PET_RENDER_SLOTS];
+} pet_render_control;
+typedef struct {
+    volatile LONG state,cancel;
+    uint32_t magic,width,height,opacity;
+    LUID adapter;
+    volatile LONG64 texture;
+    uint8_t rgba[PET_FRAME_BYTES];
+} pet_render_mailbox;
+_Static_assert(offsetof(pet_render_mailbox,texture)%8==0,"atomic texture handle");
+static inline LONG pet_render_read(volatile LONG *value){
+    return InterlockedCompareExchange(value,0,0);
+}
+static inline BOOL pet_render_size(unsigned w,unsigned h){
+    return w>=PET_FRAME_WIDTH/2&&w<=PET_FRAME_WIDTH*2&&
+        h>=PET_FRAME_HEIGHT/2&&h<=PET_FRAME_HEIGHT*2;
+}
+int pet_render_broker_run(HANDLE mapping,HANDLE wake);
+#endif
