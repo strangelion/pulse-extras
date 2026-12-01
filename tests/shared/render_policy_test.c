@@ -1,12 +1,27 @@
 #define COBJMACROS
 #include <stdio.h>
 #include "../../shared/render/policy.h"
+#include "../../shared/render/sprite.h"
+#include <string.h>
 #ifdef _WIN32
 #include "../../shared/render/probe_win32.h"
 #include "../../shared/render/gpu_smoke_win32.h"
 #endif
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void) {
+    /* Odd-width, unaligned region: alpha SIMD must not change RGB or
+     * adjacent output, and premultiplication must match the scalar path. */
+    uint8_t source[8*3*4],dest[7*2*4+2],reference[sizeof(dest)];
+    for(unsigned i=0;i<sizeof(source);i++)source[i]=(uint8_t)(i*37u+11u);
+    memset(dest,0x5a,sizeof(dest));memcpy(reference,dest,sizeof(dest));
+    for(unsigned y=0;y<2;y++)for(unsigned x=0;x<7;x++)
+        reference[1+(y*7+x)*4+3]=source[((y+1)*8+x+1)*4+3];
+    CHECK(pulse_sprite_alpha(source,sizeof(source),8,3,1,1,7,2,dest+1,sizeof(dest)-2,7,2));
+    CHECK(!memcmp(dest,reference,sizeof(dest)));
+    for(unsigned y=0;y<2;y++)for(unsigned x=0;x<7;x++)
+        pulse_sprite_pixel(source+((y+1)*8+x+1)*4,reference+1+(y*7+x)*4);
+    CHECK(pulse_sprite_rgba_to_bgra(source,sizeof(source),8,3,1,1,7,2,dest+1,sizeof(dest)-2,7,2));
+    CHECK(!memcmp(dest,reference,sizeof(dest)));
     CHECK(pulse_render_interval(0)==16&&pulse_render_interval(60)==16);
     CHECK(pulse_render_interval(120)==10&&pulse_render_interval(30)==33);
     PulseRenderRequest r={0};

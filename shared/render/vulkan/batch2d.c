@@ -49,7 +49,13 @@ int pulse_batch_atlas_rgba(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah
     for(uint32_t y=0;y<r.h;y++){
         const uint8_t *line=src+((size_t)(sy+y)*stride+sx)*4u;
         uint32_t *dst=atlas+(size_t)(r.y+y)*aw+r.x;
-        for(uint32_t x=0;x<r.w;x++){
+        uint32_t x=0;
+#ifdef PULSE_RENDER_SPRITE_HAS_SSE2
+        /* SSE2 is little-endian: packed BGRA bytes equal the uint32_t
+         * encoding below. The scalar path remains endian-independent. */
+        for(;x+4u<=r.w;x+=4u)pulse_sprite_pixels4(line+x*4u,(uint8_t *)(dst+x));
+#endif
+        for(;x<r.w;x++){
             uint8_t p[4];pulse_sprite_pixel(line+x*4u,p);
             dst[x]=(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
         }

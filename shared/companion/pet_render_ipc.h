@@ -36,11 +36,22 @@ typedef struct {
 } pet_render_mailbox;
 _Static_assert(offsetof(pet_render_mailbox,texture)%8==0,"atomic texture handle");
 static inline LONG pet_render_read(volatile LONG *value){
+    /* Read-only acquire, not a locked RMW on each mailbox cache line.
+     * Publishers still use InterlockedExchange/CAS. */
+#if defined(__clang__) || defined(__GNUC__)
+    return __atomic_load_n(value,__ATOMIC_ACQUIRE);
+#else
     return InterlockedCompareExchange(value,0,0);
+#endif
 }
 static inline BOOL pet_render_size(unsigned w,unsigned h){
     return w>=PET_FRAME_WIDTH/2&&w<=PET_FRAME_WIDTH*2&&
         h>=PET_FRAME_HEIGHT/2&&h<=PET_FRAME_HEIGHT*2;
+}
+/* One bit per registration. A snapshot is advisory: submission still
+ * rechecks process, cancellation, state and bridge before acquiring it. */
+static inline uint64_t pet_render_slot_bit(unsigned slot){
+    return slot<PET_RENDER_SLOTS?UINT64_C(1)<<slot:0;
 }
 /* Advance only on successful submission, past the final selected slot.
  * Wakeups, fence polls and empty batches do not consume a turn. */

@@ -135,6 +135,13 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    CHECK(pet_render_slot_bit(0)==UINT64_C(1));
+    CHECK(pet_render_slot_bit(62)==(UINT64_C(1)<<62));
+    CHECK(!pet_render_slot_bit(63)&&!pet_render_slot_bit(64));
+    volatile LONG mailbox_state=PET_RENDER_IDLE;
+    CHECK(pet_render_read(&mailbox_state)==PET_RENDER_IDLE);
+    InterlockedExchange(&mailbox_state,PET_RENDER_REQUEST);
+    CHECK(pet_render_read(&mailbox_state)==PET_RENDER_REQUEST);
     pet_render_control *registrations=calloc(1,sizeof(*registrations));CHECK(registrations);
     CHECK(pet_render_free_slot(registrations)==0);
     CHECK(pet_render_registrations_empty(registrations));

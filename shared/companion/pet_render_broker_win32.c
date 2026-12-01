@@ -150,16 +150,7 @@ static int batch_owns(const BrokerBatch *b,unsigned slot){
 }
 /* One short wait per partial batch. Do not wait for a full batch or
  * stall a single active client. No timer or polling while idle. */
-static int batch_collect(BrokerBatch *b,BrokerSlot *slots){
-    unsigned requests=0,eligible=0;
-    for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
-        BrokerSlot *s=&slots[i];
-        if(!s->box||s->failed||!s->output.group||pet_render_read(&s->box->cancel)||
-           s->output.bridge.state!=PULSE_VK_DX_READY)continue;
-        LONG state=pet_render_read(&s->box->state);
-        if(state==PET_RENDER_REQUEST)++requests;
-        if(state==PET_RENDER_IDLE||state==PET_RENDER_REQUEST)++eligible;
-    }
+static int batch_collect(BrokerBatch *b,unsigned requests,unsigned eligible){
     if(!requests){b->collecting=0;return 0;}
     if(requests<BATCH_LIMIT&&eligible>1&&!b->collecting){
         b->collecting=1;return 1;
@@ -168,9 +159,10 @@ static int batch_collect(BrokerBatch *b,BrokerSlot *slots){
 }
 /* No compute or crop transfer may still reference the scene. Drop the
  * cache metadata whenever the underlying atlas buffer is replaced. */
-static void batch_expand(BrokerBatch *b,BrokerSlot *slots,PulseVkDxDevice *g){
+static void batch_expand(BrokerBatch *b,BrokerSlot *slots,PulseVkDxDevice *g,uint64_t requests){
     if(b->phase||!b->scene.group||b->scene.width>=PET_FRAME_WIDTH*4u)return;
     for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+        if(!(requests&pet_render_slot_bit(i)))continue;
         BrokerSlot *s=&slots[i];
         if(!s->box||s->failed||!s->output.group||pet_render_read(&s->box->cancel)||
            pet_render_read(&s->box->state)!=PET_RENDER_REQUEST)continue;
@@ -185,12 +177,13 @@ static void batch_expand(BrokerBatch *b,BrokerSlot *slots,PulseVkDxDevice *g){
     }
 }
 
-static unsigned batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
+static unsigned batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor,uint64_t requests){
     PulseBatchItem items[BATCH_LIMIT];uint32_t pinned=0;
     b->count=0;b->width=0;b->height=0;b->transfers=0;
     uint32_t row_x=0,row_y=0,row_h=0;
     for(unsigned i=0;i<PET_RENDER_SLOTS&&b->count<BATCH_LIMIT;i++){
         unsigned index=(cursor+i)%PET_RENDER_SLOTS;
+        if(!(requests&pet_render_slot_bit(index)))continue;
         BrokerSlot *s=&slots[index];pet_render_mailbox *box=s->box;
         if(!box||s->failed||!s->output.group||pet_render_read(&box->cancel)||
            WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT||
@@ -306,6 +299,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
     for(;;){
         batch_poll(batch,slots);
         HANDLE waits[PET_RENDER_SLOTS+1]={wake};DWORD nwait=1,delay=batch->phase?8u:INFINITE;
+        uint64_t requests=0;unsigned request_count=0,eligible=0;
         for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
             BrokerSlot *s=&slots[i];pet_render_registration *reg=&control->slots[i];
             if(pet_render_read(&reg->state)!=PET_RENDER_REGISTERED)continue;
@@ -351,13 +345,22 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             }else if(state!=PET_RENDER_IDLE&&state!=PET_RENDER_REQUEST&&state!=PET_RENDER_FRAME){
                 fail_slot(s);delay=0;
             }
+            /* Reuse lifecycle observations for a compact readiness mask.
+             * Requests published after this snapshot signal the wake event. */
+            if(!batch->phase&&!s->failed&&!cancel&&s->output.group&&
+               s->output.bridge.state==PULSE_VK_DX_READY){
+                if(state==PET_RENDER_REQUEST){requests|=pet_render_slot_bit(i);++request_count;}
+                if(state==PET_RENDER_IDLE||state==PET_RENDER_REQUEST)++eligible;
+            }
         }
         if(!batch->phase&&ready&&!pet_render_read(&control->shutdown)){
-            if(batch_collect(batch,slots)){
+            if(batch_collect(batch,request_count,eligible)){
                 if(delay>2u)delay=2u;
             }else{
-                batch_expand(batch,slots,&group);
-                cursor=batch_submit(batch,slots,cursor);
+                if(requests){
+                    batch_expand(batch,slots,&group,requests);
+                    cursor=batch_submit(batch,slots,cursor,requests);
+                }
                 if(batch->phase&&delay>8u)delay=8u;
             }
         }

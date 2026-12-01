@@ -67,6 +67,18 @@ static inline void pulse_sprite_pixels4(const uint8_t *src,uint8_t *dst){
     for(unsigned i=0;i<4;i++)pulse_sprite_pixel(src+i*4u,dst+i*4u);
 #endif
 }
+/* Copy alpha lanes of four pixels without altering the hit-test DIB's
+ * RGB lanes. Unaligned rows and scalar tails are supported. */
+static inline void pulse_sprite_alpha4(const uint8_t *src,uint8_t *dst){
+#ifdef PULSE_RENDER_SPRITE_HAS_SSE2
+    const __m128i mask=_mm_set1_epi32((int32_t)UINT32_C(0xff000000));
+    const __m128i a=_mm_loadu_si128((const __m128i *)(const void *)src);
+    const __m128i b=_mm_loadu_si128((const __m128i *)(const void *)dst);
+    _mm_storeu_si128((__m128i *)(void *)dst,_mm_or_si128(_mm_and_si128(a,mask),_mm_andnot_si128(mask,b)));
+#else
+    for(unsigned i=0;i<4;i++)dst[i*4u+3]=src[i*4u+3];
+#endif
+}
 /* Logical dimensions <=8192; destination <=1 MiPixel. Source stride
  * measured in pixels. Validate all byte ranges before writing anything. */
 static inline int pulse_sprite_buffers_valid(const uint8_t *src,size_t bytes,
@@ -90,9 +102,13 @@ static inline int pulse_sprite_alpha(const uint8_t *src,size_t bytes,
     if(!pulse_sprite_buffers_valid(src,bytes,stride,rows,sx,sy,sw,sh,dst,dst_bytes,dw,dh))return 0;
     const uint8_t *base=src+((size_t)sy*stride+sx)*4u;
     if(sw==dw&&sh==dh){
-        for(uint32_t y=0;y<dh;y++)
-            for(uint32_t x=0;x<dw;x++)
-                dst[((size_t)y*dw+x)*4u+3]=base[((size_t)y*stride+x)*4u+3];
+        for(uint32_t y=0;y<dh;y++){
+            const uint8_t *line=base+(size_t)y*stride*4u;
+            uint8_t *out=dst+(size_t)y*dw*4u;
+            uint32_t x=0;
+            for(;x+4u<=dw;x+=4u)pulse_sprite_alpha4(line+x*4u,out+x*4u);
+            for(;x<dw;x++)out[x*4u+3]=line[x*4u+3];
+        }
         return 1;
     }
     int64_t yc=pulse_sprite_axis_start(sh,dh),ys=pulse_sprite_axis_step(sh,dh);
