@@ -280,7 +280,7 @@ failed:
 }
 int pet_render_broker_run(HANDLE mapping,HANDLE wake){
     pet_render_control *control=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(*control));
-    if(!control||control->magic!=PET_RENDER_MAGIC||control->version!=1){
+    if(!control||control->magic!=PET_RENDER_MAGIC||control->version!=PET_RENDER_CONTROL_VERSION){
         if(control)UnmapViewOfFile(control);return 1;
     }
     BrokerSlot *slots=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,PET_RENDER_SLOTS*sizeof(*slots));
@@ -321,7 +321,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                    no foreign keyed mutex ownership. Batch fences retired.
                    A bind failure may request one texture-only generation. */
                 if(cancel==PET_RENDER_DOWNGRADE)reg->present_preference=PET_RENDER_TEXTURE;
-                if(!release_output(s)){delay=8;waits[nwait++]=s->process;continue;}
+                if(!release_output(s)){if(delay>8u)delay=8u;waits[nwait++]=s->process;continue;}
                 InterlockedExchange(&s->box->state,PET_RENDER_PAUSED);
                 waits[nwait++]=s->process;continue;
             }
@@ -330,6 +330,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 /* A live, cancelled consumer may still hold its texture.
                    Do not block unrelated slots or destroy ambiguous ownership. */
                 if(dead){ExitProcess(2);}
+                if(delay>8u)delay=8u;
                 waits[nwait++]=s->process;
                 continue;
             }
@@ -344,7 +345,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             }else if(state==PET_RENDER_ACK){
                 VkResult r=s->chain.owner?VK_SUCCESS:pulse_vk_present_poll(&s->output);
                 if(r==VK_SUCCESS)InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
-                else if(r==VK_NOT_READY)delay=8;
+                else if(r==VK_NOT_READY){if(delay>8u)delay=8u;}
                 else fail_slot(s);
             }else if(state!=PET_RENDER_IDLE&&state!=PET_RENDER_REQUEST&&state!=PET_RENDER_FRAME){
                 fail_slot(s);delay=0;

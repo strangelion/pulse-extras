@@ -4,7 +4,8 @@
 #ifndef PULSE_PET_RENDER_IPC_H
 #define PULSE_PET_RENDER_IPC_H
 #include "pet_surface_win32.h"
-#define PET_RENDER_SLOTS 31u
+#define PET_RENDER_SLOTS 63u
+#define PET_RENDER_CONTROL_VERSION 2u /* larger private registration block */
 #define PET_RENDER_BROKER_COMMIT_MIB 128u
 _Static_assert(PET_RENDER_SLOTS+1u<=MAXIMUM_WAIT_OBJECTS,"bounded broker wait set");
 #define PET_RENDER_MAGIC UINT32_C(0x31524750)

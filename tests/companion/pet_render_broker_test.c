@@ -135,6 +135,16 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    _Static_assert(PET_RENDER_SLOTS==63u,"broker registration capacity");
+    _Static_assert(PET_RENDER_SLOTS+1u==MAXIMUM_WAIT_OBJECTS,"wake plus all client handles");
+    _Static_assert(PET_RENDER_CONTROL_VERSION==2u,"private registration layout revision");
+    /* Exercise the full Windows wait-set size without requiring a GPU. */
+    HANDLE full_wait[PET_RENDER_SLOTS+1u]={0};
+    for(unsigned i=0;i<PET_RENDER_SLOTS+1u;i++){full_wait[i]=CreateEventW(NULL,TRUE,FALSE,NULL);CHECK(full_wait[i]);}
+    CHECK(WaitForMultipleObjects(PET_RENDER_SLOTS+1u,full_wait,FALSE,0)==WAIT_TIMEOUT);
+    CHECK(SetEvent(full_wait[PET_RENDER_SLOTS]));
+    CHECK(WaitForMultipleObjects(PET_RENDER_SLOTS+1u,full_wait,FALSE,0)==WAIT_OBJECT_0+PET_RENDER_SLOTS);
+    for(unsigned i=0;i<PET_RENDER_SLOTS+1u;i++)CHECK(CloseHandle(full_wait[i]));
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH,PET_FRAME_HEIGHT)==2);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH/2,PET_FRAME_HEIGHT/2)==2);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH+1,PET_FRAME_HEIGHT)==4);

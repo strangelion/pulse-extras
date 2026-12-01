@@ -32,7 +32,7 @@ pet_render_host *pet_render_host_open(const wchar_t *image,wchar_t *env,const wc
        !pulse_job_configure(h->job,1,128u*1024u*1024u,128u*1024u*1024u))goto done;
     h->control=MapViewOfFile(h->mapping,FILE_MAP_WRITE,0,0,sizeof(*h->control));
     if(!h->control)goto done;
-    h->control->magic=PET_RENDER_MAGIC;h->control->version=1;
+    h->control->magic=PET_RENDER_MAGIC;h->control->version=PET_RENDER_CONTROL_VERSION;
     if(!DuplicateHandle(GetCurrentProcess(),h->mapping,GetCurrentProcess(),&inherited[0],SECTION_MAP_READ|SECTION_MAP_WRITE,TRUE,0)||
        !DuplicateHandle(GetCurrentProcess(),h->wake,GetCurrentProcess(),&inherited[1],SYNCHRONIZE,TRUE,0))goto done;
     SIZE_T size=0;InitializeProcThreadAttributeList(NULL,2,0,&size);
