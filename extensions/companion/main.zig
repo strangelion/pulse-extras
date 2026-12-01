@@ -1135,7 +1135,7 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                 }
                 if (snapshot.count == 0) {
                     content.children[count] = if (snapshot.total == 0)
-                        emptyState("library.empty", "暂无本地素材", if (import_available) "支持导入 OpenPets / Shimeji 文件夹或 ZIP、GIF / PNG / APNG，或在在线市场查找桌宠。" else "可以先到在线市场浏览桌宠。")
+                        emptyState("library.empty", "暂无本地素材", if (import_available) "支持导入 OpenPets / Shimeji 文件夹或 ZIP、GIF / PNG / APNG / Classic WebP，或在在线市场查找桌宠。" else "可以先到在线市场浏览桌宠。")
                     else
                         emptyState("library.no-match", "没有匹配的素材", "调整搜索词或关闭「仅看收藏」后重试。");
                     count += 1;
@@ -3344,7 +3344,7 @@ fn pickerCompleted(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
 
 fn importFileFilters() [2]pickers.Filter {
     return .{
-        pickers.filter("桌宠压缩包与图像 (*.zip;*.gif;*.png;*.apng)", "*.zip;*.gif;*.png;*.apng"),
+        pickers.filter("桌宠压缩包与图像 (*.zip;*.gif;*.png;*.apng;*.webp)", "*.zip;*.gif;*.png;*.apng;*.webp"),
         pickers.filter("所有文件 (*.*)", "*.*"),
     };
 }
@@ -3366,7 +3366,7 @@ fn importDialogCommand(user: ?*anyopaque, dialog: u64, command: abi.StringView) 
             return;
         };
         const filters = importFileFilters();
-        const request = pickers.openFileRequest("选择桌宠 ZIP、GIF、PNG 或 APNG 文件", "选择", &filters);
+        const request = pickers.openFileRequest("选择桌宠 ZIP、GIF、PNG、APNG 或 Classic WebP 图集", "选择", &filters);
         break :blk open_files(table.context, &request, pickerCompleted, instance, &request_id);
     } else blk: {
         const pick = table.pick_folders orelse {
@@ -3433,7 +3433,7 @@ fn browseImportFile(instance: *Instance) void {
         if (picker.open_files) |open_files| {
             if (picker.cancel != null) {
                 const filters = importFileFilters();
-                const request = pickers.openFileRequest("选择桌宠 ZIP、GIF、PNG 或 APNG 文件", "选择", &filters);
+                const request = pickers.openFileRequest("选择桌宠 ZIP、GIF、PNG、APNG 或 Classic WebP 图集", "选择", &filters);
                 var id: u64 = 0;
                 const status = open_files(picker.context, &request, pickerCompleted, instance, &id);
                 if (status == abi.ok and id != 0) {
@@ -3773,7 +3773,7 @@ fn startLibrary(instance: *Instance, capture_query: bool) void {
     var id: u64 = 0;
     if (create(tasks.context, &descriptor, &id) == abi.ok and id != 0) {
         instance.task_id = id;
-        instance.library_status = if (instance.detail_request != null) "正在核对素材双摘要及详情" else if (instance.fallback_pick) (if (instance.fallback_pick_file) "正在使用 Windows 文件选择器（支持 ZIP / GIF / PNG / APNG，60 秒超时）" else "正在使用 Windows 文件夹选择器（60 秒超时）") else if (instance.recovery_scan) "正在进行只读恢复扫描" else if (instance.removal_request != null) "正在维护桌宠素材" else if (instance.import_request != null) "正在导入本地素材" else if (instance.preference_edit != null) "正在保存素材偏好" else "正在自动读取素材清单";
+        instance.library_status = if (instance.detail_request != null) "正在核对素材双摘要及详情" else if (instance.fallback_pick) (if (instance.fallback_pick_file) "正在使用 Windows 文件选择器（支持 ZIP / GIF / PNG / APNG / Classic WebP，60 秒超时）" else "正在使用 Windows 文件夹选择器（60 秒超时）") else if (instance.recovery_scan) "正在进行只读恢复扫描" else if (instance.removal_request != null) "正在维护桌宠素材" else if (instance.import_request != null) "正在导入本地素材" else if (instance.preference_edit != null) "正在保存素材偏好" else "正在自动读取素材清单";
         armTimer(instance);
         if (instance.timer == null) instance.library_status = "正在读取；宿主自动刷新不可用，可手动检查";
     } else {

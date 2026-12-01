@@ -86,7 +86,7 @@ pub fn runReported(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, ex
 }
 
 fn isDirectImagePath(path: []const u8) bool {
-    return std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".apng");
+    return std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".apng") or std.ascii.endsWithIgnoreCase(path, ".webp");
 }
 
 fn leafName(path: []const u8) []const u8 {

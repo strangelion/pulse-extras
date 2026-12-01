@@ -80,7 +80,9 @@ heap storage and allocation/resource failures propagate instead of silently
 retrying a different format.
 PNG inflate now streams into two scanline buffers rather than allocating a full inflated image; the RGBA output and existing dimension limits remain. APNG reuses the PNG decoder, with a bounded canvas and rectangle-only PREVIOUS backup.
 
-JPEG, standalone WebP selection, arbitrary executable/script pets and
+A standalone static 1536×1872 Classic V1 WebP atlas (including a single-image directory/ZIP conversion) can be staged byte-for-byte after strict RIFF/header preflight and the normal package admission path. This does not validate every compressed pixel or support arbitrary-sized or animated WebP. GIF PREVIOUS disposal now allocates and restores only the changed rectangle, and other disposal modes allocate no backup.
+
+JPEG, arbitrary-sized or animated standalone WebP, arbitrary executable/script pets and
 full Shimeji engine compatibility are not promised. See [runtime](openpets-spike.md).
 
 The 4564d23 candidate also adds the file picker command, fixes COM

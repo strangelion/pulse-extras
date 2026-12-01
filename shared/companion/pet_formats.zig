@@ -45,6 +45,7 @@ pub const FormatKind = enum {
     shimeji,
     gif,
     apng,
+    webp_atlas,
     png_atlas,
     png_frames,
     png_static,
@@ -816,9 +817,6 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
     defer allocator.free(canvas);
     @memset(canvas, 0);
 
-    const prev_backup = allocator.alloc(u8, canvas_bytes) catch return error.OutOfMemory;
-    defer allocator.free(prev_backup);
-
     var frames: std.ArrayListUnmanaged(Image) = .empty;
     errdefer {
         for (frames.items) |*f| f.deinit(allocator);
@@ -895,7 +893,17 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
         const indices = try decodeGifLzw(allocator, min_code, lzw_data.items, @as(usize, fw) * @as(usize, fh));
         defer allocator.free(indices);
 
-        if (disposal == 3) @memcpy(prev_backup, canvas);
+        // Save only the rectangle affected by a PREVIOUS disposal frame.
+        // Most GIF frames do not need any backup allocation.
+        const prev_backup = if (disposal == 3) allocator.alloc(u8, @as(usize, fw) * fh * 4) catch return error.OutOfMemory else null;
+        defer if (prev_backup) |buf| allocator.free(buf);
+        if (prev_backup) |buf| {
+            const row_bytes = @as(usize, fw) * 4;
+            for (0..fh) |row| {
+                const start_off = ((fy + row) * canvas_w + fx) * 4;
+                @memcpy(buf[row * row_bytes ..][0..row_bytes], canvas[start_off..][0..row_bytes]);
+            }
+        }
 
         const pass_starts = [_]usize{ 0, 4, 2, 1 };
         const pass_steps = [_]usize{ 8, 8, 4, 2 };
@@ -940,8 +948,12 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
                 const start_off = ((fy + row) * canvas_w + fx) * 4;
                 @memset(canvas[start_off..][0 .. @as(usize, fw) * 4], 0);
             }
-        } else if (disposal == 3) {
-            @memcpy(canvas, prev_backup);
+        } else if (prev_backup) |buf| {
+            const row_bytes = @as(usize, fw) * 4;
+            for (0..fh) |row| {
+                const start_off = ((fy + row) * canvas_w + fx) * 4;
+                @memcpy(canvas[start_off..][0..row_bytes], buf[row * row_bytes ..][0..row_bytes]);
+            }
         }
         transparent_index = null;
         disposal = 0;
@@ -1234,6 +1246,17 @@ fn convertBlobsToClassic(
 ) !FormatKind {
     if (!inventory.validSource(source_id) or blobs.len == 0) return error.InvalidFormat;
 
+    // A standalone Classic V1 WebP atlas already is the canonical encoded
+    // asset. Preserve its bytes instead of decoding and re-encoding it.
+    // General-size WebP and animated WebP require a separate decoder.
+    if (blobs.len == 1 and std.ascii.endsWithIgnoreCase(blobs[0].name, ".webp")) {
+        assets.preflightWebp(.v1, blobs[0].bytes) catch return error.UnsupportedFormat;
+        const meta = try formatClassicMetadata(allocator, source_id, source_id, "从 Classic V1 WebP 精灵图导入");
+        defer allocator.free(meta);
+        try writeClassicStage(io, scratch, meta, blobs[0].bytes);
+        return .webp_atlas;
+    }
+
     // APNG is detected by content as well as extension; do not silently
     // convert an animated PNG into its default static image.
     for (blobs) |blob| {
@@ -1462,7 +1485,7 @@ pub fn convertZipToClassic(
 
         if (name.len == 0 or name[name.len - 1] == '/') continue;
         if (isIgnoredArchiveEntry(name)) continue;
-        if (!std.ascii.endsWithIgnoreCase(name, ".png") and !std.ascii.endsWithIgnoreCase(name, ".gif") and !std.ascii.endsWithIgnoreCase(name, ".apng")) continue;
+        if (!std.ascii.endsWithIgnoreCase(name, ".png") and !std.ascii.endsWithIgnoreCase(name, ".gif") and !std.ascii.endsWithIgnoreCase(name, ".apng") and !std.ascii.endsWithIgnoreCase(name, ".webp")) continue;
         if (method != 0 and method != 8) continue;
         if (uncomp_size == 0 or uncomp_size > max_image_bytes or total_extracted + uncomp_size > max_source_bytes) continue;
         if (local_off + 30 > cd_off or readU32Le(raw, local_off) != 0x04034b50) return error.InvalidArchive;
@@ -1556,7 +1579,7 @@ fn collectDirImages(
         }
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.name, "._")) continue;
-        if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") and !std.ascii.endsWithIgnoreCase(entry.name, ".gif") and !std.ascii.endsWithIgnoreCase(entry.name, ".apng")) continue;
+        if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") and !std.ascii.endsWithIgnoreCase(entry.name, ".gif") and !std.ascii.endsWithIgnoreCase(entry.name, ".apng") and !std.ascii.endsWithIgnoreCase(entry.name, ".webp")) continue;
         const f = dir.openFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
         defer f.close(io);
         const st = f.stat(io) catch continue;
