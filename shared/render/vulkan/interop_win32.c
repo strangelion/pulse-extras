@@ -8,7 +8,10 @@ static const GUID dxgi_resource1_iid={0x30961379,0x4609,0x4a41,{0x99,0x8e,0x54,0
 static const GUID dxgi_mutex_iid={0x9d8e1289,0xd7b3,0x465f,{0x81,0x26,0x25,0x0e,0x34,0x9a,0xf8,0x5d}};
 _Static_assert(sizeof(LUID)==VK_LUID_SIZE,"DXGI / Vulkan LUID ABI");
 #define PULSE_VK_DX_HANDLE VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT
-#define PULSE_VK_DX_USAGE (VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+/* Imported D3D11 textures are only copied via transfer commands, never
+ * sampled or rendered to as Vulkan attachments. Keeping usage minimal
+ * improves compatibility across integrated, discrete and virtual drivers. */
+#define PULSE_VK_DX_USAGE (VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT)
 static int dimensions(uint32_t w,uint32_t h){
     return w&&h&&w<=2048&&h<=2048&&(uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS;
 }
@@ -45,8 +48,13 @@ VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D
         VkPhysicalDeviceIDProperties id={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
         VkPhysicalDeviceProperties2 p={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&id};
         properties(devices[i],&p);
-        if(p.properties.apiVersion<VK_API_VERSION_1_1||!id.deviceLUIDValid||id.deviceNodeMask!=1||
+        const VkPhysicalDeviceLimits *lim=&p.properties.limits;
+        int single_node=id.deviceNodeMask!=0&&(id.deviceNodeMask&(id.deviceNodeMask-1u))==0;
+        if(p.properties.apiVersion<VK_API_VERSION_1_1||!id.deviceLUIDValid||!single_node||
            memcmp(id.deviceLUID,&luid,VK_LUID_SIZE))continue;
+        if(lim->maxComputeWorkGroupInvocations<64u||lim->maxComputeWorkGroupSize[0]<8u||
+           lim->maxComputeWorkGroupSize[1]<8u||lim->maxPushConstantsSize<64u||
+           lim->maxComputeWorkGroupCount[0]<256u||lim->maxComputeWorkGroupCount[1]<256u)continue;
         uint32_t ne=0;r=extensions(devices[i],NULL,&ne,NULL);
         if(r!=VK_SUCCESS)return r;
         if(!ne||ne>4096)continue;
@@ -73,8 +81,13 @@ VkResult pulse_vk_dx_find(PFN_vkGetInstanceProcAddr get,VkInstance instance,ID3D
            result.imageFormatProperties.maxExtent.width<w||result.imageFormatProperties.maxExtent.height<h)continue;
         uint32_t count=0;families(devices[i],&count,NULL);if(!count||count>128)continue;
         VkQueueFamilyProperties q[128];families(devices[i],&count,q);
-        for(uint32_t j=0;j<count;j++)if(q[j].queueCount&&(q[j].queueFlags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))==(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT)){
-            *out=(PulseVkDxAdapter){devices[i],j};return VK_SUCCESS;
+        uint32_t best_family=UINT32_MAX,best_score=0;
+        for(uint32_t j=0;j<count;j++){
+            uint32_t score=pulse_render_vk_queue_score(q[j].queueFlags,q[j].queueCount);
+            if(score>best_score){best_score=score;best_family=j;}
+        }
+        if(best_family!=UINT32_MAX){
+            *out=(PulseVkDxAdapter){devices[i],best_family};return VK_SUCCESS;
         }
     }
     return VK_ERROR_FEATURE_NOT_PRESENT;

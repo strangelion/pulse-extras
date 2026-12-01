@@ -132,6 +132,7 @@ static inline int pulse_liquid_admitted(HWND w) {
 static inline int pulse_liquid_shaders(PulseLiquid *l,ID3D11Device *device) {
     if(l->failed)return 0;
     if(l->vs&&l->ps&&l->sampler&&l->constants)return 1;
+    if(!pulse_render_d3d_supports_lens((uint32_t)device->lpVtbl->GetFeatureLevel(device))){l->failed=1;return 0;}
     HMODULE dll=LoadLibraryExW(L"d3dcompiler_47.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     PulseShaderCompile compile=dll?(PulseShaderCompile)(void *)GetProcAddress(dll,"D3DCompile"):NULL;
     ID3D10Blob *vs=NULL,*ps=NULL;

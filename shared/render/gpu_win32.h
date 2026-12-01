@@ -22,6 +22,8 @@ typedef struct {
     ID3D11DeviceContext *context;
     DWORD thread;
     uint32_t refs,used,mip_supported;
+    D3D_FEATURE_LEVEL feature_level;
+    uint32_t is_warp;
     void *active; /* one immediate-context paint lease */
     PulseGpuIdle idle[PULSE_GPU_IDLE_SLOTS];
     uint32_t idle_bytes;
@@ -102,6 +104,21 @@ static inline PulseGpuPool *pulse_gpu_pool_retain(PulseGpuPool *p){
        FAILED(p->device->lpVtbl->GetDeviceRemovedReason(p->device)))return NULL;
     ++p->refs;return p;
 }
+static inline HRESULT pulse_gpu_try_d3d(ShelfD3DCreate create,D3D_DRIVER_TYPE driver,
+    ID3D11Device **device,D3D_FEATURE_LEVEL *level,ID3D11DeviceContext **context){
+    static const D3D_FEATURE_LEVEL levels[]={
+        D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,D3D_FEATURE_LEVEL_10_0,D3D_FEATURE_LEVEL_9_3
+    };
+    HRESULT hr=create(NULL,driver,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        levels,(UINT)(sizeof(levels)/sizeof(levels[0])),D3D11_SDK_VERSION,device,level,context);
+    if(hr==E_INVALIDARG){
+        /* Pre-11.1 runtimes reject D3D_FEATURE_LEVEL_11_1 with E_INVALIDARG. */
+        hr=create(NULL,driver,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            levels+1,(UINT)(sizeof(levels)/sizeof(levels[0])-1u),D3D11_SDK_VERSION,device,level,context);
+    }
+    return hr;
+}
 static inline PulseGpuPool *pulse_gpu_pool_create(void){
     PulseGpuPool *p=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*p));
     if(!p)return NULL;
@@ -110,8 +127,18 @@ static inline PulseGpuPool *pulse_gpu_pool_create(void){
     p->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!p->d3d||!p->dcomp)goto failed;
     ShelfD3DCreate create=(ShelfD3DCreate)(void *)GetProcAddress(p->d3d,"D3D11CreateDevice");
-    if(!create||FAILED(create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        NULL,0,D3D11_SDK_VERSION,&p->device,NULL,&p->context)))goto failed;
+    if(!create)goto failed;
+    HRESULT hr=pulse_gpu_try_d3d(create,D3D_DRIVER_TYPE_HARDWARE,&p->device,&p->feature_level,&p->context);
+    if(FAILED(hr)){
+        WCHAR warp_env[2]={0};
+        if(GetEnvironmentVariableW(L"PULSE_SHELF_WARP",warp_env,2)==1&&warp_env[0]==L'1'){
+            if(p->context){p->context->lpVtbl->Release(p->context);p->context=NULL;}
+            if(p->device){p->device->lpVtbl->Release(p->device);p->device=NULL;}
+            hr=pulse_gpu_try_d3d(create,D3D_DRIVER_TYPE_WARP,&p->device,&p->feature_level,&p->context);
+            if(SUCCEEDED(hr))p->is_warp=1;
+        }
+    }
+    if(FAILED(hr)||!p->device||!p->context)goto failed;
     UINT support=0;
     if(SUCCEEDED(p->device->lpVtbl->CheckFormatSupport(p->device,DXGI_FORMAT_B8G8R8A8_UNORM,&support)))
         p->mip_supported=(support&D3D11_FORMAT_SUPPORT_MIP_AUTOGEN)!=0;
@@ -252,7 +279,8 @@ static inline int pulse_gpu_begin_optics(ShelfGpu *g,int w,int h,int roundness,B
         }
         g->width=cw;g->height=ch;g->scale=q;
     }
-    (void)pulse_gpu_timing_start(&g->timing,g->device,g->context,g->timing_epoch);
+    if(pulse_render_d3d_supports_timing((uint32_t)g->pool->feature_level))
+        (void)pulse_gpu_timing_start(&g->timing,g->device,g->context,g->timing_epoch);
     if(pulse_liquid_enabled(g->presenter.window))
         (void)pulse_liquid_prepare(&g->liquid,g->presenter.window,g->device,g->context,w,h,roundness,quality,optics,
             g->budget.average_us>(g->interval_ms?g->interval_ms:16u)*800u||g->gpu_budget.average_us>(g->interval_ms?g->interval_ms:16u)*800u);

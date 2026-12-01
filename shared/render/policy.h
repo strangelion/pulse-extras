@@ -94,6 +94,74 @@ static inline uint32_t pulse_render_gpu_samples(uint32_t w,uint32_t h,uint32_t q
     while(q>1&&(w*q>2048||h*q>2048||(uint64_t)w*h*q*q>PULSE_RENDER_GPU_PIXELS))q/=2;
     return (uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS?q:0;
 }
+/* D3D11 feature-level capability checks: FL 9_x adapters cannot compile
+ * vs_4_0/ps_4_0 shaders or issue GPU timestamp disjoint queries. */
+static inline int pulse_render_d3d_supports_lens(uint32_t feature_level){
+    return feature_level>=0xa000u;
+}
+static inline int pulse_render_d3d_supports_timing(uint32_t feature_level){
+    return feature_level>=0xa000u;
+}
+/* Portable Vulkan memory/queue ranking (bit values match Vulkan 1.0+ spec).
+ * Supports discrete VRAM, UMA/ReBAR iGPUs, non-coherent ARM/mobile drivers,
+ * and software/virtual Vulkan implementations without DEVICE_LOCAL memory. */
+enum {
+    PULSE_VK_MEM_DEVICE_LOCAL=0,
+    PULSE_VK_MEM_HOST_UPLOAD=1,
+    PULSE_VK_MEM_HOST_READBACK=2
+};
+enum {
+    PULSE_VK_PROP_DEVICE_LOCAL=1u,
+    PULSE_VK_PROP_HOST_VISIBLE=2u,
+    PULSE_VK_PROP_HOST_COHERENT=4u,
+    PULSE_VK_PROP_HOST_CACHED=8u
+};
+static inline uint32_t pulse_render_vk_select_memory(uint32_t type_bits,const uint32_t *props,
+    uint32_t count,uint32_t mem_class,int *out_coherent){
+    if(out_coherent)*out_coherent=1;
+    if(!type_bits||!props||!count||count>32u)return UINT32_MAX;
+    uint32_t best=UINT32_MAX,best_score=0;
+    for(uint32_t i=0;i<count;i++){
+        if(!(type_bits&(1u<<i)))continue;
+        uint32_t p=props[i],score=0;
+        if(mem_class==PULSE_VK_MEM_DEVICE_LOCAL){
+            if((p&PULSE_VK_PROP_DEVICE_LOCAL)&&!(p&PULSE_VK_PROP_HOST_VISIBLE))score=4;
+            else if(p&PULSE_VK_PROP_DEVICE_LOCAL)score=3;
+            else if(p&PULSE_VK_PROP_HOST_COHERENT)score=2;
+            else score=1;
+        }else if(mem_class==PULSE_VK_MEM_HOST_UPLOAD){
+            if(!(p&PULSE_VK_PROP_HOST_VISIBLE))continue;
+            if((p&(PULSE_VK_PROP_DEVICE_LOCAL|PULSE_VK_PROP_HOST_COHERENT))==(PULSE_VK_PROP_DEVICE_LOCAL|PULSE_VK_PROP_HOST_COHERENT))score=4;
+            else if(p&PULSE_VK_PROP_HOST_COHERENT)score=3;
+            else if(p&PULSE_VK_PROP_DEVICE_LOCAL)score=2;
+            else score=1;
+        }else if(mem_class==PULSE_VK_MEM_HOST_READBACK){
+            if(!(p&PULSE_VK_PROP_HOST_VISIBLE))continue;
+            if((p&(PULSE_VK_PROP_HOST_CACHED|PULSE_VK_PROP_HOST_COHERENT))==(PULSE_VK_PROP_HOST_CACHED|PULSE_VK_PROP_HOST_COHERENT))score=4;
+            else if(p&PULSE_VK_PROP_HOST_CACHED)score=3;
+            else if(p&PULSE_VK_PROP_HOST_COHERENT)score=2;
+            else score=1;
+        }else return UINT32_MAX;
+        if(score>best_score){best_score=score;best=i;}
+    }
+    if(best!=UINT32_MAX&&out_coherent)*out_coherent=(props[best]&PULSE_VK_PROP_HOST_COHERENT)!=0;
+    return best;
+}
+/* Score Vulkan queue families for compute+transfer workloads.
+ * Bit 0 = GRAPHICS, Bit 1 = COMPUTE, Bit 2 = TRANSFER. In Vulkan 1.0+,
+ * every COMPUTE queue family implicitly supports TRANSFER operations. */
+static inline uint32_t pulse_render_vk_queue_score(uint32_t flags,uint32_t queue_count){
+    if(!queue_count||!(flags&2u))return 0;
+    if(flags&1u)return 3;
+    if(flags&4u)return 2;
+    return 1;
+}
+static inline uint64_t pulse_render_align_up(uint64_t value,uint64_t alignment){
+    if(alignment<=1u)return value;
+    uint64_t rem=value%alignment;
+    if(!rem)return value;
+    return value>UINT64_MAX-(alignment-rem)?UINT64_MAX:value+(alignment-rem);
+}
 /* Desktop-space integer rectangles; negative monitor origins are valid.
  * The optical margin is clipped to the actual display, not padded with
  * invented desktop pixels. Use int64 intermediate bounds. */
@@ -165,6 +233,17 @@ static inline void pulse_render_budget_note(PulseFrameBudget *b,uint64_t us,uint
 }
 static inline uint32_t pulse_render_budget_samples(PulseFrameBudget b,uint32_t requested){
     return b.cap&&b.cap<requested?b.cap:requested;
+}
+/* Adaptive CPU supersampling: avoid redundant 2x software rasterization
+ * on HiDPI (>=150%) displays or large surfaces in Auto mode, and step
+ * down gracefully under CPU frame-budget pressure on low-power CPUs. */
+static inline uint32_t pulse_render_cpu_samples_adaptive(uint32_t w,uint32_t h,uint32_t quality,uint32_t dpi,PulseFrameBudget budget) {
+    uint32_t q=pulse_render_cpu_samples(w,h,quality);
+    if(!q)return 0;
+    if(quality==0&&q>1&&(dpi>=144u||(uint64_t)w*h>512u*512u))q=1;
+    q=pulse_render_budget_samples(budget,q);
+    while(q>1&&!pulse_render_bitmap_fits(w,h,q))--q;
+    return pulse_render_bitmap_fits(w,h,q)?q:0;
 }
 #define PULSE_GPU_IDLE_BUDGET (8u*1024u*1024u)
 #define PULSE_GPU_IDLE_SLOTS 4u

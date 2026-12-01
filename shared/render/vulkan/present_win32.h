@@ -37,8 +37,9 @@ VkResult pulse_vk_present_close(PulseVkPresent *p);
 typedef struct {
     VkBuffer buffer;
     VkDeviceMemory memory;
-    VkDeviceSize bytes;
+    VkDeviceSize bytes,alloc_size;
     void *mapped;
+    uint32_t coherent;
 } PulseVkSceneBuffer;
 typedef struct {
     PulseVkDxDevice *group;

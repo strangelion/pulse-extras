@@ -122,7 +122,7 @@ static inline int pulse_d2d_format(PulseD2D *d,int font_height) {
         pulse_d2d_clear_text_cache(d);
         if(d->format){d->format->lpVtbl->Release(d->format);d->format=NULL;}
         if(FAILED(d->writer->lpVtbl->CreateTextFormat(d->writer,L"Segoe UI",NULL,DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)font_height,L"en-US",&d->format)))goto failed;
+            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)font_height,L"",&d->format)))goto failed;
         if(FAILED(d->format->lpVtbl->SetTextAlignment(d->format,DWRITE_TEXT_ALIGNMENT_CENTER))||
            FAILED(d->format->lpVtbl->SetParagraphAlignment(d->format,DWRITE_PARAGRAPH_ALIGNMENT_CENTER))||
            FAILED(d->format->lpVtbl->SetWordWrapping(d->format,DWRITE_WORD_WRAPPING_NO_WRAP)))goto failed;
@@ -307,7 +307,7 @@ static inline void pulse_d2d_sector(PulseD2D *d,float c,float r0,float r1,float 
 static inline int pulse_d2d_gpu_target(PulseD2D *d,IDXGISurface *surface) {
     if(d->target||!pulse_d2d_factories(d))return 0;
     D2D1_RENDER_TARGET_PROPERTIES props={0};
-    props.type=D2D1_RENDER_TARGET_TYPE_HARDWARE;
+    props.type=D2D1_RENDER_TARGET_TYPE_DEFAULT;
     props.pixelFormat.format=DXGI_FORMAT_B8G8R8A8_UNORM;
     props.pixelFormat.alphaMode=D2D1_ALPHA_MODE_PREMULTIPLIED;
     props.dpiX=96;props.dpiY=96;

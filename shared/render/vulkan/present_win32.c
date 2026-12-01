@@ -83,6 +83,15 @@ static int scene_owner(const PulseVkScene *s){
 static int scene_dims(uint32_t w,uint32_t h){
     return w&&h&&w<=2048u&&h<=2048u&&(uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS;
 }
+static VkResult flush_buffer(PulseVkDxDevice *g,const PulseVkSceneBuffer *b,VkDeviceSize size){
+    if(b->coherent||!size)return VK_SUCCESS;
+    if(!g->FlushMappedMemoryRanges)return VK_ERROR_FEATURE_NOT_PRESENT;
+    VkDeviceSize atom=g->non_coherent_atom_size>1?g->non_coherent_atom_size:1;
+    VkDeviceSize aligned=pulse_render_align_up(size,atom);
+    if(aligned>b->alloc_size)aligned=VK_WHOLE_SIZE;
+    VkMappedMemoryRange range={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=b->memory,.offset=0,.size=aligned};
+    return g->FlushMappedMemoryRanges(g->device,1,&range);
+}
 static VkResult scene_buffer(PulseVkScene *s,unsigned i,VkDeviceSize bytes,int upload,
     PFN_vkMapMemory map){
     PulseVkDxDevice *g=s->group;PulseVkSceneBuffer *b=&s->buffers[i];
@@ -94,19 +103,22 @@ static VkResult scene_buffer(PulseVkScene *s,unsigned i,VkDeviceSize bytes,int u
     VkMemoryRequirements req;g->GetBufferMemoryRequirements(g->device,b->buffer,&req);
     if(!req.size||g->reserved>PULSE_VK_SESSION_BUDGET||
        req.size>PULSE_VK_SESSION_BUDGET-g->reserved)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    VkMemoryPropertyFlags flags=upload?(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    uint32_t type=UINT32_MAX;
-    for(uint32_t j=0;j<g->memory.memoryTypeCount;j++)
-        if((req.memoryTypeBits&(1u<<j))&&(g->memory.memoryTypes[j].propertyFlags&flags)==flags){type=j;break;}
-    if(type==UINT32_MAX)return VK_ERROR_FEATURE_NOT_PRESENT;
+    uint32_t props[32]={0};
+    uint32_t count=g->memory.memoryTypeCount<=32u?g->memory.memoryTypeCount:32u;
+    for(uint32_t j=0;j<count;j++)props[j]=g->memory.memoryTypes[j].propertyFlags;
+    int coherent=1;
+    uint32_t type=pulse_render_vk_select_memory(req.memoryTypeBits,props,count,
+        upload?PULSE_VK_MEM_HOST_UPLOAD:PULSE_VK_MEM_DEVICE_LOCAL,&coherent);
+    if(type==UINT32_MAX||(upload&&!coherent&&!g->FlushMappedMemoryRanges))return VK_ERROR_FEATURE_NOT_PRESENT;
     VkMemoryAllocateInfo mi={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=req.size,.memoryTypeIndex=type};
     r=g->AllocateMemory(g->device,&mi,NULL,&b->memory);if(r!=VK_SUCCESS)return r;
+    b->alloc_size=req.size;b->coherent=(uint32_t)(coherent!=0);
     g->reserved+=req.size;s->reserved+=req.size;
     r=g->BindBufferMemory(g->device,b->buffer,b->memory,0);if(r!=VK_SUCCESS)return r;
     if(upload){
         r=map(g->device,b->memory,0,bytes,0,&b->mapped);if(r!=VK_SUCCESS)return r;
         memset(b->mapped,0,(size_t)bytes);
+        r=flush_buffer(g,b,bytes);if(r!=VK_SUCCESS)return r;
     }
     return VK_SUCCESS;
 }
@@ -167,8 +179,9 @@ VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
     if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
     if(s->failed)return VK_ERROR_DEVICE_LOST;
     if(s->phase)return VK_NOT_READY;
-    return pulse_batch_atlas_rgba(s->buffers[0].mapped,(size_t)s->aw*s->ah,s->aw,s->ah,
-        region,rgba,bytes,stride,rows,sx,sy)?VK_SUCCESS:VK_ERROR_INITIALIZATION_FAILED;
+    if(!pulse_batch_atlas_rgba(s->buffers[0].mapped,(size_t)s->aw*s->ah,s->aw,s->ah,
+        region,rgba,bytes,stride,rows,sx,sy))return VK_ERROR_INITIALIZATION_FAILED;
+    return flush_buffer(s->group,&s->buffers[0],s->buffers[0].bytes);
 }
 VkResult pulse_vk_scene_submit_extent(PulseVkScene *s,uint32_t w,uint32_t h,
     const PulseBatchItem *items,uint32_t count,uint32_t clear){
@@ -184,7 +197,11 @@ VkResult pulse_vk_scene_submit_extent(PulseVkScene *s,uint32_t w,uint32_t h,
     if(count)memmove(b[1].mapped,items,(size_t)count*sizeof(*items));
     uint32_t words=pulse_batch_build(cfg,b[1].mapped,b[2].mapped,s->bin_words,s->scratch,s->tiles);
     if(!words)return VK_ERROR_INITIALIZATION_FAILED;
-    VkResult r=pulse_vk_batch_submit(&s->batch,cfg,words,b[0].buffer,b[0].bytes,
+    VkResult r=flush_buffer(s->group,&b[1],(VkDeviceSize)(count?count:1u)*sizeof(PulseBatchItem));
+    if(r!=VK_SUCCESS){if(r==VK_ERROR_DEVICE_LOST)s->failed=1;return r;}
+    r=flush_buffer(s->group,&b[2],(VkDeviceSize)words*4u);
+    if(r!=VK_SUCCESS){if(r==VK_ERROR_DEVICE_LOST)s->failed=1;return r;}
+    r=pulse_vk_batch_submit(&s->batch,cfg,words,b[0].buffer,b[0].bytes,
         b[1].buffer,b[1].bytes,b[2].buffer,b[2].bytes,b[3].buffer,b[3].bytes);
     if(r==VK_SUCCESS)s->phase=1;
     else if(r==VK_ERROR_DEVICE_LOST)s->failed=1;

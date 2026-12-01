@@ -23,6 +23,7 @@ typedef struct {
     ID3D11Device *d3d;
     ID3D11DeviceContext *context;
     VkPhysicalDeviceMemoryProperties memory;
+    VkDeviceSize non_coherent_atom_size;
     PFN_vkDestroyInstance DestroyInstance;
     PFN_vkDestroyDevice DestroyDevice;
     PFN_vkGetDeviceProcAddr get;
@@ -32,6 +33,7 @@ typedef struct {
     PFN_vkAllocateMemory AllocateMemory;
     PFN_vkFreeMemory FreeMemory;
     PFN_vkBindBufferMemory BindBufferMemory;
+    PFN_vkFlushMappedMemoryRanges FlushMappedMemoryRanges;
 } PulseVkDxDevice;
 typedef enum {
     PULSE_VK_SESSION_IDLE=0,PULSE_VK_SESSION_PENDING=1,

@@ -23,8 +23,13 @@ VkResult pulse_vk_session_device_open(PulseVkDxDevice *g,ID3D11Device *d3d){
     PFN_vkGetInstanceProcAddr get=(PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(g->loader,"vkGetInstanceProcAddr");
     if(!get)goto failed;
     PFN_vkCreateInstance create=(PFN_vkCreateInstance)get(NULL,"vkCreateInstance");
+    PFN_vkEnumerateInstanceVersion enum_version=(PFN_vkEnumerateInstanceVersion)get(NULL,"vkEnumerateInstanceVersion");
     g->DestroyInstance=(PFN_vkDestroyInstance)(void *)GetProcAddress(g->loader,"vkDestroyInstance");
     if(!create||!g->DestroyInstance)goto failed;
+    if(enum_version){
+        uint32_t loader_version=0;
+        if(enum_version(&loader_version)!=VK_SUCCESS||loader_version<VK_API_VERSION_1_1)goto failed;
+    }else goto failed;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="Pulse render",.apiVersion=VK_API_VERSION_1_1};
     VkInstanceCreateInfo ii={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
     r=create(&ii,NULL,&g->instance);if(r!=VK_SUCCESS)goto failed;
@@ -33,10 +38,17 @@ VkResult pulse_vk_session_device_open(PulseVkDxDevice *g,ID3D11Device *d3d){
     g->physical=a.physical;g->family=a.family;
     PFN_vkCreateDevice create_device=(PFN_vkCreateDevice)get(g->instance,"vkCreateDevice");
     PFN_vkGetPhysicalDeviceMemoryProperties properties=(PFN_vkGetPhysicalDeviceMemoryProperties)get(g->instance,"vkGetPhysicalDeviceMemoryProperties");
+    PFN_vkGetPhysicalDeviceProperties device_props=(PFN_vkGetPhysicalDeviceProperties)get(g->instance,"vkGetPhysicalDeviceProperties");
     g->get=(PFN_vkGetDeviceProcAddr)get(g->instance,"vkGetDeviceProcAddr");
     g->DestroyDevice=(PFN_vkDestroyDevice)(void *)GetProcAddress(g->loader,"vkDestroyDevice");
     if(!create_device||!properties||!g->get||!g->DestroyDevice){r=VK_ERROR_INCOMPATIBLE_DRIVER;goto failed;}
     properties(g->physical,&g->memory);
+    g->non_coherent_atom_size=1;
+    if(device_props){
+        VkPhysicalDeviceProperties dp={0};
+        device_props(g->physical,&dp);
+        if(dp.limits.nonCoherentAtomSize>1)g->non_coherent_atom_size=dp.limits.nonCoherentAtomSize;
+    }
     float priority=1;
     const char *ext[]={VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME};
     VkDeviceQueueCreateInfo qi={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=g->family,.queueCount=1,.pQueuePriorities=&priority};
@@ -47,6 +59,7 @@ VkResult pulse_vk_session_device_open(PulseVkDxDevice *g,ID3D11Device *d3d){
     LOAD(CreateBuffer) LOAD(DestroyBuffer) LOAD(GetBufferMemoryRequirements)
     LOAD(AllocateMemory) LOAD(FreeMemory) LOAD(BindBufferMemory)
 #undef LOAD
+    g->FlushMappedMemoryRanges=(PFN_vkFlushMappedMemoryRanges)g->get(g->device,"vkFlushMappedMemoryRanges");
     PFN_vkGetDeviceQueue queue=(PFN_vkGetDeviceQueue)g->get(g->device,"vkGetDeviceQueue");
     if(!queue){r=VK_ERROR_INCOMPATIBLE_DRIVER;goto failed;}
     queue(g->device,g->family,0,&g->queue);
@@ -69,9 +82,10 @@ static VkResult allocate_buffer(PulseVkDxSession *s,unsigned index){
     VkResult r=g->CreateBuffer(g->device,&info,NULL,&s->buffers[index]);if(r!=VK_SUCCESS)return r;
     VkMemoryRequirements req;g->GetBufferMemoryRequirements(g->device,s->buffers[index],&req);
     if(!req.size||req.size>PULSE_VK_SESSION_BUDGET-g->reserved)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    uint32_t type=UINT32_MAX;
-    for(uint32_t i=0;i<g->memory.memoryTypeCount;i++)
-        if((req.memoryTypeBits&(1u<<i))&&(g->memory.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)){type=i;break;}
+    uint32_t props[32]={0};
+    uint32_t count=g->memory.memoryTypeCount<=32u?g->memory.memoryTypeCount:32u;
+    for(uint32_t i=0;i<count;i++)props[i]=g->memory.memoryTypes[i].propertyFlags;
+    uint32_t type=pulse_render_vk_select_memory(req.memoryTypeBits,props,count,PULSE_VK_MEM_DEVICE_LOCAL,NULL);
     if(type==UINT32_MAX)return VK_ERROR_FEATURE_NOT_PRESENT;
     VkMemoryAllocateInfo mi={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=req.size,.memoryTypeIndex=type};
     r=g->AllocateMemory(g->device,&mi,NULL,&s->memory[index]);if(r!=VK_SUCCESS)return r;

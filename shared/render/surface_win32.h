@@ -32,6 +32,8 @@ typedef struct {
     int alpha_width,alpha_height,alpha_valid;
     int gpu_disabled;
     PulseRenderStats stats;
+    PulseFrameBudget cpu_budget;
+    uint32_t cpu_quality_seen;
     PulseD2D d2d;
     ShelfGpu *gpu;
     PulseGpuPool *peer_pool; /* retained until first GPU creation or destruction */
@@ -42,7 +44,7 @@ typedef struct {
     HDC target,dc;
     int width,height,scale;
     PulseSurfaceCache *cache;
-    int saved,skip;
+    int saved,skip,allocated;
     LARGE_INTEGER started;
 } PulseSurfacePaint;
 static inline void pulse_surface_bitmap_dispose(PulseSurfaceBitmap *b) {
@@ -191,12 +193,17 @@ static inline HWND pulse_surface_create_cpu_replacement(HWND old,const WCHAR *ti
 static inline PulseSurfacePaint pulse_surface_begin_buffer_quality(HWND w,HDC target,int width,int height,uint32_t quality) {
     PulseSurfacePaint b={.target=target,.dc=target,.width=width,.height=height,.scale=1};
     if(width<=0||height<=0||width>4096||height>4096||!pulse_surface_cache_fits(width,height,1))return b;
-    int scale=(int)pulse_render_cpu_samples((uint32_t)width,(uint32_t)height,quality);
-    int cw=(width+63)&~63,ch=(height+63)&~63;
-    if(!pulse_surface_cache_fits(cw,ch,scale)){cw=width;ch=height;}
     PulseSurfaceCache *c=pulse_surface_cache_get(w);
     if(!c)return b;
     if(c->busy){pulse_render_inc(&c->stats.skipped);b.skip=1;return b;}
+    if(c->cpu_quality_seen!=quality+1u){
+        c->cpu_quality_seen=quality+1u;
+        pulse_render_budget_reset(&c->cpu_budget);
+    }
+    int scale=(int)pulse_render_cpu_samples_adaptive((uint32_t)width,(uint32_t)height,quality,GetDpiForWindow(w),c->cpu_budget);
+    if(!scale)return b;
+    int cw=(width+63)&~63,ch=(height+63)&~63;
+    if(!pulse_surface_cache_fits(cw,ch,scale)){cw=width;ch=height;}
     if(c->color.width<cw*scale||c->color.height<ch*scale||
        c->alpha.width<cw||c->alpha.height<ch||
        c->color.width!=c->alpha.width*scale||
@@ -208,6 +215,7 @@ static inline PulseSurfacePaint pulse_surface_begin_buffer_quality(HWND w,HDC ta
             pulse_render_inc(&c->stats.allocation_failures);
             pulse_surface_cache_reset(c);return b;
         }
+        b.allocated=1;
         pulse_render_inc(&c->stats.allocations);
         pulse_render_note_bytes(&c->stats,(uint32_t)((uint64_t)cw*ch*4u*(scale*scale+1u)));
     }
@@ -274,8 +282,12 @@ static inline void pulse_surface_apply_mask_stride(uint32_t *pixels,int width,in
             if(d>=last){row[x]|=0xff000000u;continue;}
             float coverage=0;
             for(int j=0;j<4;j++)coverage+=pulse_motion_unit((float)d+1.0f-edge[j]);
-            uint32_t a=(uint32_t)(coverage*63.75f+.5f),v=row[x];
-            uint32_t red=((v>>16)&255u)*a/255u,green=((v>>8)&255u)*a/255u,blue=(v&255u)*a/255u;
+            uint32_t a=(uint32_t)(coverage*63.75f+.5f);
+            if(!a){row[x]=0;continue;}
+            if(a>=255u){row[x]|=0xff000000u;continue;}
+            uint32_t v=row[x];
+            uint32_t rt=((v>>16)&255u)*a+128u,gt=((v>>8)&255u)*a+128u,bt=(v&255u)*a+128u;
+            uint32_t red=(rt+(rt>>8))>>8,green=(gt+(gt>>8))>>8,blue=(bt+(bt>>8))>>8;
             row[x]=(a<<24)|(red<<16)|(green<<8)|blue;
         }
     }
@@ -330,6 +342,7 @@ static inline void pulse_surface_release_buffer(PulseSurfacePaint *b) {
         if(elapsed<1000000000000.0)us=(uint64_t)elapsed;
     }
     pulse_render_note_time(&c->stats,us);
+    if(!b->allocated&&us)pulse_render_budget_note(&c->cpu_budget,us,16u);
     RestoreDC(b->dc,b->saved);c->busy=0;b->cache=NULL;b->dc=b->target;
     if(c->retired)pulse_surface_cache_free(c);
 }

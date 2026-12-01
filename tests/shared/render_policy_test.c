@@ -152,6 +152,46 @@ int main(void) {
     CHECK(s.bytes==500&&s.peak_bytes==1000);
     s.total_us=UINT64_MAX-1;pulse_render_note_time(&s,10);
     CHECK(s.total_us==UINT64_MAX);
+    /* Adaptive CPU supersampling for HiDPI, large surfaces, and CPU budget pressure */
+    PulseFrameBudget cpu_ok={0};pulse_render_budget_reset(&cpu_ok);
+    CHECK(pulse_render_cpu_samples_adaptive(220,42,0,96,cpu_ok)==2);
+    CHECK(pulse_render_cpu_samples_adaptive(220,42,0,144,cpu_ok)==1);
+    CHECK(pulse_render_cpu_samples_adaptive(220,42,3,144,cpu_ok)==2);
+    CHECK(pulse_render_cpu_samples_adaptive(600,600,0,96,cpu_ok)==1);
+    PulseFrameBudget cpu_slow={.cap=1};
+    CHECK(pulse_render_cpu_samples_adaptive(220,42,4,96,cpu_slow)==1);
+    /* D3D feature level capability checks */
+    CHECK(!pulse_render_d3d_supports_lens(0x9300u)&&pulse_render_d3d_supports_lens(0xa000u)&&pulse_render_d3d_supports_lens(0xb000u));
+    CHECK(!pulse_render_d3d_supports_timing(0x9300u)&&pulse_render_d3d_supports_timing(0xa000u));
+    /* Vulkan memory selection across discrete, UMA/ReBAR, non-coherent, and software adapters */
+    int coherent=0;
+    uint32_t discrete_props[3]={
+        PULSE_VK_PROP_DEVICE_LOCAL,
+        PULSE_VK_PROP_HOST_VISIBLE|PULSE_VK_PROP_HOST_COHERENT,
+        PULSE_VK_PROP_HOST_VISIBLE|PULSE_VK_PROP_HOST_COHERENT|PULSE_VK_PROP_HOST_CACHED
+    };
+    CHECK(pulse_render_vk_select_memory(7u,discrete_props,3,PULSE_VK_MEM_DEVICE_LOCAL,NULL)==0);
+    CHECK(pulse_render_vk_select_memory(7u,discrete_props,3,PULSE_VK_MEM_HOST_UPLOAD,&coherent)==1&&coherent==1);
+    CHECK(pulse_render_vk_select_memory(7u,discrete_props,3,PULSE_VK_MEM_HOST_READBACK,&coherent)==2&&coherent==1);
+    uint32_t uma_props[2]={
+        PULSE_VK_PROP_DEVICE_LOCAL|PULSE_VK_PROP_HOST_VISIBLE|PULSE_VK_PROP_HOST_COHERENT,
+        PULSE_VK_PROP_HOST_VISIBLE|PULSE_VK_PROP_HOST_COHERENT
+    };
+    CHECK(pulse_render_vk_select_memory(3u,uma_props,2,PULSE_VK_MEM_DEVICE_LOCAL,NULL)==0);
+    CHECK(pulse_render_vk_select_memory(3u,uma_props,2,PULSE_VK_MEM_HOST_UPLOAD,&coherent)==0&&coherent==1);
+    uint32_t noncoherent_props[1]={PULSE_VK_PROP_HOST_VISIBLE};
+    CHECK(pulse_render_vk_select_memory(1u,noncoherent_props,1,PULSE_VK_MEM_DEVICE_LOCAL,NULL)==0);
+    CHECK(pulse_render_vk_select_memory(1u,noncoherent_props,1,PULSE_VK_MEM_HOST_UPLOAD,&coherent)==0&&coherent==0);
+    CHECK(pulse_render_vk_select_memory(0u,noncoherent_props,1,PULSE_VK_MEM_HOST_UPLOAD,&coherent)==UINT32_MAX);
+    /* Vulkan queue scoring (graphics+compute > compute+transfer > compute-only; requires compute) */
+    CHECK(pulse_render_vk_queue_score(1u|2u|4u,1)==3);
+    CHECK(pulse_render_vk_queue_score(2u|4u,1)==2);
+    CHECK(pulse_render_vk_queue_score(2u,1)==1);
+    CHECK(pulse_render_vk_queue_score(1u|4u,1)==0);
+    CHECK(pulse_render_vk_queue_score(1u|2u,0)==0);
+    /* Alignment helper */
+    CHECK(pulse_render_align_up(0,64)==0&&pulse_render_align_up(1,64)==64&&pulse_render_align_up(64,64)==64&&pulse_render_align_up(65,64)==128);
+    CHECK(pulse_render_align_up(UINT64_MAX-2u,64)==UINT64_MAX);
 #ifdef _WIN32
     PulseRenderProbe p=pulse_render_probe();
     printf("render loaders: d2d=%u dwrite=%u d3d11=%u dcomp=%u vulkan=%u api=%u.%u.%u; device and interop not tested\n",
