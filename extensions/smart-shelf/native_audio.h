@@ -1,0 +1,92 @@
+/* Bounded Win32 Core Audio volume/mute helper for Smart Shelf Island.
+ * Uses only system-header-verified COM interfaces (IMMDeviceEnumerator +
+ * IAudioEndpointVolume) with local GUIDs; degrades cleanly when no audio
+ * endpoint or COM apartment is available. Owner-thread only, zero retention. */
+#ifndef PULSE_SHELF_NATIVE_AUDIO_H
+#define PULSE_SHELF_NATIVE_AUDIO_H
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <stdint.h>
+
+static inline IAudioEndpointVolume *shelf_audio_open_endpoint(void) {
+    static const GUID clsid_enum = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+    static const GUID iid_enum = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+    static const GUID iid_vol = {0x5cdf2c82, 0x841e, 0x4546, {0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a}};
+    IMMDeviceEnumerator *enumerator = NULL;
+    IMMDevice *device = NULL;
+    IAudioEndpointVolume *volume = NULL;
+    if (FAILED(CoCreateInstance(&clsid_enum, NULL, CLSCTX_ALL, &iid_enum, (void **)&enumerator)) || !enumerator)
+        return NULL;
+    if (SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device)) && device) {
+        if (FAILED(device->lpVtbl->Activate(device, &iid_vol, CLSCTX_ALL, NULL, (void **)&volume)))
+            volume = NULL;
+        device->lpVtbl->Release(device);
+    }
+    enumerator->lpVtbl->Release(enumerator);
+    return volume;
+}
+
+static inline int shelf_audio_query(uint32_t *out_percent, uint32_t *out_muted) {
+    IAudioEndpointVolume *vol = shelf_audio_open_endpoint();
+    if (!vol) return 0;
+    float scalar = 0.0f;
+    BOOL muted = FALSE;
+    int ok = SUCCEEDED(vol->lpVtbl->GetMasterVolumeLevelScalar(vol, &scalar)) &&
+             SUCCEEDED(vol->lpVtbl->GetMute(vol, &muted));
+    vol->lpVtbl->Release(vol);
+    if (!ok) return 0;
+    if (scalar < 0.0f) scalar = 0.0f;
+    if (scalar > 1.0f) scalar = 1.0f;
+    if (out_percent) *out_percent = (uint32_t)(scalar * 100.0f + 0.5f);
+    if (out_muted) *out_muted = muted ? 1u : 0u;
+    return 1;
+}
+
+static inline int shelf_audio_step(int delta_percent, uint32_t *out_percent, uint32_t *out_muted) {
+    IAudioEndpointVolume *vol = shelf_audio_open_endpoint();
+    if (!vol) return 0;
+    float scalar = 0.0f;
+    BOOL muted = FALSE;
+    int ok = SUCCEEDED(vol->lpVtbl->GetMasterVolumeLevelScalar(vol, &scalar)) &&
+             SUCCEEDED(vol->lpVtbl->GetMute(vol, &muted));
+    if (ok) {
+        float next = scalar + (float)delta_percent / 100.0f;
+        if (next < 0.0f) next = 0.0f;
+        if (next > 1.0f) next = 1.0f;
+        if (delta_percent > 0 && muted) {
+            (void)vol->lpVtbl->SetMute(vol, FALSE, NULL);
+            muted = FALSE;
+        }
+        if (SUCCEEDED(vol->lpVtbl->SetMasterVolumeLevelScalar(vol, next, NULL))) {
+            scalar = next;
+        } else ok = 0;
+    }
+    vol->lpVtbl->Release(vol);
+    if (!ok) return 0;
+    if (out_percent) *out_percent = (uint32_t)(scalar * 100.0f + 0.5f);
+    if (out_muted) *out_muted = muted ? 1u : 0u;
+    return 1;
+}
+
+static inline int shelf_audio_toggle_mute(uint32_t *out_percent, uint32_t *out_muted) {
+    IAudioEndpointVolume *vol = shelf_audio_open_endpoint();
+    if (!vol) return 0;
+    float scalar = 0.0f;
+    BOOL muted = FALSE;
+    int ok = SUCCEEDED(vol->lpVtbl->GetMasterVolumeLevelScalar(vol, &scalar)) &&
+             SUCCEEDED(vol->lpVtbl->GetMute(vol, &muted));
+    if (ok) {
+        BOOL next = !muted;
+        if (SUCCEEDED(vol->lpVtbl->SetMute(vol, next, NULL))) muted = next;
+        else ok = 0;
+    }
+    vol->lpVtbl->Release(vol);
+    if (!ok) return 0;
+    if (scalar < 0.0f) scalar = 0.0f;
+    if (scalar > 1.0f) scalar = 1.0f;
+    if (out_percent) *out_percent = (uint32_t)(scalar * 100.0f + 0.5f);
+    if (out_muted) *out_muted = muted ? 1u : 0u;
+    return 1;
+}
+#endif

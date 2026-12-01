@@ -271,17 +271,24 @@ gesture confirmation settles briefly on the inner ring so fast outward flicks
 reach outer-ring actions reliably, and hovered dwell/gesture candidates display
 a live radial progress fill.
 
-The expanded Dynamic Island includes an inline tray item switcher (`◀` / `▶`)
-displaying the selected filename and index (`[k/N]`) for direct drag-out, plus
-explicitly toggleable owner-requested modules stored in backward-compatible V11
-profiles (preserving V1–V10 import):
+The expanded Dynamic Island includes an inline tray item switcher (`◀` / `▶`),
+inline item removal (`✕`), mouse wheel tray switching / Core Audio volume
+control, a custom unified-style right-click context menu (`island_menu.h`,
+replacing stock Win32 menus), and explicitly toggleable owner-requested modules
+stored in backward-compatible V12 profiles (preserving V1–V11 import):
 
 - **Local Clock (`widget_clock`)**: minute-aligned `GetLocalTime` display (`HH:MM`
   in compact pill, date/weekday in expanded header); zero network, no 60 FPS idle
   loop.
-- **Media Player Controls (`widget_media`)**: opt-in `⏮`, `⏯`, `⏭`, `🔇` buttons
-  on the expanded Island emitting standard Win32 media virtual keys via
-  `SendInput` on explicit user click only.
+- **Media Player & Live Core Audio (`widget_media`)**: opt-in `⏮`, `⏯`, `⏭`, and
+  live endpoint volume/mute button (`native_audio.h` via `IAudioEndpointVolume`
+  with graceful `SendInput` fallback); scrolling over the Island adjusts volume
+  or switches tray items over the item row.
+- **Focus Timer (`widget_timer`)**: local 25m / 5m Pomodoro countdown on the
+  Island header (left-click start/pause, right-click or context menu to switch
+  mode).
+- **Hover-Peek (`hover_expand`)**: opt-in hover auto-expand (220 ms) and leave
+  auto-collapse (450 ms) unless pinned by an explicit click.
 - **Weather (`widget_weather`, default OFF)**: privacy-first opt-in background
   host task querying only allowlisted `api.open-meteo.com` using a fixed
   compile-time table of 12 city coordinates (`weather_city`, never
@@ -290,18 +297,32 @@ profiles (preserving V1–V10 import):
 - **Fullscreen Auto-Hide (`hide_fullscreen`)**: automatically hides the topmost
   Island while a fullscreen application occupies the monitor, restoring it when
   exited.
+- **Dynamic Island Lua Extensions (`island.widget`) & Pre-Import Risk Scan**:
+  sandboxed Lua workers (`lua_action_worker.c`, AppContainer + Job Object, no
+  `pcall`/`xpcall` budget bypass) expose read-only `sdk.time()`, `sdk.island_set`
+  / `sdk.island_clear` (gated on `island.widget`), 4000-tick instruction budget,
+  and 32-call RPC quota. Before import/authorization, `lua_risk.zig` and
+  `pack_runtime.py` statically scan capabilities and raw Lua source for risky
+  permissions, obfuscation, or sandbox-escape tokens, surfacing a clear warning
+  and requiring two-step confirmation for high-risk definitions.
 
 Window Effects (`外观与材质`) unifies theme, palette, opacity, motion, render
 quality, five material preview cards (`纯色`, `亚克力`, `Mica`, `Mica Alt`,
-`液态玻璃`), liquid consent, and optics controls with conditional enablement for
-inapplicable options. Shared renderers (`shared/render/`) adapt across broader
-CPU/GPU environments: Vulkan relaxes external image usage flags, single-node
-LUID masks, queue-family selection (supporting compute-only queues), and memory
-type selection (discrete VRAM, UMA/ReBAR iGPUs, non-coherent memory with aligned
-flushes, and software/virtual drivers); D3D11 supports explicit feature-level
-negotiation (`11_1` down to `9_3` + opt-in `PULSE_SHELF_WARP=1`) with FL 10_0+
-gating for lens shaders and GPU timestamps; Direct2D uses `DEFAULT` DXGI render
-targets and system locale text fallback; CPU surfaces use DPI/area/budget-aware
-adaptive supersampling and branch-free `/255` edge premultiplication.
-Installed-host acceptance remains deferred and tracked in the
-[final host acceptance record](final-host-acceptance.md).
+`液态玻璃`), liquid consent, and optics controls with conditional enablement and
+system dark-mode scroll/combo theming (`DarkMode_Explorer`). Portable style
+configuration and presets live in `shared/render/style_config.{h,zig}` for reuse
+by other applications. Tab 1 provides a full-width Pulse-style keycap shortcut
+viewer & direct in-place recorder supporting keyboard chords, mouse side buttons
+(`XBUTTON1`/`XBUTTON2`), and middle-click without needing the Island open.
+
+Shared renderers (`shared/render/`) and Island chrome address latency, frame
+pacing, and GPU compatibility: Desktop Acrylic omits `WS_SYSMENU`/caption box
+flags so Windows 11 never draws a phantom top-right `×`; animations use QPC
+millisecond clocks (`pulse_window_now_ms`) with C2 quintic easing
+(`pulse_motion_smoother`), frame-paced free-drag throttling, and `SWP_NOREDRAW`
+morph resizing; Liquid Glass raises capture padding to 64 px, avoids full D3D11
+`ClearState` stalls, and keeps active 16 ms refraction for 350 ms on motion or
+desktop changes; DirectWrite applies `NATURAL_SYMMETRIC` grayscale rendering;
+Vulkan and D3D11 adapt across discrete, UMA/ReBAR iGPU, multi-GPU, and software
+fallback environments. Installed-host acceptance remains deferred and tracked in
+the [final host acceptance record](final-host-acceptance.md).

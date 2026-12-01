@@ -120,4 +120,11 @@ if sys.platform != "win32":
             [(b"PULSE-RPC/1 1 storage.set.15 4294967295\n", (1,0,1,0,0))], mask=64, expected=b"")
     rpc_run(b"return sdk.plan('storage.session')", [], False, mask=64)
     rpc_run(b"return sdk.plan('copy.name')", [], False, mask=64)
-    print("SDK 3 duplex typed replies, sequence and safe base tests passed")
+    # Dynamic Island Lua widget extension (bit 23 = 8388608) & read-only sdk.time()
+    rpc_run(b"local h,m,s,w,y,mo,d=sdk.time(); assert(y>=2020 and h>=0 and h<=23); "
+            b"sdk.island_set('Focus', string.format('%02d:%02d', h, m)); return sdk.plan()",
+            [], True, mask=8388608, expected=b"island.badge=Focus\nisland.detail=" +
+            __import__("time").strftime("%H:%M").encode() + b"\n")
+    rpc_run(b"sdk.island_clear()", [], True, mask=8388608, expected=b"island.clear\n")
+    rpc_run(b"sdk.island_set('NoPerm', 'Blocked')", [], False, mask=2)
+    print("SDK 3 duplex typed replies, island.widget, sdk.time and safe base tests passed")

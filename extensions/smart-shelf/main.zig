@@ -38,6 +38,7 @@ const catalog_mod = @import("catalog.zig");
 const catalog_job = @import("catalog_job.zig");
 const sdk_actions = @import("sdk_actions.zig");
 const runtime_plan = @import("runtime_plan.zig");
+const lua_risk = @import("lua_risk.zig");
 const runtime_job = @import("runtime_job.zig");
 const runtime_rpc = @import("runtime_rpc.zig");
 const runtime_session = @import("runtime_session.zig");
@@ -183,7 +184,8 @@ const PanelFrame = struct {
     gesture_buf: [80]u8 = @splat(0),
     catalog_info: [256]u8 = @splat(0),
     action_info: [512]u8 = @splat(0),
-    runtime_info: [896]u8 = @splat(0),
+    runtime_info: [1024]u8 = @splat(0),
+    risk_buf: [256]u8 = @splat(0),
     search_state: [1]ui_model.State = undefined,
     tree: ui_model.Tree = undefined,
     summary_buf: [256]u8 = @splat(0),
@@ -323,7 +325,8 @@ const PanelFrame = struct {
         self.nodes[39] = ui_model.button("下一条匹配动作", action_catalog_next);
         const selected = inst.selectedAction();
         self.nodes[40] = ui_model.text(if (selected) |e| std.fmt.bufPrint(&self.action_info, "{s} · {s} · v{d}\n{s} · {s} · {s} · {s}/{s} · 权限 {s} · {s}", .{ e.titleText(), e.idText(), e.revision, e.descriptionText(), e.categoryText(), e.iconText(), @tagName(e.operation), @tagName(e.argument), @tagName(e.permission), if (inst.catalog_prefs.enabled(e.digest)) "已授权并启用" else if (inst.catalog_prefs.index(e.digest) != null) "已授权但禁用" else "未授权" }) catch "动作详情" else "请选择一条动作");
-        self.nodes[41] = ui_model.button(if (selected != null and inst.catalog_prefs.index(selected.?.digest) != null) "撤销所选动作授权" else "批准所选定义的声明权限", action_catalog_grant);
+        const armed_high_risk = selected != null and inst.catalog_prefs.index(selected.?.digest) == null and inst.pending_risk_armed and std.mem.eql(u8, &inst.pending_risk_digest, &selected.?.digest);
+        self.nodes[41] = ui_model.button(if (selected != null and inst.catalog_prefs.index(selected.?.digest) != null) "撤销所选动作授权" else if (armed_high_risk) "⚠ 再次点击确认高风险授权" else "批准所选定义的声明权限", action_catalog_grant);
         self.nodes[42] = ui_model.button(if (selected != null and inst.catalog_prefs.enabled(selected.?.digest)) "禁用所选动作" else "启用所选动作", action_catalog_enable);
         self.nodes[43] = ui_model.button("绑定所选动作到当前槽位", action_catalog_bind);
         self.nodes[44] = ui_model.button("执行所选动作", action_catalog_run);
@@ -336,7 +339,11 @@ const PanelFrame = struct {
         self.nodes[45].enabled = .{ .present = 1, .value = @intFromBool(selected != null) };
         self.search_state[0] = .{ .key = abi.view("shelf.catalog.query"), .value = abi.view(inst.catalog_query[0..inst.catalog_query_len]) };
         self.nodes[47] = ui_model.button("复制宿主 SDK 接口及版本报告", action_sdk_report);
-        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) std.fmt.bufPrint(&self.runtime_info, "Lua SDK {d} · {s} · 允许权限：{s}\nWorker SHA-256：{s}", .{ @as(u32, if (selected.?.lua_rpc) 3 else 2), if (selected.?.lua_rpc) "RPC 查询；存储、事件和界面资源均独立授权" else "计划模式", std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid" else "声明式动作不启动 Lua");
+        self.nodes[48] = ui_model.text(if (selected != null and selected.?.operation == .lua_runtime) blk: {
+            const report = lua_risk.scan(selected.?.luaSource(), selected.?.lua_mask, true);
+            const summary = report.formatSummary(&self.risk_buf);
+            break :blk std.fmt.bufPrint(&self.runtime_info, "{s}\nLua SDK {d} · {s} · 权限：{s}\nWorker SHA-256：{s}", .{ summary, @as(u32, if (selected.?.lua_rpc) 3 else 2), if (selected.?.lua_rpc) "RPC 查询；资源均独立授权" else "计划/挂件模式", std.mem.sliceTo(&selected.?.lua_allowed, 0), std.mem.sliceTo(&selected.?.lua_worker_text, 0) }) catch "Lua definition invalid";
+        } else "声明式动作不启动 Lua");
         self.nodes[49] = ui_model.button(switch (inst.visual.confirm) {
             1 => "执行：按住快捷键，松开执行",
             2 => "执行：悬停延时（仅低风险动作）",
@@ -523,6 +530,9 @@ pub const Instance = struct {
     weather_fetched_ms: u64 = 0,
     weather_city_fetched: u32 = 0xFFFF,
     slot_label_buf: [64]u8 = @splat(0),
+    lua_island_id: [65]u8 = @splat(0),
+    pending_risk_digest: catalog_mod.Digest = @splat(0),
+    pending_risk_armed: bool = false,
 
     status_buf: [256]u8 = @splat(0),
     status_len: usize = 0,
@@ -1069,8 +1079,13 @@ pub const Instance = struct {
         } else if (self.selectedAction()) |e| {
             if (std.mem.eql(u8, id, action_catalog_grant)) {
                 if (self.catalog_prefs.index(e.digest) != null) {
+                    self.pending_risk_armed = false;
                     self.runtime_bank.revoke(e.digest);
                     self.catalog_prefs.revoke(e.digest);
+                    if (std.mem.eql(u8, std.mem.sliceTo(&self.lua_island_id, 0), e.idText())) {
+                        self.island.clearLuaWidget();
+                        @memset(&self.lua_island_id, 0);
+                    }
                     const erased = e.lua_mask & runtime_plan.storage_persist == 0 or runtime_persist.erase(e.digest);
                     if (!erased) {
                         self.runtime_store_ready = false;
@@ -1082,8 +1097,19 @@ pub const Instance = struct {
                 } else if (e.lua_mask & runtime_plan.storage_persist != 0 and (!self.runtime_store_ready or !runtime_persist.erase(e.digest))) {
                     self.runtime_store_ready = false;
                     self.setStatus("无法确认旧动作存储已清理，拒绝授权");
-                } else if (self.catalog_prefs.authorize(e.digest)) {
-                    self.setStatus(if (self.saveCatalogPrefs()) "已批准此确切定义的权限" else "仅本次会话已授权；持久化失败");
+                } else blk: {
+                    const risk = lua_risk.scan(e.luaSource(), e.lua_mask, e.operation == .lua_runtime);
+                    if (risk.level == .high and (!self.pending_risk_armed or !std.mem.eql(u8, &self.pending_risk_digest, &e.digest))) {
+                        self.pending_risk_armed = true;
+                        self.pending_risk_digest = e.digest;
+                        var warn_buf: [256]u8 = undefined;
+                        self.setStatus(risk.formatSummary(&warn_buf));
+                        break :blk;
+                    }
+                    self.pending_risk_armed = false;
+                    if (self.catalog_prefs.authorize(e.digest)) {
+                        self.setStatus(if (self.saveCatalogPrefs()) "已批准此确切定义的权限" else "仅本次会话已授权；持久化失败");
+                    }
                 }
             } else if (std.mem.eql(u8, id, action_catalog_enable)) {
                 if (self.catalog_prefs.index(e.digest)) |j| {
@@ -1620,6 +1646,22 @@ pub const Instance = struct {
             }
             if (outcome == .committed) session_committed = true;
         }
+        if (p.island_clear) {
+            self.island.clearLuaWidget();
+            @memset(&self.lua_island_id, 0);
+            session_committed = true;
+        } else if (p.island_set) {
+            self.island.setLuaWidget(p.islandBadge(), p.islandDetail());
+            @memset(&self.lua_island_id, 0);
+            for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+                if (std.mem.eql(u8, &entry.digest, &self.runtime_work.definition_digest)) {
+                    const eid = entry.idText();
+                    @memcpy(self.lua_island_id[0..eid.len], eid);
+                    break;
+                }
+            }
+            session_committed = true;
+        }
         var executed: usize = 0;
         var submitted = false;
         for (p.steps[0..p.len]) |step| {
@@ -1868,7 +1910,46 @@ pub const Instance = struct {
         self.markProfileEdited();
         self.native_surface.frame.slots[slot].set(self.slotLabel(self.wheel_config.idAt(slot)), true);
         native.repaint(&self.native_surface);
-        self.setStatus("点击扇区循环切换绑定，点中心「完成编辑」结束");
+        self.setStatus("左键循环切换绑定，右键清空该槽，点中心「完成编辑」结束");
+        self.refreshPanel();
+    }
+
+    fn clearWheelSlot(self: *Instance, slot: usize) void {
+        self.edit_slot = slot;
+        self.storeBinding(slot, "");
+        self.markProfileEdited();
+        self.native_surface.frame.slots[slot].set(self.slotLabel(""), true);
+        native.repaint(&self.native_surface);
+        self.setStatus("已清空该扇区（左键可重新绑定，点中心完成编辑）");
+        self.refreshPanel();
+    }
+
+    fn removeSelectedTrayItem(self: *Instance) void {
+        const tray = self.tray orelse {
+            self.setStatus("宿主暂存托盘不可用");
+            self.island.signal(3);
+            self.refreshPanel();
+            return;
+        };
+        const ids = self.selection.selectedIds();
+        const target_id: u64 = if (ids.len == 1)
+            ids[0]
+        else if (self.tray_view.items.len == 1)
+            self.tray_view.items[0].item_id
+        else {
+            self.setStatus("请先用 ◀ ▶ 或滚轮选中单个项目后再移除");
+            self.island.signal(3);
+            self.refreshPanel();
+            return;
+        };
+        tray_mod.removeItem(tray, target_id) catch {
+            self.setStatus("当前宿主不支持从灵动岛移除暂存项");
+            self.island.signal(3);
+            self.refreshPanel();
+            return;
+        };
+        self.setStatus("已从暂存托盘移除选中项");
+        self.island.signal(2);
         self.refreshPanel();
     }
 
@@ -2155,9 +2236,9 @@ pub const Instance = struct {
             if (self.destroyed or self.settings_window.window == null) return;
             self.settings_window.label(@intCast(row), abi.slice(node.text.value) orelse "", node.enabled.present == 0 or node.enabled.value != 0);
         }
-        // Extra widget & quick-action controls (80..88)
+        // Extra widget & quick-action controls (80..90)
         self.settings_window.label(80, if (self.visual.widget_clock != 0) "本地时钟：开启" else "本地时钟：关闭", true);
-        self.settings_window.label(81, if (self.visual.widget_media != 0) "媒体控制（播放/切歌）：开启" else "媒体控制（播放/切歌）：关闭", true);
+        self.settings_window.label(81, if (self.visual.widget_media != 0) "媒体与音量控制：开启" else "媒体与音量控制：关闭", true);
         self.settings_window.label(82, if (self.visual.widget_weather != 0) "天气显示（联网）：开启" else "天气显示（联网）：关闭", true);
         self.settings_window.label(83, if (self.weatherBusy()) "天气刷新中..." else "立即刷新天气", self.visual.widget_weather != 0 and !self.weatherBusy());
         self.settings_window.label(84, if (self.visual.hide_fullscreen != 0) "全屏自动隐藏：开启" else "全屏自动隐藏：关闭", true);
@@ -2165,11 +2246,14 @@ pub const Instance = struct {
         self.settings_window.label(86, "复制选中名称 / Copy name", self.evaluateAction(action_copy_name).enabled);
         self.settings_window.label(87, "在宿主中定位 / Reveal", self.evaluateAction(action_reveal).enabled);
         self.settings_window.label(88, "收进暂存托盘 / Collect", self.evaluateAction(action_collect).enabled);
+        self.settings_window.label(89, if (self.visual.hover_expand != 0) "悬停自动展开：开启" else "悬停自动展开：关闭", true);
+        self.settings_window.label(90, if (self.visual.widget_timer != 0) "专注计时器（25分钟）：开启" else "专注计时器（25分钟）：关闭", true);
         // Clarify full quit button on Overview tab
         self.settings_window.label(59, "退出灵动架（关闭岛与热键）", true);
 
         const status = abi.slice(self.panel_frame.nodes[3].text.value) orelse "";
         self.settings_window.label(settings_mod.status_index, status, true);
+        self.settings_window.hotkey_registered = self.island.hotkey_registered;
         self.settings_window.appearance(&self.visual, self.island.liquid_allowed, self.wheel_config.inner_count, self.wheel_config.outer_count);
         self.updateBindingChoices();
     }
@@ -2974,6 +3058,14 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (event == 9) _ = self.selectNext();
     if (event == 10) self.openSettingsWindow();
     if (event == 11) self.startWeatherFetch(true);
+    if (event == 12) self.removeSelectedTrayItem();
+    if (event == 13 and self.lua_island_id[0] != 0) _ = self.dispatchLocal(std.mem.sliceTo(&self.lua_island_id, 0));
+    if (event == 14) {
+        self.island.clearLuaWidget();
+        @memset(&self.lua_island_id, 0);
+        self.setStatus("已清除灵动岛 Lua 挂件");
+        self.refreshPanel();
+    }
     if (event == 7) {
         self.visual.island_x = self.island.visual.island_x;
         self.visual.island_y = self.island.visual.island_y;
@@ -3036,6 +3128,11 @@ fn onNativeWheel(user: ?*anyopaque, event: u32, x: i32, y: i32) callconv(.c) i32
         const scale = layout.outer_radius / radius;
         const hit = layout.hit((@as(f32, @floatFromInt(x)) - radius) * scale, (@as(f32, @floatFromInt(y)) - radius) * scale) orelse return -1;
         return @intCast(hit);
+    }
+    if (event == 4) {
+        if (!self.editor_mode or x < 0 or x >= dual.center_slot) return -1;
+        self.clearWheelSlot(@intCast(x));
+        return 0;
     }
     // Dwell and gesture never invoke an arbitrary script or host navigation/collection.
     if (event == 3) {
@@ -3120,6 +3217,30 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         return;
     }
     if (self.callback_depth != 1 or self.runtime_committing) return;
+    if (index >= settings_mod.shortcut_first and index < settings_mod.shortcut_first + 32768) {
+        const encoded = index - settings_mod.shortcut_first;
+        const trig = (encoded >> 12) & 7;
+        const mods = (encoded >> 8) & 7;
+        const key = encoded & 0xFF;
+        const valid_mouse_side = trig == 4 and (key == 5 or key == 6) and mods == 0;
+        const valid_mouse_mid = trig == 1 and mods == 0;
+        const valid_kbd = (trig == 2 or trig == 3) and mods <= 7 and (mods & 3) != 0 and
+            (key == 0x20 or (key >= 'A' and key <= 'Z') or (key >= '0' and key <= '9') or (key >= 0x70 and key <= 0x87));
+        if (!valid_mouse_side and !valid_mouse_mid and !valid_kbd) return;
+        const previous = self.visual;
+        self.visual.trigger = trig;
+        self.visual.hotkey_key = if (valid_mouse_mid) previous.hotkey_key else key;
+        self.visual.hotkey_mods = if (valid_mouse_mid or valid_mouse_side) 0 else mods;
+        if ((previous.trigger == 3 or self.visual.trigger == 3) and !self.updateHostShortcut()) {
+            self.visual = previous;
+            self.setStatus("宿主快捷键不支持或冲突，保留旧设置");
+        } else {
+            self.markProfileEdited();
+            self.setStatus(if (valid_mouse_side) "已录入鼠标侧键触发" else if (valid_mouse_mid) "已录入鼠标中键触发" else "已录入新快捷键");
+        }
+        self.refreshPanel();
+        return;
+    }
     if (index >= settings_mod.binding_first and index - settings_mod.binding_first < profile.ids.len + catalog_mod.max_actions) {
         self.applyBindingChoice(index - settings_mod.binding_first);
         return;
@@ -3140,7 +3261,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         if (self.visual.widget_weather != 0) self.startWeatherFetch(true) else self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 9) {
+    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 11) {
         switch (index - settings_mod.extra_cmd_first) {
             0 => {
                 self.visual.widget_clock = 1 - self.visual.widget_clock;
@@ -3183,6 +3304,18 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
             6 => _ = self.dispatchLocal(action_copy_name),
             7 => _ = self.dispatchLocal(action_reveal),
             8 => _ = self.dispatchLocal(action_collect),
+            9 => {
+                self.visual.hover_expand = 1 - self.visual.hover_expand;
+                self.markProfileEdited();
+                self.setStatus(if (self.visual.hover_expand != 0) "已开启悬停自动展开（移入展开，移出收起）" else "已关闭悬停自动展开（点击展开）");
+                self.refreshPanel();
+            },
+            10 => {
+                self.visual.widget_timer = 1 - self.visual.widget_timer;
+                self.markProfileEdited();
+                self.setStatus(if (self.visual.widget_timer != 0) "已开启专注计时器（左键启停，右键切 25/5 分钟）" else "已关闭专注计时器");
+                self.refreshPanel();
+            },
             else => {},
         }
         return;
@@ -4160,4 +4293,71 @@ test "Smart Shelf built-in actions, Island item browser, UTF-16 CJK labels, and 
     try std.testing.expectEqual(@as(u32, 1), inst.island.selected_index);
     try std.testing.expectEqual(catalog_mod.Result.completed, inst.invokeAction(action_copy_name));
     try std.testing.expectEqualStrings("alpha.txt", mock.copied_buf[0..mock.copied_len]);
+}
+
+test "Wave 2: Lua risk two-step authorization, Dynamic Island Lua widget, and in-place shortcut recording" {
+    std.testing.refAllDecls(lua_risk);
+
+    var mock: MockHost = .{ .provide_tray = true, .tray_revision = 1 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+
+    // 1. Direct in-place Settings shortcut recording (mouse side button XBUTTON2, middle button, Ctrl+Alt+K)
+    onSettingsCommand(inst, settings_mod.shortcut_first + (4 << 12) + 6);
+    try std.testing.expectEqual(@as(u32, 4), inst.visual.trigger);
+    try std.testing.expectEqual(@as(u32, 6), inst.visual.hotkey_key);
+    onSettingsCommand(inst, settings_mod.shortcut_first + (2 << 12) + (3 << 8) + 'K');
+    try std.testing.expectEqual(@as(u32, 2), inst.visual.trigger);
+    try std.testing.expectEqual(@as(u32, 3), inst.visual.hotkey_mods);
+    try std.testing.expectEqual(@as(u32, 'K'), inst.visual.hotkey_key);
+
+    // 2. Hover-expand, Focus timer toggles and wheel slot clear
+    onSettingsCommand(inst, settings_mod.extra_cmd_first + 9);
+    try std.testing.expectEqual(@as(u32, 1), inst.visual.hover_expand);
+    onSettingsCommand(inst, settings_mod.extra_cmd_first + 10);
+    try std.testing.expectEqual(@as(u32, 1), inst.visual.widget_timer);
+    inst.clearWheelSlot(0);
+    try std.testing.expectEqualStrings("", inst.wheel_config.idAt(0));
+
+    // 3. High-risk Lua definition requires two-step confirmation before authorization
+    const worker_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const risky_def = "PULSE-SHELF-LUA/1\nuser.risky\n1\nRisky\nTest\nTray\nnone\nisland.widget\n" ++ worker_hex ++ "\nos.execute('calc')\nsdk.island_set('Hi','Detail')\nreturn sdk.plan()";
+    var scan_buf: [1 + risky_def.len + 1]u8 = undefined;
+    scan_buf[0] = 1;
+    @memcpy(scan_buf[1 .. 1 + risky_def.len], risky_def);
+    scan_buf[1 + risky_def.len] = 0;
+    try inst.catalog.load(&scan_buf);
+    inst.catalog_selected = inst.catalog.entries[0].digest;
+    const entry = inst.selectedAction().?;
+
+    // First click warns and arms confirmation, does NOT authorize yet
+    handlePanelCommand(inst, action_catalog_grant);
+    try std.testing.expect(inst.catalog_prefs.index(entry.digest) == null);
+    try std.testing.expect(inst.pending_risk_armed);
+    // Second click confirms authorization
+    handlePanelCommand(inst, action_catalog_grant);
+    try std.testing.expect(inst.catalog_prefs.index(entry.digest) != null);
+    try std.testing.expect(!inst.pending_risk_armed);
+
+    // 4. Lua island.widget output updates Dynamic Island and event 14 clears it
+    inst.runtime_work.definition_digest = entry.digest;
+    inst.runtime_work.mask = runtime_plan.island_widget;
+    const wire = "PULSE-SHELF-RUNTIME-RESULT/1\nisland.badge=Focus\nisland.detail=Coding 25m\n";
+    @memcpy(inst.runtime_work.output[0..wire.len], wire);
+    inst.runtime_work.output_len = wire.len;
+    inst.runtime_epoch = inst.owner_epoch;
+    inst.runtime_revision = inst.tray_view.revision;
+    inst.runtime_ticket = inst.selection;
+    inst.finishRuntime(.completed, true);
+    try std.testing.expectEqual(@as(u32, 1), inst.island.lua_active);
+    try std.testing.expectEqualStrings("user.risky", std.mem.sliceTo(&inst.lua_island_id, 0));
+
+    onIslandEvent(inst, 14);
+    try std.testing.expectEqual(@as(u32, 0), inst.island.lua_active);
+    try std.testing.expectEqualStrings("", std.mem.sliceTo(&inst.lua_island_id, 0));
 }

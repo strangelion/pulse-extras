@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -20,7 +21,18 @@
 #include "lualib.h"
 #define INPUT_MAX (64u*1024u)
 #define MEMORY_MAX (16u*1024u*1024u)
-typedef struct { size_t used; unsigned ticks, runtime, mask, selected, tray, rpc_seq; FILE *reply; void *bundle; } Budget;
+#define ISLAND_WIDGET_BIT (1u<<23)
+#define ISLAND_BADGE_MAX 48u
+#define ISLAND_DETAIL_MAX 96u
+typedef struct {
+    size_t used;
+    unsigned ticks, runtime, mask, selected, tray, rpc_seq;
+    FILE *reply;
+    void *bundle;
+    int island_set, island_clear;
+    char island_badge[ISLAND_BADGE_MAX+1];
+    char island_detail[ISLAND_DETAIL_MAX+1];
+} Budget;
 static const char *const steps[]={"copy.path","copy.name","select.next","refresh.none","reveal.path","search.name"};
 #define STEP_COUNT (sizeof(steps)/sizeof(steps[0]))
 #define PLAN_MAX 4u
@@ -29,11 +41,58 @@ static int step_index(const char *s,size_t n) {
     return -1;
 }
 static Budget *budget_of(lua_State *L) {void *ctx=NULL;(void)lua_getallocf(L,&ctx);return ctx;}
+static int island_text_ok(const char *s,size_t n,size_t limit) {
+    if(n>limit)return 0;
+    for(size_t i=0;i<n;i++){unsigned char ch=(unsigned char)s[i];if(ch<32||ch==127)return 0;}
+    return 1;
+}
+static int sdk_time(lua_State *L) {
+    time_t now=time(NULL);
+    struct tm lt;
+#ifdef _WIN32
+    if(localtime_s(&lt,&now)!=0)return luaL_error(L,"time unavailable");
+#else
+    if(!localtime_r(&now,&lt))return luaL_error(L,"time unavailable");
+#endif
+    lua_pushinteger(L,lt.tm_hour);
+    lua_pushinteger(L,lt.tm_min);
+    lua_pushinteger(L,lt.tm_sec);
+    lua_pushinteger(L,lt.tm_wday);
+    lua_pushinteger(L,lt.tm_year+1900);
+    lua_pushinteger(L,lt.tm_mon+1);
+    lua_pushinteger(L,lt.tm_mday);
+    return 7;
+}
+static int sdk_island_set(lua_State *L) {
+    Budget *b=budget_of(L);
+    if(!(b->mask&ISLAND_WIDGET_BIT))return luaL_error(L,"island.widget permission required");
+    int argc=lua_gettop(L);
+    if(argc<1||argc>2||lua_type(L,1)!=LUA_TSTRING||(argc==2&&lua_type(L,2)!=LUA_TSTRING))
+        return luaL_error(L,"island_set expects (badge [, detail]) strings");
+    size_t blen=0,dlen=0;
+    const char *badge=lua_tolstring(L,1,&blen);
+    const char *detail=argc==2?lua_tolstring(L,2,&dlen):"";
+    if((!blen&&!dlen)||!island_text_ok(badge,blen,ISLAND_BADGE_MAX)||!island_text_ok(detail,dlen,ISLAND_DETAIL_MAX))
+        return luaL_error(L,"invalid island widget text");
+    memcpy(b->island_badge,badge,blen);b->island_badge[blen]=0;
+    memcpy(b->island_detail,detail,dlen);b->island_detail[dlen]=0;
+    b->island_set=1;b->island_clear=0;
+    lua_pushboolean(L,1);
+    return 1;
+}
+static int sdk_island_clear(lua_State *L) {
+    Budget *b=budget_of(L);
+    if(!(b->mask&ISLAND_WIDGET_BIT))return luaL_error(L,"island.widget permission required");
+    b->island_badge[0]=0;b->island_detail[0]=0;
+    b->island_set=0;b->island_clear=1;
+    lua_pushboolean(L,1);
+    return 1;
+}
 /* The transport has no Lua-controlled file descriptor, sequence or raw payload. */
 static int rpc_call(lua_State *L) {
     Budget *b=budget_of(L);
     int argc=lua_gettop(L);
-    if(!b->reply||(argc!=1&&argc!=2)||lua_type(L,1)!=LUA_TSTRING||b->rpc_seq>=16)return luaL_error(L,"RPC unavailable or quota exhausted");
+    if(!b->reply||(argc!=1&&argc!=2)||lua_type(L,1)!=LUA_TSTRING||b->rpc_seq>=32)return luaL_error(L,"RPC unavailable or quota exhausted");
     uint32_t arg=0;
     if(argc==2) {
         if(!lua_isinteger(L,2)||lua_tointeger(L,2)<0||(uint64_t)lua_tointeger(L,2)>UINT32_MAX)return luaL_error(L,"invalid uint32 argument");
@@ -91,34 +150,45 @@ static int plan(lua_State *L) {
     return 1;
 }
 static int runtime_result(lua_State *L,Budget *b) {
-    if(lua_type(L,-1)!=LUA_TTABLE)return 0;
-    size_t n=lua_rawlen(L,-1),keys=0;
-    if(n>PLAN_MAX)return 0;
-    lua_pushnil(L);
-    while(lua_next(L,-2)) {
-        if(!lua_isinteger(L,-2)||lua_tointeger(L,-2)<1||(size_t)lua_tointeger(L,-2)>n||++keys>n) {
-            lua_pop(L,2);return 0;
+    size_t n=0;
+    int ids[PLAN_MAX];
+    if(lua_type(L,-1)==LUA_TNIL&&(b->island_set||b->island_clear)) {
+        n=0;
+    } else {
+        if(lua_type(L,-1)!=LUA_TTABLE)return 0;
+        n=lua_rawlen(L,-1);size_t keys=0;
+        if(n>PLAN_MAX)return 0;
+        lua_pushnil(L);
+        while(lua_next(L,-2)) {
+            if(!lua_isinteger(L,-2)||lua_tointeger(L,-2)<1||(size_t)lua_tointeger(L,-2)>n||++keys>n) {
+                lua_pop(L,2);return 0;
+            }
+            lua_pop(L,1);
         }
-        lua_pop(L,1);
-    }
-    if(keys!=n)return 0;
-    unsigned used=0;int ids[PLAN_MAX];
-    for(size_t j=0;j<n;j++) {
-        lua_rawgeti(L,-1,(lua_Integer)j+1);
-        size_t len=0;const char *s=lua_type(L,-1)==LUA_TSTRING?lua_tolstring(L,-1,&len):NULL;
-        int i=s?step_index(s,len):-1;lua_pop(L,1);
-        if(i<0||!(b->mask&(1u<<i))||(used&(1u<<i))||(i>=2&&j+1<n))return 0;
-        used|=1u<<i;ids[j]=i;
+        if(keys!=n)return 0;
+        unsigned used=0;
+        for(size_t j=0;j<n;j++) {
+            lua_rawgeti(L,-1,(lua_Integer)j+1);
+            size_t len=0;const char *s=lua_type(L,-1)==LUA_TSTRING?lua_tolstring(L,-1,&len):NULL;
+            int i=s?step_index(s,len):-1;lua_pop(L,1);
+            if(i<0||!(b->mask&(1u<<i))||(used&(1u<<i))||(i>=2&&j+1<n))return 0;
+            used|=1u<<i;ids[j]=i;
+        }
     }
     fputs("PULSE-SHELF-RUNTIME-RESULT/1\n",stdout);
     for(size_t j=0;j<n;j++)printf("%s\n",steps[ids[j]]);
+    if(b->island_clear)fputs("island.clear\n",stdout);
+    else if(b->island_set){
+        if(b->island_badge[0])printf("island.badge=%s\n",b->island_badge);
+        if(b->island_detail[0])printf("island.detail=%s\n",b->island_detail);
+    }
     return !ferror(stdout);
 }
 static int number_line(const unsigned char *src,size_t n,size_t *pos,unsigned *out) {
     unsigned value=0,digits=0;
     while(*pos<n&&src[*pos]!='\n') {
         unsigned char ch=src[(*pos)++];
-        if(ch<'0'||ch>'9'||++digits>7)return 0;
+        if(ch<'0'||ch>'9'||++digits>8)return 0;
         value=value*10u+(unsigned)(ch-'0');
     }
     if(!digits||*pos>=n)return 0;
@@ -128,11 +198,10 @@ static int runtime_header(const unsigned char *src,size_t n,size_t *offset,Budge
     const char magic[]="PULSE-SHELF-RUNTIME/1\n";
     size_t pos=sizeof(magic)-1;
     if(n<=pos||memcmp(src,magic,pos))return 0;
-    /* Only the RPC runtime can carry additional capability bits;
-     * they are not added to steps[] or accepted as final plan operations. */
-    unsigned mask_limit=b->reply?8388608u:(1u<<STEP_COUNT);
+    /* RPC runtime can carry all SDK 3 capabilities; SDK 2 carries step bits + island.widget. */
+    unsigned allowed_mask=b->reply?((1u<<24)-1u):(((1u<<STEP_COUNT)-1u)|ISLAND_WIDGET_BIT);
     if(!number_line(src,n,&pos,&b->mask)||!number_line(src,n,&pos,&b->selected)||
-       !number_line(src,n,&pos,&b->tray)||!b->mask||b->mask>=mask_limit||((b->mask&(1u<<22))&&!(b->mask&(1u<<21)))||
+       !number_line(src,n,&pos,&b->tray)||!b->mask||(b->mask&~allowed_mask)||((b->mask&(1u<<22))&&!(b->mask&(1u<<21)))||
        b->selected>b->tray||b->tray>256u||pos>=n||n-pos>4096u||memchr(src+pos,0,n-pos))return 0;
     *offset=pos;return 1;
 }
@@ -157,7 +226,7 @@ static void hook(lua_State *L,lua_Debug *ar) {
     void *ctx=NULL;
     (void)lua_getallocf(L,&ctx);
     Budget *b=ctx;
-    if(++b->ticks>=1000) luaL_error(L,"instruction budget exceeded");
+    if(++b->ticks>=4000) luaL_error(L,"instruction budget exceeded");
 }
 #include "runtime_bundle.h"
 static int action(lua_State *L) {
@@ -182,6 +251,9 @@ static int init(lua_State *L) {
         lua_pushinteger(L,b->selected);lua_setfield(L,-2,"selection_count");
         lua_pushinteger(L,b->tray);lua_setfield(L,-2,"tray_count");
         lua_pushcfunction(L,plan);lua_setfield(L,-2,"plan");
+        lua_pushcfunction(L,sdk_time);lua_setfield(L,-2,"time");
+        lua_pushcfunction(L,sdk_island_set);lua_setfield(L,-2,"island_set");
+        lua_pushcfunction(L,sdk_island_clear);lua_setfield(L,-2,"island_clear");
         if(b->reply){lua_pushcfunction(L,rpc_call);lua_setfield(L,-2,"call");}
     } else {lua_pushcfunction(L,action);lua_setfield(L,-2,"action");}
     lua_setglobal(L,"sdk");

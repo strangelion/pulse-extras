@@ -4,6 +4,7 @@ const std = @import("std");
 
 pub const test_sources = [_][]const u8{
     "extensions/smart-shelf/main.zig",
+    "extensions/smart-shelf/lua_risk.zig",
     "shared/shelf/model.zig",
     "shared/shelf/action.zig",
     "shared/shelf/geometry.zig",

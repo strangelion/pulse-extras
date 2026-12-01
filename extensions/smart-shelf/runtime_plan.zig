@@ -3,8 +3,10 @@ const std = @import("std");
 const runtime_net = @import("runtime_net.zig");
 const runtime_peer = @import("runtime_peer.zig");
 pub const max_steps = 4;
-pub const max_output = 256;
+pub const max_output = 512;
 pub const max_source = 4096;
+pub const max_island_badge = 48;
+pub const max_island_detail = 96;
 pub const Step = enum(u3) { copy_path, copy_name, select_next, refresh, reveal, search };
 pub const names = [_][]const u8{ "copy.path", "copy.name", "select.next", "refresh.none", "reveal.path", "search.name" };
 
@@ -17,8 +19,8 @@ pub fn token(s: []const u8) ?Step {
 pub fn bit(step: Step) u32 {
     return @as(u32, 1) << @as(u5, @intCast(@backingInt(step)));
 }
-// Additional SDK 3 permissions are not plan steps. The worker and owner
-// independently enforce this separation; SDK 2 cannot opt into them.
+// Additional SDK permissions are not plan steps. The worker and owner
+// independently enforce this separation.
 pub const storage_session: u32 = 1 << 6;
 pub const events_tray: u32 = 1 << 7;
 pub const session_caps = storage_session | events_tray;
@@ -33,6 +35,7 @@ pub const columns_register: u32 = 1 << 19;
 pub const badges_register: u32 = 1 << 20;
 pub const vfs_mount: u32 = 1 << 21;
 pub const vfs_write: u32 = 1 << 22;
+pub const island_widget: u32 = 1 << 23;
 pub const worker_provider_caps = preview_register | columns_register | badges_register | vfs_mount;
 pub const writable_caps = vfs_write;
 pub const surface_caps = commands_register | ui_panel | ui_settings | ui_statusbar | ui_data | worker_provider_caps | writable_caps;
@@ -40,7 +43,7 @@ pub const file_read: u32 = 1 << 14;
 pub const network_https: u32 = 1 << 15;
 pub const peer_listen: u32 = 1 << 16;
 pub const peer_connect: u32 = 1 << 17;
-pub const runtime_caps = session_caps | storage_persist | surface_caps | file_read | network_https | peer_listen | peer_connect;
+pub const runtime_caps = session_caps | storage_persist | surface_caps | file_read | network_https | peer_listen | peer_connect | island_widget;
 
 pub fn peerChannel(permissions: []const u8, listen: bool) ?[]const u8 {
     var items = std.mem.splitScalar(u8, permissions, ',');
@@ -65,7 +68,7 @@ pub fn maskFromText(s: []const u8) !u32 {
     var it = std.mem.splitScalar(u8, s, ',');
     var mask: u32 = 0;
     while (it.next()) |item| {
-        const flag = if (token(item)) |step| bit(step) else if (std.mem.eql(u8, item, "storage.session")) storage_session else if (std.mem.eql(u8, item, "events.tray")) events_tray else if (std.mem.eql(u8, item, "storage.persist")) storage_persist else if (std.mem.eql(u8, item, "commands.register")) commands_register else if (std.mem.eql(u8, item, "ui.panel")) ui_panel else if (std.mem.eql(u8, item, "ui.settings")) ui_settings else if (std.mem.eql(u8, item, "ui.statusbar")) ui_statusbar else if (std.mem.eql(u8, item, "ui.data")) ui_data else if (std.mem.eql(u8, item, "preview.register")) preview_register else if (std.mem.eql(u8, item, "columns.register")) columns_register else if (std.mem.eql(u8, item, "badges.register")) badges_register else if (std.mem.eql(u8, item, "vfs.write")) vfs_write else if (std.mem.eql(u8, item, "vfs.mount")) vfs_mount else if (std.mem.eql(u8, item, "file.read")) file_read else if (runtime_net.permissionHost(item) != null) network_https else if (runtime_peer.permissionChannel(item, runtime_peer.listen_prefix) != null) peer_listen else if (runtime_peer.permissionChannel(item, runtime_peer.connect_prefix) != null) peer_connect else return error.InvalidPlan;
+        const flag = if (token(item)) |step| bit(step) else if (std.mem.eql(u8, item, "storage.session")) storage_session else if (std.mem.eql(u8, item, "events.tray")) events_tray else if (std.mem.eql(u8, item, "storage.persist")) storage_persist else if (std.mem.eql(u8, item, "commands.register")) commands_register else if (std.mem.eql(u8, item, "ui.panel")) ui_panel else if (std.mem.eql(u8, item, "ui.settings")) ui_settings else if (std.mem.eql(u8, item, "ui.statusbar")) ui_statusbar else if (std.mem.eql(u8, item, "ui.data")) ui_data else if (std.mem.eql(u8, item, "preview.register")) preview_register else if (std.mem.eql(u8, item, "columns.register")) columns_register else if (std.mem.eql(u8, item, "badges.register")) badges_register else if (std.mem.eql(u8, item, "vfs.write")) vfs_write else if (std.mem.eql(u8, item, "vfs.mount")) vfs_mount else if (std.mem.eql(u8, item, "island.widget")) island_widget else if (std.mem.eql(u8, item, "file.read")) file_read else if (runtime_net.permissionHost(item) != null) network_https else if (runtime_peer.permissionChannel(item, runtime_peer.listen_prefix) != null) peer_listen else if (runtime_peer.permissionChannel(item, runtime_peer.connect_prefix) != null) peer_connect else return error.InvalidPlan;
         if (mask & flag != 0) return error.InvalidPlan;
         mask |= flag;
     }
@@ -84,9 +87,30 @@ pub fn parseDigest(s: []const u8) ![32]u8 {
     }
     return out;
 }
+fn validText(s: []const u8, max_len: usize) bool {
+    if (s.len == 0 or s.len > max_len or !std.unicode.utf8ValidateSlice(s)) return false;
+    for (s) |ch| {
+        if (ch < 32 or ch == 127) return false;
+    }
+    return true;
+}
 pub const Plan = struct {
     steps: [max_steps]Step = undefined,
     len: usize = 0,
+    island_set: bool = false,
+    island_clear: bool = false,
+    island_badge: [max_island_badge]u8 = @splat(0),
+    island_badge_len: usize = 0,
+    island_detail: [max_island_detail]u8 = @splat(0),
+    island_detail_len: usize = 0,
+
+    pub fn islandBadge(self: *const Plan) []const u8 {
+        return self.island_badge[0..self.island_badge_len];
+    }
+
+    pub fn islandDetail(self: *const Plan) []const u8 {
+        return self.island_detail[0..self.island_detail_len];
+    }
 
     pub fn decode(bytes: []const u8, mask: u32) !Plan {
         if (bytes.len > max_output or !validMask(mask) or !std.mem.endsWith(u8, bytes, "\n")) return error.InvalidPlan;
@@ -99,6 +123,27 @@ pub const Plan = struct {
             if (line.len == 0) {
                 if (lines.next() != null) return error.InvalidPlan;
                 return p;
+            }
+            if (std.mem.eql(u8, line, "island.clear")) {
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_set) return error.InvalidPlan;
+                p.island_clear = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "island.badge=")) {
+                const value = line["island.badge=".len..];
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_badge_len != 0 or !validText(value, max_island_badge)) return error.InvalidPlan;
+                @memcpy(p.island_badge[0..value.len], value);
+                p.island_badge_len = value.len;
+                p.island_set = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "island.detail=")) {
+                const value = line["island.detail=".len..];
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_detail_len != 0 or !validText(value, max_island_detail)) return error.InvalidPlan;
+                @memcpy(p.island_detail[0..value.len], value);
+                p.island_detail_len = value.len;
+                p.island_set = true;
+                continue;
             }
             const step = token(line) orelse return error.InvalidPlan;
             if (last_only or p.len >= max_steps or (mask & bit(step)) == 0 or (used & bit(step)) != 0) return error.InvalidPlan;
@@ -135,7 +180,7 @@ test "session permission bits never become plan steps" {
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "storage.session\n", mask));
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "copy.path\n", mask));
     try std.testing.expectError(error.InvalidPlan, maskFromText("events.tray,events.tray"));
-    try std.testing.expect(!validMask(8388608));
+    try std.testing.expect(!validMask(16777216));
     try std.testing.expectEqual(peer_listen | peer_connect, try maskFromText("peer.listen.shelf,peer.connect.share"));
     try std.testing.expectError(error.InvalidPlan, maskFromText("peer.listen.shelf,peer.listen.other"));
     try std.testing.expectError(error.InvalidPlan, maskFromText("peer.connect.../x"));
@@ -151,4 +196,14 @@ test "session permission bits never become plan steps" {
     try std.testing.expectEqual(vfs_mount | vfs_write, try maskFromText("vfs.mount,vfs.write"));
     try std.testing.expectEqual(storage_persist, try maskFromText("storage.persist"));
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "storage.persist\n", storage_persist));
+    const iw = try maskFromText("island.widget");
+    try std.testing.expectEqual(island_widget, iw);
+    const decoded = try Plan.decode(header ++ "island.badge=专注中\nisland.detail=距离休息 12 分钟\n", iw);
+    try std.testing.expect(decoded.island_set and !decoded.island_clear);
+    try std.testing.expectEqualStrings("专注中", decoded.islandBadge());
+    try std.testing.expectEqualStrings("距离休息 12 分钟", decoded.islandDetail());
+    const cleared = try Plan.decode(header ++ "island.clear\n", iw);
+    try std.testing.expect(cleared.island_clear and !cleared.island_set);
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.badge=NoGrant\n", mask));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.badge=Bad\x07Text\n", iw));
 }

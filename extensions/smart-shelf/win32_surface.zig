@@ -18,7 +18,7 @@ pub const MotionTrack = extern struct {
 };
 
 comptime {
-    if (@sizeOf(Visual) != 128) @compileError("native visual ABI mismatch");
+    if (@sizeOf(Visual) != 136) @compileError("native visual ABI mismatch");
     if (@sizeOf(MotionTrack) != 40 or @offsetOf(MotionTrack, "velocity") != 24) @compileError("native motion ABI mismatch");
 }
 

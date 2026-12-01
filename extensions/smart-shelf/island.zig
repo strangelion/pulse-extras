@@ -85,8 +85,21 @@ pub const Island = extern struct {
     press_btn: u32 = 0,
     fullscreen_hidden: u32 = 0,
     clock_minute: u32 = 0xFFFF,
+    volume_valid: u32 = 0,
+    volume_percent: u32 = 0,
+    volume_muted: u32 = 0,
+    timer_running: u32 = 0,
+    timer_mode: u32 = 0,
+    timer_seconds: u32 = 1500,
+    hover_pinned: u32 = 0,
+    hover_intent: u32 = 0,
+    lua_active: u32 = 0,
+    last_move_ms: u64 = 0,
+    menu_window: ?*anyopaque = null,
     selected_name: [64]u16 = @splat(0),
     weather_text: [32]u16 = @splat(0),
+    lua_badge: [32]u16 = @splat(0),
+    lua_detail: [64]u16 = @splat(0),
 
     fn encodeUtf16(dest: []u16, text: []const u8) void {
         @memset(dest, 0);
@@ -117,6 +130,18 @@ pub const Island = extern struct {
 
     pub fn setWeatherText(self: *Island, text: []const u8) void {
         encodeUtf16(&self.weather_text, text);
+    }
+
+    pub fn setLuaWidget(self: *Island, badge: []const u8, detail: []const u8) void {
+        encodeUtf16(&self.lua_badge, badge);
+        encodeUtf16(&self.lua_detail, detail);
+        self.lua_active = @intFromBool(badge.len > 0 or detail.len > 0);
+    }
+
+    pub fn clearLuaWidget(self: *Island) void {
+        @memset(&self.lua_badge, 0);
+        @memset(&self.lua_detail, 0);
+        self.lua_active = 0;
     }
 
     pub fn open(self: *Island) bool {

@@ -11,6 +11,7 @@ pub const inner_count_first: u32 = 600;
 pub const outer_count_first: u32 = 620;
 pub const weather_city_first: u32 = 640;
 pub const extra_cmd_first: u32 = 660;
+pub const shortcut_first: u32 = 20000;
 pub const optics_first: u32 = 7000;
 pub const optics_stride: u32 = 256;
 pub const liquid_toggle: u32 = 560;
@@ -35,6 +36,9 @@ pub const Window = extern struct {
     group: u32 = 0,
     closing: u32 = 0,
     liquid_allowed: u32 = 0,
+    recording_shortcut: u32 = 0,
+    hotkey_registered: u32 = 0,
+    cached_visual: @import("profile.zig").Visual = .{},
 
     pub fn open(self: *Window) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

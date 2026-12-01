@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stddef.h>
 #include "../../shared/render/policy.h"
+#include "../../shared/render/style_config.h"
 #include "../../shared/render/d2d_win32.h"
 #include "../../shared/render/gpu_win32.h"
 #include "../../shared/render/window_win32.h"
@@ -16,6 +17,7 @@
 #define shelf_frame_interval pulse_window_frame_interval
 #define shelf_start_animation_timer pulse_window_start_animation_timer
 #define shelf_stop_animation_timer pulse_window_stop_animation_timer
+#define shelf_now_ms pulse_window_now_ms
 #define shelf_dpi_scale pulse_window_dpi_scale
 #define shelf_font_scaled pulse_window_font_scaled
 #define shelf_font pulse_window_font
@@ -24,14 +26,15 @@
 typedef PulseMotionTrack ShelfTrack;
 #define shelf_unit pulse_motion_unit
 #define shelf_smooth pulse_motion_smooth
+#define shelf_smoother pulse_motion_smoother
 #define shelf_pulse pulse_motion_pulse
 #define shelf_snap pulse_motion_snap
 #define shelf_advance pulse_motion_advance
 #define shelf_spring_glow pulse_motion_spring_glow
 #define shelf_retarget_mode pulse_motion_retarget_mode
 #define shelf_retarget pulse_motion_retarget
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh,widget_clock,widget_media,widget_weather,weather_city,hide_fullscreen,auto_save; } ShelfVisual;
-_Static_assert(sizeof(ShelfVisual)==128,"visual ABI");
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh,widget_clock,widget_media,widget_weather,weather_city,hide_fullscreen,auto_save,hover_expand,widget_timer; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==136,"visual ABI");
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
 }
@@ -76,6 +79,7 @@ typedef PulseSurfacePaint ShelfPaint;
 #define shelf_begin_gpu pulse_surface_begin_gpu
 #define shelf_end_gpu pulse_surface_end_gpu
 #define shelf_create_cpu_replacement pulse_surface_create_cpu_replacement
+#define shelf_begin_buffer_motion pulse_surface_begin_buffer_motion
 #define shelf_begin_buffer_quality pulse_surface_begin_buffer_quality
 #define shelf_begin_buffer pulse_surface_begin_buffer
 #define shelf_paint_font pulse_surface_paint_font

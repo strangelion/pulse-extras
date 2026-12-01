@@ -1,7 +1,7 @@
 //! Single-producer/single-consumer mailbox. The worker polls; only the owner
 //! may execute host callbacks. No host pointer or raw method reaches Lua.
 const std = @import("std");
-pub const max_calls = 16;
+pub const max_calls = 32;
 pub const max_request = 128;
 pub const Reply = [5]u32;
 const Phase = enum(u8) { idle, pending, owner, ready };
@@ -110,7 +110,7 @@ test "mailbox enforces one request, sequence, typed reply and strict grammar" {
     box.respond(box.take().?, null);
     try std.testing.expectEqual(@as(c_int, 1), box.poll(second, &reply));
     try std.testing.expectEqualSlices(u32, &.{ 2, 1, 0, 0, 0 }, &reply);
-    for ([_][]const u8{ "PULSE-RPC/1 01 a\n", "PULSE-RPC/1 17 a\n", "PULSE-RPC/1 1 a b\n", "PULSE-RPC/1 1 a\r\n", "PULSE-RPC/1 1 a\x00\n" }) |bad| {
+    for ([_][]const u8{ "PULSE-RPC/1 01 a\n", "PULSE-RPC/1 33 a\n", "PULSE-RPC/1 1 a b\n", "PULSE-RPC/1 1 a\r\n", "PULSE-RPC/1 1 a\x00\n" }) |bad| {
         try std.testing.expect(Request.parse(bad) == null);
     }
     box.reset();

@@ -9,6 +9,8 @@ typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
     HWND controls[96];uint32_t group,closing,liquid_allowed;
+    uint32_t recording_shortcut,hotkey_registered;
+    ShelfVisual cached_visual;
 } Settings;
 int shelf_settings_open(Settings *);
 int shelf_settings_close(Settings *);
@@ -34,10 +36,10 @@ int main(void){
         CHECK(SendMessageW(original,WM_NCHITTEST,0,MAKELPARAM(header_x,header_y))==HTCAPTION);
         SendMessageW(original,WM_CLOSE,0,0);
         CHECK(result==9000&&s.window==original);
-        /* Tab 1: Wheel & Input (inner/outer ComboBoxes + conditional dwell/gesture) */
+        /* Tab 1: Wheel & Input (inner/outer ComboBoxes + in-place keycap shortcut recorder) */
         SendMessageW(s.navigation,LB_SETCURSEL,1,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
-        CHECK(s.group==1&&IsWindowVisible(s.controls[1])&&IsWindowVisible(s.controls[8])&&!IsWindowVisible(s.controls[53]));
+        CHECK(s.group==1&&IsWindowVisible(s.controls[1])&&IsWindowVisible(s.controls[8])&&IsWindowVisible(s.controls[9])&&!IsWindowVisible(s.controls[53]));
         SendMessageW(s.controls[1],CB_SETCURSEL,6,0); /* count = 8 */
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(801,CBN_SELCHANGE),(LPARAM)s.controls[1]);
         CHECK(result==608);
@@ -45,10 +47,23 @@ int main(void){
         shelf_settings_label(&s,8,label,sizeof(label)-1,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(808,BN_CLICKED),(LPARAM)s.controls[8]);
         CHECK(result==608);
+        /* Click Keycap Card (control 9) -> direct in-place recording: XBUTTON2, MBUTTON, Escape cancel */
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(809,BN_CLICKED),(LPARAM)s.controls[9]);
+        CHECK(s.recording_shortcut==1);
+        SendMessageW(s.window,WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON2),0);
+        CHECK(s.recording_shortcut==0&&result==20000u+(4u<<12)+VK_XBUTTON2);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(809,BN_CLICKED),(LPARAM)s.controls[9]);
+        CHECK(s.recording_shortcut==1);
+        SendMessageW(s.window,WM_KEYDOWN,VK_ESCAPE,0);
+        CHECK(s.recording_shortcut==0&&s.window==original);
         /* Tab 2: Island & Widgets */
         SendMessageW(s.navigation,LB_SETCURSEL,2,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
-        CHECK(s.group==2&&IsWindowVisible(s.controls[26])&&IsWindowVisible(s.controls[29])&&!IsWindowVisible(s.controls[8]));
+        CHECK(s.group==2&&IsWindowVisible(s.controls[26])&&IsWindowVisible(s.controls[29])&&IsWindowVisible(s.controls[89])&&IsWindowVisible(s.controls[90])&&!IsWindowVisible(s.controls[8]));
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(889,BN_CLICKED),(LPARAM)s.controls[89]);
+        CHECK(result==669);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(890,BN_CLICKED),(LPARAM)s.controls[90]);
+        CHECK(result==670);
         CHECK(SendMessageW(s.controls[26],CB_GETCOUNT,0,0)==10);
         CHECK(SendMessageW(s.controls[29],CB_GETCOUNT,0,0)==12);
         ShelfVisual v={.confirm=1,.island_position=8,.island_monitor=1,.island_palette=7,.island_style=6,.island_width=120,.island_height=90,.island_radius=20,.widget_clock=1,.widget_media=1,.widget_weather=0,.weather_city=3,.hide_fullscreen=1};

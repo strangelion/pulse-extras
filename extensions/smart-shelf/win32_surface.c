@@ -129,7 +129,7 @@ static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
         if(base_brush){FillRect(dc,&bounds,base_brush);DeleteObject(base_brush);}
     }
     disk(d,dc,c,(f->outer_radius*q),outer); disk(d,dc,c,(f->split_radius*q),inner);
-    uint64_t now=GetTickCount64();
+    uint64_t now=shelf_now_ms();
     for(int i=0;i<CENTER;i++) {
         if(!valid_slot(f,i)) continue;
         const Slot *slot=&f->slots[i];
@@ -220,7 +220,7 @@ static void paint(Surface *s,HWND w) {
         if(s->window==w&&IsWindow(w))recover_cpu(s,w);
         return;
     }
-    ShelfPaint buffer=shelf_begin_buffer_quality(w,dc,f->width,f->height,s->visual.render_quality);
+    ShelfPaint buffer=shelf_begin_buffer_motion(w,dc,f->width,f->height,s->visual.render_quality,s->hover_track.active||s->exit_track.active);
     if(buffer.skip){EndPaint(w,&ps);return;}
     dc=buffer.dc;int q=buffer.scale,drawn=0;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
@@ -256,7 +256,7 @@ static void sample_hover(Surface *s,uint64_t now) {
 static void hover(Surface *s,HWND w,int i) {
     if(s->hover==i) return;
     if(i>=0&&i<=CENTER) SetWindowTextW(w,s->frame.slots[i].label);
-    uint64_t now=GetTickCount64();
+    uint64_t now=shelf_now_ms();
     sample_hover(s,now);
     for(int j=0;j<=CENTER;j++) s->hover_from[j]=s->hover_weights[j];
     s->hover=i;
@@ -303,7 +303,7 @@ static int automatic_tick(Surface *s,HWND w) {
     if(allowed&&s->visual.confirm>=2)
         allowed=s->callback&&s->callback(s->user,3,i,0)==1;
     uint32_t settle=(i>=0&&i<N)?110u:55u;
-    int result=shelf_confirm_tick_ring(&s->auto_state,s->visual.confirm,GetTickCount64(),p.x,p.y,
+    int result=shelf_confirm_tick_ring(&s->auto_state,s->visual.confirm,shelf_now_ms(),p.x,p.y,
         i,allowed,trigger_down(s),shelf_dpi_scale(w,(int)s->visual.gesture_dip),s->visual.dwell_ms,settle);
     if(result==SHELF_CONFIRM_CANCEL){dismiss(s,w);return 1;}
     if(result>=0){
@@ -315,13 +315,13 @@ static int automatic_tick(Surface *s,HWND w) {
     if(s->visual.confirm>=2&&s->auto_state.candidate>=0)InvalidateRect(w,NULL,FALSE);
     return 0;
 }
-uint64_t shelf_native_now(void) { return GetTickCount64(); }
+uint64_t shelf_native_now(void) { return shelf_now_ms(); }
 int shelf_native_animations(void) {
     return shelf_motion_enabled();
 }
 static void animate(Surface *s,HWND w) {
     if(s->closing) {
-        (void)shelf_advance(&s->exit_track,GetTickCount64(),110);
+        (void)shelf_advance(&s->exit_track,shelf_now_ms(),110);
         if(!s->exit_track.active||!shelf_visual_motion(s->visual)) {DestroyWindow(w);return;}
         uint32_t next=shelf_alpha(s->visual,s->exit_track.current);
         if(next!=s->layer_alpha){
@@ -337,7 +337,7 @@ static void animate(Surface *s,HWND w) {
     int was_active=s->hover_track.active;
     if(!enabled&&was_active) shelf_snap(&s->hover_track,1.0f);
     if(was_active) {
-        sample_hover(s,GetTickCount64());InvalidateRect(w,NULL,FALSE);
+        sample_hover(s,shelf_now_ms());InvalidateRect(w,NULL,FALSE);
     }
     uint32_t next_alpha=shelf_alpha(s->visual,(alpha<0||alpha>=255||!enabled)?1.0f:(float)(alpha<64?64:alpha)/255.0f);
     if(next_alpha!=s->layer_alpha){s->layer_alpha=next_alpha;InvalidateRect(w,NULL,FALSE);}
@@ -350,7 +350,7 @@ static void dismiss(Surface *s,HWND w) {
     shelf_access_close(&s->access);
     if(GetCapture()==w) ReleaseCapture();
     shelf_snap(&s->exit_track,shelf_opacity_progress(s->visual,s->layer_alpha));
-    shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
+    shelf_retarget(&s->exit_track,0.0f,shelf_now_ms(),110,shelf_visual_motion(s->visual));
     if(!s->exit_track.active||!shelf_start_animation_timer(w,WHEEL_TIMER)) {DestroyWindow(w);return;}
     animate(s,w);
 }
@@ -392,6 +392,13 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(GetCapture()==w) ReleaseCapture();
             InvalidateRect(w,NULL,FALSE);
             if(i>=0&&i==p) commit(s,i);
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            if(s->edit_mode&&!s->closing&&s->callback){
+                int i=hit(s,lp);
+                if(i>=0&&i<CENTER)(void)s->callback(s->user,4,i,0);
+            }
             return 0;
         }
         case WM_CAPTURECHANGED: s->pressed=-1; InvalidateRect(w,NULL,FALSE); return 0;
@@ -448,7 +455,7 @@ static void recover_cpu(Surface *s,HWND old) {
     if(s->window!=fresh)return;
     if((s->hover_track.active||s->layer_alpha<255)&&shelf_visual_motion(s->visual)){
         if(!shelf_start_animation_timer(fresh,WHEEL_TIMER)){
-            shelf_snap(&s->hover_track,1.0f);sample_hover(s,GetTickCount64());
+            shelf_snap(&s->hover_track,1.0f);sample_hover(s,shelf_now_ms());
             s->layer_alpha=shelf_alpha(s->visual,1.0f);
         }
     }
@@ -498,7 +505,7 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
         POINT p;
         if(GetCursorPos(&p)&&ScreenToClient(w,&p)){
             int held=trigger_down(s);
-            if(s->visual.confirm>=2||held)shelf_confirm_start(&s->auto_state,GetTickCount64(),p.x,p.y);
+            if(s->visual.confirm>=2||held)shelf_confirm_start(&s->auto_state,shelf_now_ms(),p.x,p.y);
         }
     }
     if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&shelf_start_animation_timer(w,WHEEL_TIMER))animate(s,w);

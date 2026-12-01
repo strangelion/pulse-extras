@@ -108,7 +108,7 @@ pub const Entry = struct {
             const allowed = try line(&lines);
             try field(&e.lua_allowed, allowed);
             e.lua_mask = runtime_plan.maskFromText(allowed) catch return error.InvalidManifest;
-            if (!rpc and e.lua_mask & runtime_plan.runtime_caps != 0) return error.InvalidManifest;
+            if (!rpc and (e.lua_mask & (runtime_plan.runtime_caps & ~runtime_plan.island_widget)) != 0) return error.InvalidManifest;
             const worker = try line(&lines);
             try field(&e.lua_worker_text, worker);
             e.lua_worker = runtime_plan.parseDigest(worker) catch return error.InvalidManifest;

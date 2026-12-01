@@ -44,6 +44,8 @@
 #define SETTINGS_OUTER_FIRST 620
 #define SETTINGS_CITY_FIRST 640
 #define SETTINGS_EXTRA_FIRST 660
+#define SETTINGS_SHORTCUT_FIRST 20000u
+#define SETTINGS_SHORTCUT_CARD 9
 #define SETTINGS_GROUPS 5
 #define SETTINGS_NAV 700
 #define SETTINGS_FIRST 800
@@ -53,6 +55,8 @@ typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
     HWND controls[SETTINGS_COUNT];uint32_t group,closing,liquid_allowed;
+    uint32_t recording_shortcut,hotkey_registered;
+    ShelfVisual cached_visual;
 } Settings;
 
 static const WCHAR *const groups[SETTINGS_GROUPS]={
@@ -88,18 +92,36 @@ static int settings_material(HWND w,COLORREF *base,COLORREF *ink) {
     *ink=brightness>=150u*256u?RGB(26,33,42):RGB(242,245,250);
     return 1;
 }
-static void apply_material(HWND w,const ShelfVisual *v) {
+typedef HRESULT (WINAPI *ShelfSetTheme)(HWND,LPCWSTR,LPCWSTR);
+static void apply_material(Settings *s,const ShelfVisual *v) {
+    HWND w=s->window;
     PulseMaterialVisual material=pulse_render_material(v->island_palette,v->theme,v->island_style);
     COLORREF base=pulse_window_rgb(material.base),ink;
     UINT_PTR token=(UINT_PTR)base+1;
     if((UINT_PTR)GetPropW(w,material_prop)==token||!SetPropW(w,material_prop,(HANDLE)token))return;
+    BOOL dark=settings_material(w,&base,&ink)&&ink==RGB(242,245,250);
     HMODULE dwm=LoadLibraryExW(L"dwmapi.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(dwm){
         PulseDwmSet attr=(PulseDwmSet)(void *)GetProcAddress(dwm,"DwmSetWindowAttribute");
-        BOOL dark=settings_material(w,&base,&ink)&&ink==RGB(242,245,250);
         DWORD corner=2; /* DWMWCP_ROUND */
         if(attr){(void)attr(w,20,&dark,sizeof(dark));(void)attr(w,33,&corner,sizeof(corner));}
         FreeLibrary(dwm);
+    }
+    HMODULE ux=LoadLibraryExW(L"uxtheme.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(ux){
+        ShelfSetTheme set_theme=(ShelfSetTheme)(void *)GetProcAddress(ux,"SetWindowTheme");
+        if(set_theme){
+            const WCHAR *theme=dark?L"DarkMode_Explorer":L"Explorer";
+            if(s->navigation)(void)set_theme(s->navigation,theme,NULL);
+            for(unsigned k=0;k<SETTINGS_COUNT;k++){
+                if(!s->controls[k])continue;
+                WCHAR cls[20]={0};
+                if(GetClassNameW(s->controls[k],cls,20)>0&&(lstrcmpiW(cls,L"COMBOBOX")==0||lstrcmpiW(cls,L"EDIT")==0||lstrcmpiW(cls,L"msctls_trackbar32")==0)){
+                    (void)set_theme(s->controls[k],theme,NULL);
+                }
+            }
+        }
+        FreeLibrary(ux);
     }
     RedrawWindow(w,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 }
@@ -212,29 +234,43 @@ static void layout(Settings *s){
         int info_h=shelf_dpi_scale(w,24);
         int y=top;
         place(s,0,x,y,width,info_h);y+=info_h+gap;
-        int rows=6;
-        int rh=(bottom-y-(rows-1)*gap)/rows;
-        int max_h=shelf_dpi_scale(w,48);if(rh>max_h)rh=max_h;
+        int card_h=shelf_dpi_scale(w,60);
+        int rows=5;
+        int rh=(bottom-y-card_h-rows*gap)/rows;
+        int max_h=shelf_dpi_scale(w,44);if(rh>max_h)rh=max_h;
+        if(rh<24)rh=24;
         place(s,SETTINGS_INNER_COMBO,x,y,col2,combo_drop);
         place(s,SETTINGS_OUTER_COMBO,x+col2+gap,y,col2,combo_drop);
         y+=rh+gap;
         place(s,3,x,y,col2,rh);
         place(s,SETTINGS_BINDING,x+col2+gap,y,col2,combo_drop);
         y+=rh+gap;
-        static const unsigned rest[]={6,7,5,8,9,10,11,12};
-        for(unsigned i=0;i<sizeof(rest)/sizeof(rest[0]);i++){
-            place(s,rest[i],x+(int)(i%2)*(col2+gap),y+(int)(i/2)*(rh+gap),col2,rh);
-        }
+        place(s,6,x,y,col2,rh);
+        place(s,7,x+col2+gap,y,col2,rh);
+        y+=rh+gap;
+        place(s,5,x,y,col2,rh);
+        place(s,8,x+col2+gap,y,col2,rh);
+        y+=rh+gap;
+        /* Full-width Pulse-style Keycap Shortcut Viewer & Direct Recorder */
+        place(s,SETTINGS_SHORTCUT_CARD,x,y,width,card_h);
+        y+=card_h+gap;
+        int col3=(width-2*gap)/3;
+        place(s,10,x,y,col3,rh);
+        place(s,11,x+col3+gap,y,col3,rh);
+        place(s,12,x+2*(col3+gap),y,width-2*(col3+gap),rh);
         return;
     }
     if(group==2){
         /* Tab 2: Island & Widgets */
-        int rows=7;
+        int rows=8;
         int rh=(avail-(rows-1)*gap)/rows;
         if(rh<20)rh=20;
         int y=top;
         place(s,18,x,y,col2,rh);
         place(s,84,x+col2+gap,y,col2,rh);
+        y+=rh+gap;
+        place(s,89,x,y,col2,rh);
+        place(s,90,x+col2+gap,y,col2,rh);
         y+=rh+gap;
         place(s,SETTINGS_POSITION,x,y,col2,combo_drop);
         place(s,SETTINGS_MONITOR,x+col2+gap,y,col2,combo_drop);
@@ -324,9 +360,164 @@ static void set_hovered_ctrl(Settings *s,HWND ctrl){
     if(prev&&IsWindow(prev))InvalidateRect(prev,NULL,FALSE);
     if(ctrl&&IsWindow(ctrl))InvalidateRect(ctrl,NULL,FALSE);
 }
+static void settings_vk_name(uint32_t vk,WCHAR *out,size_t cap){
+    if(vk==VK_SPACE)lstrcpynW(out,L"Space",(int)cap);
+    else if(vk==VK_XBUTTON1)lstrcpynW(out,L"鼠标侧键 1 (X1)",(int)cap);
+    else if(vk==VK_XBUTTON2)lstrcpynW(out,L"鼠标侧键 2 (X2)",(int)cap);
+    else if(vk==VK_MBUTTON)lstrcpynW(out,L"鼠标中键",(int)cap);
+    else if((vk>='A'&&vk<='Z')||(vk>='0'&&vk<='9')){out[0]=(WCHAR)vk;out[1]=0;}
+    else if(vk>=VK_F1&&vk<=VK_F24)swprintf(out,cap,L"F%u",(unsigned)(vk-VK_F1+1));
+    else lstrcpynW(out,L"Key",(int)cap);
+}
+static int settings_draw_keycap(HDC dc,HWND w,int right_x,int cy,int cap_h,const WCHAR *text,COLORREF cap_bg,COLORREF cap_edge,COLORREF cap_shadow,COLORREF ink){
+    RECT meas={0,0,400,cap_h};
+    DrawTextW(dc,text,-1,&meas,DT_CALCRECT|DT_SINGLELINE|DT_NOPREFIX);
+    int pad_x=shelf_dpi_scale(w,10);
+    int min_w=shelf_dpi_scale(w,28);
+    int cap_w=(meas.right-meas.left)+pad_x*2;
+    if(cap_w<min_w)cap_w=min_w;
+    int x0=right_x-cap_w;
+    int y0=cy-cap_h/2;
+    int rad=shelf_dpi_scale(w,6);
+    SelectObject(dc,GetStockObject(DC_BRUSH));
+    SelectObject(dc,GetStockObject(DC_PEN));
+    /* Crisp bottom 3D bevel matching Pulse's keycap style */
+    SetDCBrushColor(dc,cap_shadow);
+    SetDCPenColor(dc,cap_shadow);
+    RoundRect(dc,x0,y0+shelf_dpi_scale(w,2),right_x,y0+cap_h+shelf_dpi_scale(w,2),rad,rad);
+    SetDCBrushColor(dc,cap_bg);
+    SetDCPenColor(dc,cap_edge);
+    RoundRect(dc,x0,y0,right_x,y0+cap_h,rad,rad);
+    RECT tr={x0,y0,right_x,y0+cap_h};
+    SetTextColor(dc,ink);
+    DrawTextW(dc,text,-1,&tr,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    return x0;
+}
+static void settings_draw_shortcut_card(Settings *s,HWND w,HDC dc,RECT box,COLORREF base,COLORREF ink,int custom,int hovered,int recording){
+    COLORREF accent=RGB(100,183,235);
+    COLORREF fill=custom?(recording?shelf_blend(base,accent,.20f):shelf_blend(base,ink,hovered?.18f:.10f)):GetSysColor(hovered?COLOR_3DLIGHT:COLOR_BTNFACE);
+    COLORREF stroke=recording?accent:(custom?shelf_blend(base,ink,hovered?.48f:.26f):GetSysColor(COLOR_BTNSHADOW));
+    COLORREF fg=custom?ink:GetSysColor(COLOR_BTNTEXT);
+    COLORREF sub=recording?(custom?shelf_blend(ink,accent,.72f):RGB(20,108,180)):(custom?shelf_blend(base,ink,.64f):GetSysColor(COLOR_GRAYTEXT));
+    SetDCBrushColor(dc,custom?base:GetSysColor(COLOR_WINDOW));
+    FillRect(dc,&box,(HBRUSH)GetStockObject(DC_BRUSH));
+    SelectObject(dc,GetStockObject(DC_BRUSH));SetDCBrushColor(dc,fill);
+    SelectObject(dc,GetStockObject(DC_PEN));SetDCPenColor(dc,stroke);
+    int rad=custom?shelf_dpi_scale(w,10):0;
+    if(rad)RoundRect(dc,box.left,box.top,box.right,box.bottom,rad,rad);
+    else Rectangle(dc,box.left,box.top,box.right,box.bottom);
+    /* Right-aligned Pulse-style keycaps */
+    const WCHAR *caps[5]={0};
+    WCHAR keybuf[32]={0};
+    int cap_count=0;
+    if(recording){
+        if(GetKeyState(VK_CONTROL)<0)caps[cap_count++]=L"Ctrl";
+        if(GetKeyState(VK_MENU)<0)caps[cap_count++]=L"Alt";
+        if(GetKeyState(VK_SHIFT)<0)caps[cap_count++]=L"Shift";
+        caps[cap_count++]=L"按键 / 侧键...";
+    }else if(s->cached_visual.trigger==4){
+        settings_vk_name(s->cached_visual.hotkey_key==VK_XBUTTON1?VK_XBUTTON1:VK_XBUTTON2,keybuf,32);
+        caps[cap_count++]=keybuf;
+    }else if(s->cached_visual.trigger==1){
+        caps[cap_count++]=L"鼠标中键";
+    }else if(s->cached_visual.trigger==0){
+        caps[cap_count++]=L"未绑定";
+    }else{
+        uint32_t mods=s->cached_visual.hotkey_mods;
+        if(mods&2u)caps[cap_count++]=L"Ctrl";
+        if(mods&1u)caps[cap_count++]=L"Alt";
+        if(mods&4u)caps[cap_count++]=L"Shift";
+        settings_vk_name(s->cached_visual.hotkey_key?s->cached_visual.hotkey_key:VK_SPACE,keybuf,32);
+        caps[cap_count++]=keybuf;
+    }
+    int pad_x=shelf_dpi_scale(w,14);
+    int cap_h=shelf_dpi_scale(w,26);
+    int cy=(box.top+box.bottom)/2;
+    int rx=box.right-pad_x;
+    int cap_gap=shelf_dpi_scale(w,6);
+    COLORREF cap_bg=recording?shelf_blend(fill,accent,.28f):(custom?shelf_blend(base,ink,.16f):GetSysColor(COLOR_WINDOW));
+    COLORREF cap_edge=recording?accent:(custom?shelf_blend(base,ink,.42f):GetSysColor(COLOR_BTNSHADOW));
+    COLORREF cap_shadow=custom?shelf_blend(base,RGB(0,0,0),.45f):GetSysColor(COLOR_3DSHADOW);
+    for(int i=cap_count-1;i>=0;--i){
+        rx=settings_draw_keycap(dc,w,rx,cy,cap_h,caps[i],cap_bg,cap_edge,cap_shadow,fg);
+        if(i>0){
+            int plus_w=shelf_dpi_scale(w,12);
+            RECT pr={rx-plus_w,cy-cap_h/2,rx,cy+cap_h/2};
+            SetTextColor(dc,sub);
+            DrawTextW(dc,L"+",-1,&pr,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+            rx-=plus_w;
+        }else{
+            rx-=cap_gap;
+        }
+    }
+    /* Left-aligned title & status subtitle */
+    int left_right=rx-shelf_dpi_scale(w,8);
+    if(left_right>box.left+pad_x+40){
+        RECT title_rc={box.left+pad_x,box.top+shelf_dpi_scale(w,8),left_right,cy};
+        RECT sub_rc={box.left+pad_x,cy,left_right,box.bottom-shelf_dpi_scale(w,7)};
+        SetTextColor(dc,fg);
+        DrawTextW(dc,L"呼出快捷轮盘 · 快捷键 / 侧键",-1,&title_rc,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+        const WCHAR *hint=recording?L"● 正在录制：请按组合键、鼠标侧键(X1/X2)或中键（Esc 取消）":
+            s->cached_visual.trigger==4?L"点击重新录入 · 当前绑定鼠标侧键":
+            s->cached_visual.trigger==1?L"点击重新录入 · 当前绑定鼠标中键":
+            s->cached_visual.trigger==2?(s->hotkey_registered?L"点击重新录入 · 全局热键已生效":L"点击重新录入 · 打开灵动岛后生效"):
+            L"点击此处直接录入键盘组合键、鼠标侧键或中键";
+        SetTextColor(dc,sub);
+        DrawTextW(dc,hint,-1,&sub_rc,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+    }
+}
+static int settings_handle_shortcut_input(Settings *s,UINT msg,WPARAM wp,LPARAM lp){
+    if(!s->recording_shortcut||s->closing)return 0;
+    HWND card=s->controls[SETTINGS_SHORTCUT_CARD];
+    if(msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN){
+        if(wp==VK_ESCAPE){
+            s->recording_shortcut=0;
+            if(card)InvalidateRect(card,NULL,FALSE);
+            return 1;
+        }
+        if(wp==VK_CONTROL||wp==VK_MENU||wp==VK_SHIFT||wp==VK_LCONTROL||wp==VK_RCONTROL||wp==VK_LMENU||wp==VK_RMENU||wp==VK_LSHIFT||wp==VK_RSHIFT){
+            if(card)InvalidateRect(card,NULL,FALSE);
+            return 1;
+        }
+        if(lp&(1L<<30))return 1;
+        uint32_t mods=(GetKeyState(VK_MENU)<0?1u:0u)|(GetKeyState(VK_CONTROL)<0?2u:0u)|(GetKeyState(VK_SHIFT)<0?4u:0u);
+        if(shelf_valid_chord((uint32_t)wp,mods)){
+            uint32_t trig=(s->cached_visual.trigger==2||s->cached_visual.trigger==3)?s->cached_visual.trigger:2u;
+            s->recording_shortcut=0;
+            s->cached_visual.trigger=trig;s->cached_visual.hotkey_key=(uint32_t)wp;s->cached_visual.hotkey_mods=mods;
+            if(card)InvalidateRect(card,NULL,FALSE);
+            if(s->callback)s->callback(s->user,SETTINGS_SHORTCUT_FIRST+((trig&7u)<<12)+((mods&7u)<<8)+((uint32_t)wp&0xFFu));
+        }
+        return 1;
+    }
+    if(msg==WM_KEYUP||msg==WM_SYSKEYUP){
+        if(card)InvalidateRect(card,NULL,FALSE);
+        return 1;
+    }
+    if(msg==WM_XBUTTONUP){
+        UINT btn=HIWORD(wp);
+        if(btn==XBUTTON1||btn==XBUTTON2){
+            uint32_t key=(btn==XBUTTON1)?VK_XBUTTON1:VK_XBUTTON2;
+            s->recording_shortcut=0;
+            s->cached_visual.trigger=4u;s->cached_visual.hotkey_key=key;s->cached_visual.hotkey_mods=0;
+            if(card)InvalidateRect(card,NULL,FALSE);
+            if(s->callback)s->callback(s->user,SETTINGS_SHORTCUT_FIRST+(4u<<12)+(key&0xFFu));
+            return 1;
+        }
+    }
+    if(msg==WM_MBUTTONUP){
+        s->recording_shortcut=0;
+        s->cached_visual.trigger=1u;s->cached_visual.hotkey_key=VK_MBUTTON;s->cached_visual.hotkey_mods=0;
+        if(card)InvalidateRect(card,NULL,FALSE);
+        if(s->callback)s->callback(s->user,SETTINGS_SHORTCUT_FIRST+(1u<<12)+(VK_MBUTTON&0xFFu));
+        return 1;
+    }
+    return 0;
+}
 /* Native child key routing and owner-drawn hover tracking. */
 static LRESULT CALLBACK settings_child(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     Settings *s=(Settings *)data;
+    if(s->recording_shortcut&&settings_handle_shortcut_input(s,msg,wp,lp))return (msg==WM_XBUTTONUP)?TRUE:0;
     if(msg==WM_MOUSEMOVE){
         if((GetWindowLongPtrW(w,GWL_STYLE)&BS_TYPEMASK)==BS_OWNERDRAW){
             TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,w,0};
@@ -365,6 +556,7 @@ static HWND control(HWND w,const WCHAR *kind,const WCHAR *label,DWORD style,int 
 }
 static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     Settings *s=(Settings *)data;
+    if(s->recording_shortcut&&settings_handle_shortcut_input(s,msg,wp,lp))return (msg==WM_XBUTTONUP)?TRUE:0;
     switch(msg){
         case WM_PAINT:{
             COLORREF base,ink;
@@ -383,12 +575,20 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             int disabled=(draw->itemState&ODS_DISABLED)!=0;
             int selected=(draw->itemState&ODS_SELECTED)!=0;
             int hovered=!disabled&&((HWND)GetPropW(w,hover_prop)==draw->hwndItem);
-            COLORREF fill=custom?shelf_blend(base,ink,disabled?.05f:selected?.26f:hovered?.19f:.11f):GetSysColor(hovered?COLOR_3DLIGHT:COLOR_BTNFACE);
-            COLORREF stroke=custom?shelf_blend(base,ink,hovered?.48f:.26f):GetSysColor(COLOR_BTNSHADOW);
-            COLORREF text_color=custom?(disabled?shelf_blend(base,ink,.45f):ink):GetSysColor(disabled?COLOR_GRAYTEXT:COLOR_BTNTEXT);
             HDC dc=draw->hDC;
             int saved=SaveDC(dc);if(!saved)return TRUE;
             RECT box=draw->rcItem;
+            HFONT font=(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0);
+            if(font)SelectObject(dc,font);
+            SetBkMode(dc,TRANSPARENT);
+            if(draw->CtlID==SETTINGS_FIRST+SETTINGS_SHORTCUT_CARD){
+                settings_draw_shortcut_card(s,w,dc,box,base,ink,custom,hovered,s->recording_shortcut!=0);
+                if(draw->itemState&ODS_FOCUS){InflateRect(&box,-3,-3);DrawFocusRect(dc,&box);}
+                RestoreDC(dc,saved);return TRUE;
+            }
+            COLORREF fill=custom?shelf_blend(base,ink,disabled?.05f:selected?.26f:hovered?.19f:.11f):GetSysColor(hovered?COLOR_3DLIGHT:COLOR_BTNFACE);
+            COLORREF stroke=custom?shelf_blend(base,ink,hovered?.48f:.26f):GetSysColor(COLOR_BTNSHADOW);
+            COLORREF text_color=custom?(disabled?shelf_blend(base,ink,.45f):ink):GetSysColor(disabled?COLOR_GRAYTEXT:COLOR_BTNTEXT);
             SetDCBrushColor(dc,custom?base:GetSysColor(COLOR_WINDOW));
             FillRect(dc,&box,(HBRUSH)GetStockObject(DC_BRUSH));
             SelectObject(dc,GetStockObject(DC_BRUSH));SetDCBrushColor(dc,fill);
@@ -404,9 +604,7 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             int diameter=custom?shelf_dpi_scale(w,10):0;
             if(diameter)RoundRect(dc,box.left,box.top,box.right,box.bottom,diameter,diameter);
             else Rectangle(dc,box.left,box.top,box.right,box.bottom);
-            HFONT font=(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0);
-            if(font)SelectObject(dc,font);
-            SetTextColor(dc,text_color);SetBkMode(dc,TRANSPARENT);
+            SetTextColor(dc,text_color);
             if(card&&custom){
                 unsigned index=draw->CtlID-SETTINGS_FIRST-SETTINGS_MATERIAL;
                 int padding=shelf_dpi_scale(w,10),middle=(box.left+box.right)/2;
@@ -433,7 +631,13 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             if(draw->itemState&ODS_FOCUS){InflateRect(&box,-3,-3);DrawFocusRect(dc,&box);}
             RestoreDC(dc,saved);return TRUE;
         }
-        case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORLISTBOX:{
+        case WM_ACTIVATE:
+            if(LOWORD(wp)==WA_INACTIVE&&s->recording_shortcut){
+                s->recording_shortcut=0;
+                if(s->controls[SETTINGS_SHORTCUT_CARD])InvalidateRect(s->controls[SETTINGS_SHORTCUT_CARD],NULL,FALSE);
+            }
+            break;
+        case WM_CTLCOLORBTN:case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORLISTBOX:{
             COLORREF base,ink;
             if(settings_material(w,&base,&ink)){
                 HDC dc=(HDC)wp;
@@ -489,7 +693,14 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             unsigned code=LOWORD(wp);
             if(code==SETTINGS_NAV&&HIWORD(wp)==LBN_SELCHANGE){
                 LRESULT group=SendMessageW(s->navigation,LB_GETCURSEL,0,0);
-                if(group>=0&&group<SETTINGS_GROUPS){s->group=(uint32_t)group;layout(s);}return 0;
+                if(group>=0&&group<SETTINGS_GROUPS){s->recording_shortcut=0;s->group=(uint32_t)group;layout(s);}return 0;
+            }
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_SHORTCUT_CARD&&HIWORD(wp)==BN_CLICKED&&
+               (HWND)lp==s->controls[SETTINGS_SHORTCUT_CARD]&&IsWindowVisible((HWND)lp)){
+                s->recording_shortcut=!s->recording_shortcut;
+                SetFocus((HWND)lp);
+                InvalidateRect((HWND)lp,NULL,FALSE);
+                return 0;
             }
             if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_MATERIAL&&code<SETTINGS_FIRST+SETTINGS_MATERIAL+5&&
                HIWORD(wp)==BN_CLICKED&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
@@ -569,6 +780,7 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             break;
         }
         case WM_CLOSE:
+            s->recording_shortcut=0;
             if(!s->closing&&s->callback){s->callback(s->user,SETTINGS_CLOSE_REQUEST);return 0;}
             DestroyWindow(w);return 0;
         case WM_NCDESTROY:
@@ -578,7 +790,7 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             RemoveWindowSubclass(w,settings_proc,id);
             if(s->font){DeleteObject(s->font);s->font=NULL;}
             s->window=NULL;s->navigation=NULL;s->heading=NULL;s->status=NULL;
-            s->callback=NULL;s->user=NULL;s->closing=0;
+            s->callback=NULL;s->user=NULL;s->closing=0;s->recording_shortcut=0;
             for(unsigned k=0;k<SETTINGS_COUNT;k++)s->controls[k]=NULL;
             break;
         default:break;
@@ -602,7 +814,7 @@ int shelf_settings_open(Settings *s){
     HWND w=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,L"STATIC",L"Smart Shelf · 灵动架",
         WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,x,y,width,height,NULL,NULL,NULL,NULL);
     if(!w)return 0;
-    s->window=w;s->closing=0;s->group=0;s->font=NULL;
+    s->window=w;s->closing=0;s->group=0;s->font=NULL;s->recording_shortcut=0;
     if(!SetWindowSubclass(w,settings_proc,1,(DWORD_PTR)s)){DestroyWindow(w);s->window=NULL;return 0;}
     s->navigation=control(w,L"LISTBOX",L"",WS_VISIBLE|WS_TABSTOP|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_BORDER,SETTINGS_NAV);
     s->heading=control(w,L"STATIC",L"",WS_VISIBLE|SS_LEFT,0);
@@ -612,7 +824,7 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,s->group,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        if(k>=89)continue;
+        if(k>=91)continue;
         if(k>=SETTINGS_EXTRA){
             s->controls[k]=control(w,L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
         }else if(k>=SETTINGS_MANAGER){
@@ -679,7 +891,7 @@ fail:
     DestroyWindow(w);return 0;
 }
 int shelf_settings_close(Settings *s){
-    s->closing=1;s->callback=NULL;s->user=NULL;
+    s->closing=1;s->recording_shortcut=0;s->callback=NULL;s->user=NULL;
     if(!s->window){s->closing=0;return 1;}
     HWND w=s->window;
     if(DestroyWindow(w)||!IsWindow(w)){s->window=NULL;return 1;}
@@ -696,11 +908,18 @@ void shelf_settings_label(Settings *s,uint32_t index,const unsigned char *bytes,
     if(len&&n<=0)return;
     value[n]=0;
     SetWindowTextW(ctrl,value);
-    if(index>0&&index<SETTINGS_COUNT)EnableWindow(ctrl,enabled!=0);
+    if(index==SETTINGS_SHORTCUT_CARD){
+        EnableWindow(ctrl,TRUE);
+        InvalidateRect(ctrl,NULL,FALSE);
+    }else if(index>0&&index<SETTINGS_COUNT){
+        EnableWindow(ctrl,enabled!=0);
+    }
 }
 void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed,uint32_t inner_count,uint32_t outer_count){
     if(!s->window||s->closing||!v)return;
-    apply_material(s->window,v);
+    s->cached_visual=*v;
+    if(s->controls[SETTINGS_SHORTCUT_CARD])InvalidateRect(s->controls[SETTINGS_SHORTCUT_CARD],NULL,FALSE);
+    apply_material(s,v);
     combo_select(s->controls[SETTINGS_INNER_COMBO],inner_count);
     combo_select(s->controls[SETTINGS_OUTER_COMBO],outer_count);
     combo_select(s->controls[SETTINGS_POSITION],v->island_position);
