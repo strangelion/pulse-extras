@@ -643,3 +643,7 @@ The default preference for the planned native GPU sprite backend is Vulkan, foll
 ### Vulkan session recreation
 
 Resize/outfit replacement now validates and commits the replacement CPU DIB, then stages one owned sprite cell for GPU recreation after the previous session retires. The retirement/recreation admission window is bounded to 500 ms; failure retains CPU. A single-entry exact-byte cache skips identical cell uploads. Hidden helpers retire already queued work without sampling additional frames. Visible style-transition appearance, click-through reentry, cross-process sharing and physical performance remain unverified. No benchmark claim is made.
+
+### Vulkan-first packaging
+
+Test candidates and signed release builds now stage pinned Vulkan headers and validated SPIR-V from the same workflow run, then build `pulse-pet.exe` with `-Dpet-vulkan=true`. Missing inputs fail packaging rather than silently shipping CPU-only. CPU-only local development builds remain available. The shader job runs only for Companion selections in packaging workflows. The existing stable release acceptance gate remains unchanged. Hardware and packaged-host verification are still required; no release was published by this change.

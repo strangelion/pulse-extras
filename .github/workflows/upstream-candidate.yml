@@ -29,6 +29,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Parse the same request as the packager; build shaders only when selected.
+  selection:
+    runs-on: ubuntu-latest
+    outputs:
+      companion: ${{ steps.select.outputs.companion }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - id: select
+        env:
+          CANDIDATE_REQUEST: ${{ inputs.request || 'all=0.0.0-upstream' }}
+        run: python -c 'import os,sys; sys.path.insert(0,"scripts"); import release_workflow as r; items=r.plan(os.environ["CANDIDATE_REQUEST"],"dry-run"); print("companion="+str(any(x["product"]=="companion" for x in items)).lower(),file=open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8"))'
+  companion-shaders:
+    needs: selection
+    if: needs.selection.outputs.companion == 'true'
+    uses: ./.github/workflows/vulkan-shaders.yml
   regression:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_regression }}
     uses: ./.github/workflows/zig.yml
@@ -36,10 +56,10 @@ jobs:
       contents: read
 
   package:
-    needs: regression
+    needs: [regression, selection, companion-shaders]
     # Manual packaging may explicitly omit regression; failures/cancellations
     # in a requested regression must never be treated as a pass.
-    if: ${{ !cancelled() && (needs.regression.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.run_regression && needs.regression.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.selection.result == 'success' && (needs.companion-shaders.result == 'success' || (needs.companion-shaders.result == 'skipped' && needs.selection.outputs.companion != 'true')) && (needs.regression.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.run_regression && needs.regression.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 50
     env:
@@ -81,6 +101,23 @@ jobs:
           rustup show active-toolchain
           rustc --version
           rustup target add x86_64-pc-windows-msvc
+      - name: Checkout pinned Vulkan headers for Companion
+        if: needs.selection.outputs.companion == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2
+          path: zig-out/vulkan-headers
+          persist-credentials: false
+      - name: Download validated Companion shader
+        if: needs.selection.outputs.companion == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-vulkan-lens
+          path: zig-out/vulkan
+      - name: Embed validated Companion shader
+        if: needs.selection.outputs.companion == 'true'
+        run: python scripts/embed_vulkan_shader.py zig-out/vulkan/batch2d.spv zig-out/vulkan/generated/pulse_batch_spv.h
       - name: Package selected extensions (never publish)
         shell: pwsh
         run: python scripts/release_workflow.py candidate --request "$env:CANDIDATE_REQUEST" --out .local/upstream-candidates

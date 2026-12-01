@@ -44,7 +44,7 @@ _PROFILES = {
     ),
     "companion": _NATIVE_BUILD + (
         "zig build companion-runtime-bridge -Doptimize=ReleaseSafe",
-        "zig build pet -Doptimize=ReleaseSafe",
+        "zig build pet -Doptimize=ReleaseSafe -Dpet-vulkan=true",
     ),
 }
 _FIELDS = {"key", "id", "manifest", "library", "members", "build_profile"}
