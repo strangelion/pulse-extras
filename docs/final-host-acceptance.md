@@ -154,3 +154,32 @@ machine. The installed fix uses DXGI and does not require a system picker.
 The masked live path intentionally uses D3D11. This run does not establish
 installed Vulkan presentation on an unmasked desktop, physical multi-monitor
 coverage, or installed performance and resource budgets.
+
+#### D3D11 drag motion and installed Vulkan retest
+
+On the same isolated Pulse 1.0.62 and Intel Iris Xe host, the physical
+Vulkan fixture passed compute and same-adapter BGRA8 interop, including
+advancing frame generations and a hidden DirectComposition commit.
+Installed Vulkan remains blocked on this desktop. Sampling with a full
+controlled matte produced only D3D11 lens output while consent was active.
+The separate DXGI metadata probe saw zero masked frames before and after
+consent, and 66 masked frames during the capture interval.
+
+The installed motion candidate uses client hit testing for the island,
+keeps the initial fade across missed samples, and accelerates adaptive
+capture on moving crop misses. An attempted update without a fresh desktop
+frame keeps the image invalid. The native test exercises capture and move
+after a successful client hit.
+
+In a 72-step native input replay at 144 DPI, the liquid island reached all
+72 requested positions within the 28 ms deadline. The position P95 was
+15.2 ms. The prepared D3D11 crop matched 44 positions within the deadline,
+with a P95 of 19.5 ms among those matched samples. This records matching
+crop and presenter state, with monitor scanout timing outside the sample.
+The solid control reached all 72 positions with a P95 of 17.2 ms. The
+liquid lens used a single fade epoch throughout the replay.
+
+The installed unsigned development archive had SHA-256
+`7ce5eefdb8b13fb98d9c7f80b3134affec964daa3a9ca98add7a1cf6a2751f14`
+and the loaded extension DLL had SHA-256
+`6f30c4cadd3ce3803b159218a055550a4314a416c24eb9b80aedc94d112e130e`.

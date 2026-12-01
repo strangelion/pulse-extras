@@ -51,7 +51,7 @@ typedef struct {
     ID2D1RenderTarget *bitmap_target;
     UINT iw,ih,ow,oh;
     ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start;
-    uint32_t valid,ready,failed,visible,idle_polls,poll_interval,masked_input;
+    uint32_t valid,ready,failed,idle_polls,poll_interval,masked_input;
     PulseLiquidParams last_params;
 #ifdef PULSE_ENABLE_VULKAN
     PulseVkLive *vk_live;
@@ -97,11 +97,11 @@ static inline void pulse_liquid_images_release(PulseLiquid *l) {
     if(l->input)l->input->lpVtbl->Release(l->input);
     if(l->output)l->output->lpVtbl->Release(l->output);
     l->srv=NULL;l->rtv=NULL;l->input=NULL;l->output=NULL;
-    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;l->visible=0;l->idle_polls=0;l->poll_interval=0;
+    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;l->idle_polls=0;l->poll_interval=0;
 }
 static inline void pulse_liquid_capture_release(PulseLiquid *l) {
     if(l->dup)l->dup->lpVtbl->Release(l->dup);
-    l->dup=NULL;l->monitor=NULL;l->miss_since=0;l->visible=0;l->masked_input=0;
+    l->dup=NULL;l->monitor=NULL;l->miss_since=0;l->masked_input=0;
     pulse_liquid_images_release(l);
 }
 static inline void pulse_liquid_dispose(PulseLiquid *l) {
@@ -286,10 +286,12 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     DXGI_OUTDUPL_FRAME_INFO info={0};IDXGIResource *resource=NULL;
     int moving=!EqualRect(&l->window,&r);
     if(moving)l->idle_polls=0;
-    l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
-    /* Even a cache miss must not poll the output on every nested animation
-     * repaint. Geometry changes reproject a valid crop without polling. */
-    int poll=!l->last_poll||now-l->last_poll>=(!covered?16u:l->poll_interval);
+    const int fast_motion=moving&&!optics.refresh&&quality!=1&&!pressured;
+    l->poll_interval=fast_motion?16u:pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
+    /* A moving crop miss needs a chance to pick up each desktop present.
+     * Bound nonblocking acquire attempts even when input repaints faster. */
+    uint32_t minimum_poll=covered?l->poll_interval:(fast_motion?8u:16u);
+    int poll=!l->last_poll||now-l->last_poll>=minimum_poll;
     if(poll){
         l->last_poll=now;
         HRESULT hr=l->dup->lpVtbl->AcquireNextFrame(l->dup,0,&info,&resource);
@@ -302,7 +304,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                 if(now-l->miss_since>=120&&(!l->last_reconnect||now-l->last_reconnect>=500)){
                     pulse_liquid_capture_release(l);l->last_reconnect=now;
                 }
-                pulse_liquid_note(w,hr);l->visible=0;return 0;
+                pulse_liquid_note(w,hr);return 0;
             }
         }else if(FAILED(hr)){
             pulse_liquid_note(w,hr);pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;
@@ -345,14 +347,19 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             if(!l->valid){
                 /* Distinguish a masked frame from DuplicateOutput denial. */
                 pulse_liquid_note(w,l->masked_input?HRESULT_FROM_WIN32(ERROR_CONTENT_BLOCKED):E_FAIL);
-                pulse_liquid_images_release(l);
-                l->last_poll=now;l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,0,pressured);
+                /* A pointer-only event cannot refresh the image. Leave its
+                 * contents invalid and reuse only the allocation on a copy. */
+                if(fresh){
+                    pulse_liquid_images_release(l);
+                    l->last_poll=now;
+                    l->poll_interval=fast_motion?16u:pulse_render_lens_interval(optics.refresh,quality,0,pressured);
+                }
                 return 0;
             }
             if(!reuse)was_ready=0;
         }
     }
-    if(!covered||!l->valid){l->visible=0;
+    if(!covered||!l->valid){
 #ifdef PULSE_ENABLE_VULKAN
         pulse_vk_live_release(&l->vk_live);l->vk_ready=0;l->vk_stable_since=0;
 #endif
@@ -360,11 +367,11 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     }
     l->miss_since=0;
     UINT cw=(UINT)(l->crop.right-l->crop.left),ch=(UINT)(l->crop.bottom-l->crop.top);
-    if(!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)||!l->valid){l->visible=0;return 0;}
+    if(!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)||!l->valid)return 0;
     PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,(float)optics.refraction},
         {(float)(r.left-l->crop.left),(float)(r.top-l->crop.top),(float)cw,(float)ch},
         {(float)l->iw,(float)l->ih,(float)optics.blur,(float)optics.dispersion},{(float)optics.highlight/100.0f,0,0,0}};
-    l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
+    l->poll_interval=fast_motion?16u:pulse_render_lens_interval(optics.refresh,quality,l->idle_polls,pressured);
     int unchanged=was_ready&&memcmp(&params,&l->last_params,sizeof(params))==0;
     l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN
@@ -394,8 +401,8 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         pulse_liquid_note_mask(w,l->masked_input);
         pulse_liquid_note(w,S_OK);
         l->last_params=params;l->window=r;
-        if(!l->visible){l->visible=1;l->fade_start=now;}
-    }else l->visible=0;
+        if(!l->fade_start)l->fade_start=now;
+    }
     return l->ready!=0;
 }
 static inline int pulse_liquid_draw(PulseLiquid *l,PulseD2D *d,int width,int height,int scale,float opacity) {

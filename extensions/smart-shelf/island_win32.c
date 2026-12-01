@@ -287,9 +287,10 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
     }
     int lens_drawn=0;
     if(liquid&&d&&!high&&liquid->ready){
-        /* Cross-fade newly available pixels over the normal material, not
-         * over a stale capture. Text and hit geometry never interpolate. */
-        float mix=pulse_render_transition(GetTickCount64(),liquid->fade_start,shelf_visual_motion(s->visual)?180u:0u);
+        /* Fade in the first usable frame. During a drag, show each
+         * fresh frame at full strength as soon as it is available. */
+        uint32_t fade_ms=s->moving==2||!shelf_visual_motion(s->visual)?0u:180u;
+        float mix=pulse_render_transition(GetTickCount64(),liquid->fade_start,fade_ms);
         if(mix>0&&pulse_liquid_draw(liquid,d,rc.right/q,rc.bottom/q,q,mix)){
             pulse_d2d_fill_alpha(d,rc,base,.22f*mix);
             lens_drawn=1;
@@ -580,8 +581,9 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(acrylic_frame(w))return 0;
             break;
         case WM_NCHITTEST:
-            if(acrylic_frame(w))return HTCLIENT;
-            break;
+            /* STATIC is the allocation class. Its default hit test
+             * is transparent and bypasses island input. */
+            return HTCLIENT;
         case WM_PAINT:paint(s,w);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_SHOWWINDOW:
@@ -594,7 +596,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                     ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
                     uint32_t ms=c&&c->gpu&&c->gpu->liquid.poll_interval?c->gpu->liquid.poll_interval:
                         pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0);
-                    if(s->moving||s->expansion.active||pulse_render_material_active(&s->material,GetTickCount64()))
+                    if(!s->moving&&(s->expansion.active||pulse_render_material_active(&s->material,GetTickCount64())))
                         ms=pulse_render_lens_interval(s->visual.lens_refresh,s->visual.render_quality,0,0);
                     arm_liquid_timer(w,ms);InvalidateRect(w,NULL,FALSE);
                 }
