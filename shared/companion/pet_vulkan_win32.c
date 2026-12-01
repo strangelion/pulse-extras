@@ -31,7 +31,7 @@ struct pet_vk {
     size_t shape_bytes;
     BOOL pending_shape_valid,applied_shape_valid;
     BYTE opacity;
-    int queued,retiring,cached,has_cell;
+    int queued,retiring,cached,has_cell,cell_accepted;
     uint8_t *uploaded_cell; /* allocated only for independent Vulkan */
     ULONGLONG submitted_at;
     uint8_t cell[PET_FRAME_BYTES];
@@ -163,10 +163,23 @@ failed:
     if(device)device->lpVtbl->Release(device);
     (void)pet_vk_close(&v);return NULL;
 }
+/* Compare owned content, not potentially recycled atlas addresses.
+ * The most recent accepted cell is either queued, in flight or presented. */
+static int same_cell(const pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsigned sy,BYTE opacity){
+    if(!v->cell_accepted||v->opacity!=opacity)return 0;
+    for(unsigned y=0;y<PET_FRAME_HEIGHT;y++)
+        if(memcmp(v->cell+(size_t)y*PET_FRAME_WIDTH*4u,
+            atlas+((size_t)(sy+y)*stride+sx)*4u,PET_FRAME_WIDTH*4u))return 0;
+    return 1;
+}
 int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsigned sy,
     const uint8_t *bgra,BYTE opacity){
     /* Caller already validated the complete source grid with frame_scaled. */
     if(!v||v->retiring||!atlas||!bgra||stride<PET_FRAME_WIDTH||sx>stride-PET_FRAME_WIDTH)return 0;
+    /* Identical requests need no new region, mailbox request or GPU frame.
+     * The caller still updates placement and polls any outstanding work. */
+    if(same_cell(v,atlas,stride,sx,sy,opacity))return 1;
+    v->cell_accepted=0;
     /* Copy first: a region admission failure must still preserve the
        latest requested frame for the CPU fallback. */
     for(unsigned y=0;y<PET_FRAME_HEIGHT;y++)
@@ -183,7 +196,7 @@ int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsi
         if(!region){pet_render_failure(v->diag,PET_GPU_STAGE_REGION,GetLastError());return 0;}
     }
     if(v->queued_region)DeleteObject(v->queued_region);
-    v->queued_region=region;v->opacity=opacity;v->queued=1;
+    v->queued_region=region;v->opacity=opacity;v->queued=1;v->cell_accepted=1;
     return 1;
 }
 int pet_vk_restore_cpu(const pet_vk *v,uint8_t *bgra,size_t bytes){
