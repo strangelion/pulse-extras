@@ -255,13 +255,52 @@ unsigned pet_surface_track_menu(pet_surface *surface, HMENU menu, POINT at, HAND
     return command;
 }
 
-#ifdef PULSE_PET_VULKAN
-static BOOL window_style(HWND window,LONG_PTR style){
+/* NOREDIRECTIONBITMAP is a creation-time choice on Windows. Never
+ * mutate it via SetWindowLongPtr: a layered -> composition transition
+ * can fail with ERROR_INVALID_PARAMETER before Vulkan is even opened.
+ * Keep the old HWND until a correctly styled replacement exists. Two
+ * reservations are allowed only during this bounded transaction.
+ * The caller has already detached any old DirectComposition target. */
+pet_surface_result pet_surface_replace_window(pet_surface *surface,BOOL composition){
+    pet_surface_result result=check(surface);
+    if(result!=PET_SURFACE_OK)return result;
+    if(surface->menu_timer){SetLastError(ERROR_BUSY);return PET_SURFACE_OS_ERROR;}
+    HWND old=surface->window;
     SetLastError(0);
-    if(!SetWindowLongPtrW(window,GWL_EXSTYLE,style)&&GetLastError())return FALSE;
-    return SetWindowPos(window,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
+    LONG_PTR style=GetWindowLongPtrW(old,GWL_EXSTYLE);
+    if(!style&&GetLastError())return PET_SURFACE_OS_ERROR;
+    DWORD next=(DWORD)style&~(DWORD)(WS_EX_LAYERED|WS_EX_NOREDIRECTIONBITMAP);
+    next|=composition?WS_EX_NOREDIRECTIONBITMAP:WS_EX_LAYERED;
+    if(composition)next&=~(DWORD)WS_EX_TRANSPARENT;
+    if(next==(DWORD)style)return PET_SURFACE_OK;
+    RECT bounds={0};
+    if(!GetWindowRect(old,&bounds))return PET_SURFACE_OS_ERROR;
+    BOOL visible=IsWindowVisible(old);
+    HINSTANCE module=GetModuleHandleW(NULL);
+    if(!module)return PET_SURFACE_OS_ERROR;
+    if(!pet_reserve(surface->resources,PET_RESOURCE_WINDOW,1)){
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);return PET_SURFACE_OS_ERROR;
+    }
+    HWND replacement=CreateWindowExW(next,class_name,L"Pulse companion",WS_POPUP,
+        bounds.left,bounds.top,(int)surface->width,(int)surface->height,
+        NULL,NULL,module,surface);
+    if(!replacement){
+        DWORD error=GetLastError();
+        pet_release(surface->resources,PET_RESOURCE_WINDOW,1);
+        SetLastError(error);return PET_SURFACE_OS_ERROR;
+    }
+    /* A replacement is unpublished until the old NCDESTROY releases
+       its reservation; do not transfer the old HWND's reservation. */
+    if(!DestroyWindow(old)){
+        DWORD error=GetLastError();
+        if(DestroyWindow(replacement))pet_release(surface->resources,PET_RESOURCE_WINDOW,1);
+        else {SetWindowLongPtrW(replacement,GWLP_USERDATA,0);pet_cleanup_failed(surface->resources,PET_RESOURCE_WINDOW);}
+        SetLastError(error);return PET_SURFACE_OS_ERROR;
+    }
+    surface->window=replacement;
+    if(visible)ShowWindow(replacement,SW_SHOWNOACTIVATE);
+    return PET_SURFACE_OK;
 }
-#endif
 static pet_surface_result present_cpu(pet_surface *surface,LONG x,LONG y,BYTE opacity){
     POINT position={x,y},origin={0,0};
     SIZE size={(LONG)surface->width,(LONG)surface->height};
@@ -304,10 +343,10 @@ static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
         return PET_SURFACE_OS_ERROR;
     if(surface->gpu)pet_vk_retire(surface->gpu);
     if(surface->gpu_active){
-        LONG_PTR style=GetWindowLongPtrW(surface->window,GWL_EXSTYLE);
-        SetWindowRgn(surface->window,NULL,TRUE);
-        if(!window_style(surface->window,(style&~(LONG_PTR)WS_EX_NOREDIRECTIONBITMAP)|WS_EX_LAYERED))
+        if(pet_surface_replace_window(surface,FALSE)!=PET_SURFACE_OK){
+            pet_render_failure(surface->render_diag,PET_GPU_STAGE_WINDOW_STYLE,GetLastError());
             return PET_SURFACE_OS_ERROR;
+        }
         surface->gpu_active=FALSE;
         if(present_cpu(surface,surface->frame_x,surface->frame_y,surface->frame_opacity)!=PET_SURFACE_OK)
             return PET_SURFACE_OS_ERROR;
@@ -319,11 +358,13 @@ static pet_surface_result gpu_start(pet_surface *surface,const uint8_t *atlas,
     unsigned stride,unsigned sx,unsigned sy){
     LONG_PTR style=GetWindowLongPtrW(surface->window,GWL_EXSTYLE);
     if(surface->gpu_disabled||surface->gpu||(style&WS_EX_TRANSPARENT))return PET_SURFACE_OK;
-    surface->gpu_active=TRUE;
     surface->render_reason=PET_RENDER_REASON_INIT;
-    if(window_style(surface->window,(style&~(LONG_PTR)WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP))
-        surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake,surface->render_diag);
-    else pet_render_failure(surface->render_diag,PET_GPU_STAGE_WINDOW_STYLE,GetLastError());
+    if(pet_surface_replace_window(surface,TRUE)!=PET_SURFACE_OK){
+        pet_render_failure(surface->render_diag,PET_GPU_STAGE_WINDOW_STYLE,GetLastError());
+        return gpu_fallback(surface,TRUE);
+    }
+    surface->gpu_active=TRUE;
+    surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake,surface->render_diag);
     if(!surface->gpu)return gpu_fallback(surface,TRUE);
     if(!SetWindowPos(surface->window,NULL,surface->frame_x,surface->frame_y,0,0,
        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||

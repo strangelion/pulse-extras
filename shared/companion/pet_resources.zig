@@ -13,7 +13,7 @@ pub const Owner = struct {
     registry: Budget = Budget.init(1),
     menus: Budget = Budget.init(5),
     argv: Budget = Budget.init(1),
-    windows: Budget = Budget.init(1),
+    windows: Budget = Budget.init(2), // One live HWND plus one transactional backend replacement.
     memory_dcs: Budget = Budget.init(2),
     desktop_dcs: Budget = Budget.init(1),
     menu_timers: Budget = Budget.init(1),
@@ -168,7 +168,7 @@ test "native IPC registry menu and argument quotas drain independently" {
 test "surface object quotas and fixed diagnostic codes" {
     var owner: Owner = .{};
     const bridge = Bridge.init(&owner);
-    const limits = [_]usize{ 1, 2, 1, 1 };
+    const limits = [_]usize{ 2, 2, 1, 1 };
     for (limits, 8..) |limit, kind| {
         const code: u32 = @intCast(kind);
         try std.testing.expectEqual(@as(c_int, 1), bridge.reserve(bridge.context, code, limit));

@@ -59,7 +59,7 @@ static int fixture_reserve(void *userdata, uint32_t kind, size_t amount) {
     quota_fixture *q = userdata;
     if (kind >= 12 || q->denied_kind == kind) return 0;
     const size_t limit = kind == PET_RESOURCE_DIB ? 2u * 384 * 416 * 4 :
-        (kind == PET_RESOURCE_MEMORY_DC ? 2u : 1u);
+        ((kind == PET_RESOURCE_MEMORY_DC || kind == PET_RESOURCE_WINDOW) ? 2u : 1u);
     if (!amount || amount > limit - q->live[kind]) return 0;
     q->live[kind] += amount;
     if (q->live[kind] > q->peak[kind]) q->peak[kind] = q->live[kind];
@@ -406,6 +406,33 @@ int main(void) {
     CHECK(pet_surface_resize(&surface, 200, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
     CHECK(q.peak[PET_RESOURCE_MEMORY_DC] == 2 && q.peak[PET_RESOURCE_DESKTOP_DC] == 1);
     CHECK(q.live[PET_RESOURCE_MEMORY_DC] == 1);
+    /* Regression: the actual production transition uses creation-time
+       styles and must work without any Vulkan driver in this fixture. */
+    CHECK(pet_surface_policy(&surface, TRUE, FALSE) == PET_SURFACE_OK);
+    RECT before={0},after={0};
+    HWND old=surface.window;
+    CHECK(GetWindowRect(old,&before));
+    q.denied_kind=PET_RESOURCE_WINDOW;
+    CHECK(pet_surface_replace_window(&surface,TRUE)==PET_SURFACE_OS_ERROR);
+    CHECK(surface.window==old&&IsWindow(old)&&q.live[PET_RESOURCE_WINDOW]==1);
+    q.denied_kind=UINT32_MAX;
+    CHECK(pet_surface_replace_window(&surface,TRUE)==PET_SURFACE_OK);
+    CHECK(surface.window!=old&&!IsWindow(old));
+    LONG_PTR backend_style=GetWindowLongPtrW(surface.window,GWL_EXSTYLE);
+    CHECK((backend_style&WS_EX_NOREDIRECTIONBITMAP)&&!(backend_style&WS_EX_LAYERED));
+    CHECK((backend_style&(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))==
+          (WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE));
+    CHECK(GetWindowRect(surface.window,&after)&&EqualRect(&before,&after));
+    CHECK(!IsWindowVisible(surface.window)&&q.live[PET_RESOURCE_WINDOW]==1&&q.peak[PET_RESOURCE_WINDOW]==2);
+    old=surface.window;
+    CHECK(pet_surface_replace_window(&surface,TRUE)==PET_SURFACE_OK&&surface.window==old);
+    CHECK(pet_surface_replace_window(&surface,FALSE)==PET_SURFACE_OK);
+    CHECK(surface.window!=old&&!IsWindow(old));
+    backend_style=GetWindowLongPtrW(surface.window,GWL_EXSTYLE);
+    CHECK((backend_style&WS_EX_LAYERED)&&!(backend_style&WS_EX_NOREDIRECTIONBITMAP));
+    CHECK(GetWindowRect(surface.window,&after)&&EqualRect(&before,&after));
+    CHECK(pet_surface_present(&surface,atlas,bytes,2,10,7,before.left,before.top,255)==PET_SURFACE_OK);
+    CHECK(q.live[PET_RESOURCE_WINDOW]==1&&!IsWindowVisible(surface.window));
     /* Destruction outside close still releases the published window once. */
     CHECK(pet_surface_menu_begin(&surface, NULL) == PET_SURFACE_OK);
     CHECK(DestroyWindow(surface.window));

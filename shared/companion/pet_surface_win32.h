@@ -70,6 +70,10 @@ pet_surface_result pet_surface_open(pet_surface *surface, BOOL topmost, BOOL cli
 pet_surface_result pet_surface_open_scaled(pet_surface *surface, BOOL topmost,
     BOOL click_through, unsigned percent);
 pet_surface_result pet_surface_move(pet_surface *surface, LONG x, LONG y);
+/* Owner-thread backend HWND transaction. Caller must detach any GPU
+ * presenter first and repaint the replacement. No menu may be active.
+ * Preserves size, position, visibility and z-order policy. */
+pet_surface_result pet_surface_replace_window(pet_surface *surface,BOOL composition);
 /* Clamp a top-left point to a work area, including negative monitor
  * coordinates. If the window exceeds the work area, anchor at its origin. */
 pet_surface_result pet_clamp_position(const RECT *work, unsigned width,
