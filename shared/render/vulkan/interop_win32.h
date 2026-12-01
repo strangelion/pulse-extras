@@ -69,6 +69,10 @@ VkResult pulse_vk_dx_create_direction(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr
  * FROM_D3D: target TRANSFER_DST, submit in OFFERED, poll -> READY.
  * Target is available for subsequent compute on the same queue after poll. */
 VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer buffer,VkDeviceSize bytes);
+/* Copy a rectangular subregion of a larger tightly packed BGRA buffer
+ * to an output bridge. Only TO_D3D; checked source extent and row pitch. */
+VkResult pulse_vk_dx_submit_crop(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes,
+    uint32_t source_width,uint32_t source_height,uint32_t x,uint32_t y);
 VkResult pulse_vk_dx_poll(PulseVkDxBridge *b);
 /* Zero-timeout acquire. TO_D3D consumes key 1, releases key 0.
  * FROM_D3D produces on key 0, releases key 1. Copy to/from the D3D

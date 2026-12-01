@@ -2,56 +2,166 @@
 #include "../render/vulkan/present_win32.h"
 #include "pulse_batch_spv.h"
 #include <string.h>
+#include <stdio.h>
+
+#define BATCH_LIMIT 4u
+#define CACHE_LIMIT 8u
+#define ATLAS_W ((PET_FRAME_WIDTH+1u)*4u)
+#define ATLAS_H ((PET_FRAME_HEIGHT+1u)*2u)
+#define OUTPUT_W (PET_FRAME_WIDTH*4u)
+#define OUTPUT_H (PET_FRAME_HEIGHT*4u)
 typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
     ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef struct {
     HANDLE process;
     pet_render_mailbox *box;
-    PulseVkScene scene;
-    ULONGLONG since;
-    unsigned failed,cached;
-    uint8_t cell[PET_FRAME_BYTES];
+    PulseVkPresent output;
+    unsigned failed;
 } BrokerSlot;
+typedef struct {
+    uint64_t last;
+    uint8_t cell[PET_FRAME_BYTES];
+} CacheCell;
+typedef struct {
+    PulseVkScene scene;
+    CacheCell cache[CACHE_LIMIT];
+    uint8_t snapshot[PET_FRAME_BYTES];
+    uint64_t clock,dispatches,sprites,hits,uploads;
+    uint32_t slots[BATCH_LIMIT],x[BATCH_LIMIT],y[BATCH_LIMIT];
+    uint32_t count,width,height,phase,transfers;
+    ULONGLONG since;
+} BrokerBatch;
 static void fail_slot(BrokerSlot *s){
     s->failed=1;
     if(s->box)InterlockedExchange(&s->box->state,PET_RENDER_FAILED);
 }
 static int release_slot(BrokerSlot *s,pet_render_registration *reg){
-    if(pulse_vk_scene_close(&s->scene)!=VK_SUCCESS)return 0;
+    if(pulse_vk_present_close(&s->output)!=VK_SUCCESS)return 0;
     if(s->box)UnmapViewOfFile(s->box);
     if(s->process)CloseHandle(s->process);
     ZeroMemory(s,sizeof(*s));
     reg->mapping=reg->process=0;
     InterlockedExchange(&reg->state,PET_RENDER_FREE);return 1;
 }
-static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g){
+static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
     s->process=(HANDLE)(uintptr_t)reg->process;
     HANDLE map=(HANDLE)(uintptr_t)reg->mapping;
     if(map){s->box=MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(*s->box));CloseHandle(map);}
-    if(!s->process||!s->box||s->box->magic!=PET_RENDER_MAGIC||
-       !pet_render_size(s->box->width,s->box->height)||!g->device||
+    if(!s->process||!s->box||s->box->magic!=PET_RENDER_MAGIC||!ready||
        WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT||pet_render_read(&s->box->cancel)){
         fail_slot(s);return;
     }
     unsigned w=s->box->width,h=s->box->height;
+    if(!pet_render_size(w,h)){fail_slot(s);return;}
     HANDLE remote=NULL;LUID luid={0};
-    if(pulse_vk_scene_open_export(&s->scene,g,w,h,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,1,
-           pulse_lens_spv,sizeof(pulse_lens_spv))!=VK_SUCCESS||
-       pulse_vk_scene_duplicate_output(&s->scene,s->process,&remote,&luid)!=S_OK){
+    if(pulse_vk_present_open_export(&s->output,g,w,h)!=VK_SUCCESS||
+       pulse_vk_dx_duplicate_output(&s->output.bridge,s->process,&remote,&luid)!=S_OK){
         fail_slot(s);return;
     }
     s->box->adapter=luid;
     InterlockedExchange64(&s->box->texture,(LONG64)(uintptr_t)remote);
     InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
 }
+static int cache_region(BrokerBatch *b,const uint8_t *rgba,uint32_t *pinned,PulseBatchRegion *region){
+    /* Snapshot exactly once before comparison/upload. Never retain shared
+       memory as a cache key; different assets may have identical pixels. */
+    memcpy(b->snapshot,rgba,sizeof(b->snapshot));
+    unsigned index=CACHE_LIMIT,evict=CACHE_LIMIT;
+    for(unsigned i=0;i<CACHE_LIMIT;i++){
+        if(b->cache[i].last&&!memcmp(b->cache[i].cell,b->snapshot,sizeof(b->snapshot))){index=i;break;}
+        if(!(*pinned&(1u<<i))&&(evict==CACHE_LIMIT||b->cache[i].last<b->cache[evict].last))evict=i;
+    }
+    int hit=index<CACHE_LIMIT;
+    if(!hit)index=evict;
+    uint32_t page=0;
+    if(index>=CACHE_LIMIT||!pulse_batch_grid_region(ATLAS_W,ATLAS_H,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,index,&page,region)||page)
+        return 0;
+    if(!hit){
+        if(pulse_vk_scene_upload(&b->scene,*region,b->snapshot,sizeof(b->snapshot),
+            PET_FRAME_WIDTH,PET_FRAME_HEIGHT,0,0)!=VK_SUCCESS)return 0;
+        memcpy(b->cache[index].cell,b->snapshot,sizeof(b->snapshot));
+        pulse_render_inc(&b->uploads);
+    }else pulse_render_inc(&b->hits);
+    b->cache[index].last=++b->clock;*pinned|=1u<<index;
+    return 1;
+}
+static int batch_owns(const BrokerBatch *b,unsigned slot){
+    if(!b->phase)return 0;
+    for(unsigned i=0;i<b->count;i++)if(b->slots[i]==slot)return 1;
+    return 0;
+}
+static void batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
+    PulseBatchItem items[BATCH_LIMIT];uint32_t pinned=0;
+    b->count=0;b->width=0;b->height=0;b->transfers=0;
+    uint32_t row_x=0,row_y=0,row_h=0;
+    for(unsigned i=0;i<PET_RENDER_SLOTS&&b->count<BATCH_LIMIT;i++){
+        unsigned index=(cursor+i)%PET_RENDER_SLOTS;
+        BrokerSlot *s=&slots[index];pet_render_mailbox *box=s->box;
+        if(!box||s->failed||!s->output.group||pet_render_read(&box->cancel)||
+           WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT||
+           pet_render_read(&box->state)!=PET_RENDER_REQUEST||
+           s->output.bridge.state!=PULSE_VK_DX_READY)continue;
+        uint32_t opacity=box->opacity,w=s->output.bridge.width,h=s->output.bridge.height;
+        if(opacity>255u){fail_slot(s);continue;}
+        /* Two cells per row at maximum scale; compact rows at other
+           sizes so the shader dispatch never covers unused capacity. */
+        if(row_x+w>OUTPUT_W){row_y+=row_h;row_x=0;row_h=0;}
+        if(row_y+h>OUTPUT_H)break;
+        if(InterlockedCompareExchange(&box->state,PET_RENDER_BUSY,PET_RENDER_REQUEST)!=PET_RENDER_REQUEST)continue;
+        PulseBatchRegion region={0};
+        if(!cache_region(b,box->rgba,&pinned,&region))ExitProcess(2);
+        unsigned n=b->count++;
+        b->slots[n]=index;b->x[n]=row_x;b->y[n]=row_y;
+        items[n]=(PulseBatchItem){.x=(int32_t)row_x,.y=(int32_t)row_y,.w=(int32_t)w,.h=(int32_t)h,
+            .clip_left=(int32_t)row_x,.clip_top=(int32_t)row_y,
+            .clip_right=(int32_t)(row_x+w),.clip_bottom=(int32_t)(row_y+h),
+            .u=region.x,.v=region.y,.uw=region.w,.vh=region.h,
+            .color=(opacity<<24)|0xffffffu,.kind=PULSE_BATCH_SPRITE};
+        row_x+=w;if(h>row_h)row_h=h;
+        if(row_x>b->width)b->width=row_x;
+        if(row_y+row_h>b->height)b->height=row_y+row_h;
+    }
+    if(!b->count)return;
+    if(pulse_vk_scene_submit_extent(&b->scene,b->width,b->height,items,b->count,0)!=VK_SUCCESS)ExitProcess(2);
+    b->phase=1;b->since=GetTickCount64();pulse_render_inc(&b->dispatches);b->sprites+=b->count;
+}
+static void batch_poll(BrokerBatch *b,BrokerSlot *slots){
+    if(!b->phase)return;
+    if(GetTickCount64()-b->since>=1500u)ExitProcess(2);
+    if(b->phase==1){
+        VkResult r=pulse_vk_scene_poll(&b->scene);
+        if(r==VK_NOT_READY)return;
+        if(r!=VK_SUCCESS)ExitProcess(2);
+        for(unsigned i=0;i<b->count;i++){
+            BrokerSlot *s=&slots[b->slots[i]];
+            if(pet_render_read(&s->box->cancel)||WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT)continue;
+            if(pulse_vk_dx_submit_crop(&s->output.bridge,b->scene.buffers[3].buffer,b->scene.buffers[3].bytes,
+                b->width,b->height,b->x[i],b->y[i])!=VK_SUCCESS)ExitProcess(2);
+            b->transfers|=1u<<i;
+        }
+        b->phase=2;
+    }
+    for(unsigned i=0;i<b->count;i++)if(b->transfers&(1u<<i)){
+        BrokerSlot *s=&slots[b->slots[i]];
+        VkResult r=pulse_vk_dx_poll(&s->output.bridge);
+        if(r==VK_NOT_READY)continue;
+        if(r!=VK_SUCCESS)ExitProcess(2);
+        b->transfers&=~(1u<<i);
+        InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
+    }
+    /* Only the GPU copies pin the shared output. A slow consumer owns
+       its separate texture, not the batch output or shared atlas. */
+    if(!b->transfers){b->phase=0;b->count=0;}
+}
 int pet_render_broker_run(HANDLE mapping,HANDLE wake){
     pet_render_control *control=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(*control));
     if(!control||control->magic!=PET_RENDER_MAGIC||control->version!=1){
-        if(control)UnmapViewOfFile(control);
-        return 1;
+        if(control)UnmapViewOfFile(control);return 1;
     }
     BrokerSlot *slots=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,PET_RENDER_SLOTS*sizeof(*slots));
-    if(!slots){UnmapViewOfFile(control);return 1;}
+    BrokerBatch *batch=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*batch));
+    if(!slots||!batch){if(slots)HeapFree(GetProcessHeap(),0,slots);if(batch)HeapFree(GetProcessHeap(),0,batch);
+        UnmapViewOfFile(control);return 1;}
     HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     ID3D11Device *device=NULL;ID3D11DeviceContext *ctx=NULL;PulseVkDxDevice group={0};
     if(dx&&!GetSystemMetrics(SM_REMOTESESSION)){
@@ -62,78 +172,57 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
     }
     if(ctx)ctx->lpVtbl->Release(ctx);
     if(device)device->lpVtbl->Release(device);
-    InterlockedExchange(&control->availability,group.device?PET_RENDER_IDLE:PET_RENDER_FAILED);
+    int ready=group.device&&pulse_vk_scene_open_compute(&batch->scene,&group,OUTPUT_W,OUTPUT_H,
+        ATLAS_W,ATLAS_H,BATCH_LIMIT,pulse_lens_spv,sizeof(pulse_lens_spv))==VK_SUCCESS;
+    InterlockedExchange(&control->availability,ready?PET_RENDER_IDLE:PET_RENDER_FAILED);
     unsigned cursor=0;
     for(;;){
-        HANDLE waits[PET_RENDER_SLOTS+1]={wake};DWORD nwait=1,delay=INFINITE;
+        batch_poll(batch,slots);
+        HANDLE waits[PET_RENDER_SLOTS+1]={wake};DWORD nwait=1,delay=batch->phase?8u:INFINITE;
         for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
-            unsigned index=(cursor+i)%PET_RENDER_SLOTS;
-            BrokerSlot *s=&slots[index];pet_render_registration *reg=&control->slots[index];
+            BrokerSlot *s=&slots[i];pet_render_registration *reg=&control->slots[i];
             if(pet_render_read(&reg->state)!=PET_RENDER_REGISTERED)continue;
-            if(!s->process&&!s->box)admit(s,reg,&group);
+            if(!s->process&&!s->box)admit(s,reg,&group,ready);
             int dead=!s->process||WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT;
-            if(dead){
-                if(!release_slot(s,reg)){
-                    if(!s->since)s->since=GetTickCount64();
-                    if(GetTickCount64()-s->since>=1500u)ExitProcess(2);
-                    delay=8;
-                }
+            int cancel=s->failed||!s->box||pet_render_read(&s->box->cancel);
+            if(batch_owns(batch,i)){if(!dead)waits[nwait++]=s->process;continue;}
+            if(dead||cancel){
+                if(release_slot(s,reg))continue;
+                /* A live, cancelled consumer may still hold its texture.
+                   Do not block unrelated slots or destroy ambiguous ownership. */
+                if(dead){ExitProcess(2);}
+                waits[nwait++]=s->process;
                 continue;
             }
             waits[nwait++]=s->process;
-            if(s->failed){if(!s->scene.phase&&release_slot(s,reg))--nwait;continue;}
-            pet_render_mailbox *box=s->box;
-            LONG state=pet_render_read(&box->state);
-            if(pet_render_read(&box->cancel)){
-                if(!s->scene.phase){if(release_slot(s,reg))--nwait;continue;}
-                if(state==PET_RENDER_BUSY||state==PET_RENDER_ACK){
-                    VkResult r=pulse_vk_scene_poll(&s->scene);
-                    if(r!=VK_NOT_READY&&r!=VK_SUCCESS)fail_slot(s);
-                    else if(r==VK_SUCCESS){if(release_slot(s,reg))--nwait;}
-                    else if(s->scene.present.bridge.state==PULSE_VK_DX_OFFERED&&state==PET_RENDER_BUSY)
-                        InterlockedExchange(&box->state,PET_RENDER_FRAME);
-                    else if(GetTickCount64()-s->since>=1500u)ExitProcess(2);
-                    else delay=8;
-                }
-                continue;
+            LONG state=pet_render_read(&s->box->state);
+            if(state==PET_RENDER_ACK){
+                VkResult r=pulse_vk_present_poll(&s->output);
+                if(r==VK_SUCCESS)InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
+                else if(r==VK_NOT_READY)delay=8;
+                else fail_slot(s);
+            }else if(state!=PET_RENDER_IDLE&&state!=PET_RENDER_REQUEST&&state!=PET_RENDER_FRAME){
+                fail_slot(s);delay=0;
             }
-            if(state==PET_RENDER_REQUEST){
-                uint32_t opacity=box->opacity;
-                if(opacity>255u){fail_slot(s);continue;}
-                InterlockedExchange(&box->state,PET_RENDER_BUSY);
-                if(!s->cached||memcmp(s->cell,box->rgba,sizeof(s->cell))){
-                    memcpy(s->cell,box->rgba,sizeof(s->cell));s->cached=1;
-                    if(pulse_vk_scene_upload(&s->scene,(PulseBatchRegion){0,0,PET_FRAME_WIDTH,PET_FRAME_HEIGHT},
-                        s->cell,sizeof(s->cell),PET_FRAME_WIDTH,PET_FRAME_HEIGHT,0,0)!=VK_SUCCESS){
-                        fail_slot(s);continue;
-                    }
-                }
-                PulseBatchItem item={.w=(int32_t)s->scene.width,.h=(int32_t)s->scene.height,
-                    .clip_right=(int32_t)s->scene.width,.clip_bottom=(int32_t)s->scene.height,
-                    .uw=PET_FRAME_WIDTH,.vh=PET_FRAME_HEIGHT,.color=(opacity<<24)|0xffffffu,.kind=PULSE_BATCH_SPRITE};
-                if(pulse_vk_scene_submit(&s->scene,&item,1,0)!=VK_SUCCESS){fail_slot(s);continue;}
-                s->since=GetTickCount64();delay=8;
-            }else if(state==PET_RENDER_BUSY||state==PET_RENDER_ACK){
-                VkResult r=pulse_vk_scene_poll(&s->scene);
-                if(r==VK_SUCCESS)InterlockedExchange(&box->state,PET_RENDER_IDLE);
-                else if(r!=VK_NOT_READY)fail_slot(s);
-                else if(state==PET_RENDER_BUSY&&s->scene.present.bridge.state==PULSE_VK_DX_OFFERED)
-                    InterlockedExchange(&box->state,PET_RENDER_FRAME);
-                else if(GetTickCount64()-s->since>=1500u)ExitProcess(2);
-                else delay=8;
-            }else if(state!=PET_RENDER_IDLE&&state!=PET_RENDER_FRAME)fail_slot(s);
+        }
+        if(!batch->phase&&ready&&!pet_render_read(&control->shutdown)){
+            batch_submit(batch,slots,cursor);
+            if(batch->phase)delay=8;
         }
         if(pet_render_read(&control->shutdown)){
             unsigned remaining=0;
             for(unsigned i=0;i<PET_RENDER_SLOTS;i++)
                 if(pet_render_read(&control->slots[i].state)==PET_RENDER_REGISTERED)++remaining;
-            if(!remaining)break;
+            if(!remaining&&!batch->phase)break;
         }
         cursor=(cursor+1)%PET_RENDER_SLOTS;
         if(WaitForMultipleObjects(nwait,waits,FALSE,delay)==WAIT_FAILED)ExitProcess(2);
     }
-    if(pulse_vk_session_device_close(&group)!=VK_SUCCESS)ExitProcess(2);
+    fprintf(stderr,"Companion broker: dispatches=%llu sprites=%llu cache-hits=%llu uploads=%llu\n",
+        (unsigned long long)batch->dispatches,(unsigned long long)batch->sprites,
+        (unsigned long long)batch->hits,(unsigned long long)batch->uploads);
+    if(pulse_vk_scene_close(&batch->scene)!=VK_SUCCESS||pulse_vk_session_device_close(&group)!=VK_SUCCESS)ExitProcess(2);
     if(dx)FreeLibrary(dx);
-    HeapFree(GetProcessHeap(),0,slots);UnmapViewOfFile(control);
+    HeapFree(GetProcessHeap(),0,batch);HeapFree(GetProcessHeap(),0,slots);UnmapViewOfFile(control);
     return 0;
 }

@@ -52,6 +52,12 @@ typedef struct {
 VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
     HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
     const uint32_t *spirv,size_t bytes);
+/* Compute-only scene owns one shared atlas and output. Consumers must
+ * retire every GPU copy before next upload/submit/close. */
+VkResult pulse_vk_scene_open_compute(PulseVkScene *s,PulseVkDxDevice *g,
+    uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,const uint32_t *spirv,size_t bytes);
+VkResult pulse_vk_scene_submit_extent(PulseVkScene *s,uint32_t w,uint32_t h,
+    const PulseBatchItem *items,uint32_t count,uint32_t clear);
 VkResult pulse_vk_scene_open_export(PulseVkScene *s,PulseVkDxDevice *g,
     uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,const uint32_t *spirv,size_t bytes);
 HRESULT pulse_vk_scene_duplicate_output(PulseVkScene *s,HANDLE authorized_process,HANDLE *remote_handle,LUID *adapter);

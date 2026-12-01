@@ -159,8 +159,15 @@ VkResult pulse_vk_dx_create(PulseVkDxBridge *b,PFN_vkGetDeviceProcAddr get,VkDev
                             uint32_t family,ID3D11Device *d3d,uint32_t w,uint32_t h){
     return pulse_vk_dx_create_direction(b,get,device,queue,family,d3d,w,h,PULSE_VK_DX_TO_D3D);
 }
-VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes){
-    if(!owner(b)||!source||bytes<(VkDeviceSize)b->width*b->height*4u)return VK_ERROR_INITIALIZATION_FAILED;
+static VkResult submit_copy(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes,
+    uint32_t sw,uint32_t sh,uint32_t x,uint32_t y){
+    if(!owner(b)||!source||!dimensions(sw,sh)||b->width>sw||b->height>sh||
+       x>sw-b->width||y>sh-b->height||bytes<(VkDeviceSize)sw*sh*4u)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    if(b->direction==PULSE_VK_DX_FROM_D3D&&(x||y||sw!=b->width||sh!=b->height))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VkDeviceSize offset=((VkDeviceSize)y*sw+x)*4u;
+    VkDeviceSize span=((VkDeviceSize)(b->height-1u)*sw+b->width)*4u;
     if(b->state==PULSE_VK_DX_FAILED)return VK_ERROR_DEVICE_LOST;
     int input_direction=b->direction==PULSE_VK_DX_FROM_D3D;
     if(b->state!=(input_direction?PULSE_VK_DX_OFFERED:PULSE_VK_DX_READY))return VK_NOT_READY;
@@ -178,10 +185,11 @@ VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize byte
         .srcAccessMask=input_direction?(VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT):(VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT),
         .dstAccessMask=input_direction?VK_ACCESS_TRANSFER_WRITE_BIT:VK_ACCESS_TRANSFER_READ_BIT,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
-        .buffer=source,.offset=0,.size=(VkDeviceSize)b->width*b->height*4u};
+        .buffer=source,.offset=offset,.size=span};
     b->CmdPipelineBarrier(b->command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,1,&input,1,&image);
-    VkBufferImageCopy region={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={b->width,b->height,1}};
+    VkBufferImageCopy region={.bufferOffset=offset,.bufferRowLength=sw,.bufferImageHeight=sh,
+        .imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={b->width,b->height,1}};
     if(input_direction){
         b->CmdCopyImageToBuffer(b->command,b->image,VK_IMAGE_LAYOUT_GENERAL,source,1,&region);
         input.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -202,6 +210,15 @@ VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize byte
     b->state=PULSE_VK_DX_PENDING;return VK_SUCCESS;
 failed:
     b->state=PULSE_VK_DX_FAILED;return r;
+}
+VkResult pulse_vk_dx_submit(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes){
+    if(!b)return VK_ERROR_INITIALIZATION_FAILED;
+    return submit_copy(b,source,bytes,b->width,b->height,0,0);
+}
+VkResult pulse_vk_dx_submit_crop(PulseVkDxBridge *b,VkBuffer source,VkDeviceSize bytes,
+    uint32_t sw,uint32_t sh,uint32_t x,uint32_t y){
+    if(!b||b->direction!=PULSE_VK_DX_TO_D3D)return VK_ERROR_INITIALIZATION_FAILED;
+    return submit_copy(b,source,bytes,sw,sh,x,y);
 }
 VkResult pulse_vk_dx_poll(PulseVkDxBridge *b){
     if(!owner(b))return VK_ERROR_INITIALIZATION_FAILED;

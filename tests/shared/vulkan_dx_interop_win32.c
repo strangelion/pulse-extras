@@ -105,7 +105,7 @@ static int peer_main(const char *arg){
     read->lpVtbl->Release(read);ctx->lpVtbl->Release(ctx);device->lpVtbl->Release(device);
     FreeLibrary(dx);return 0;
 }
-static PeerChild start_peer(PulseVkScene *scene,unsigned index){
+static PeerChild start_peer(PulseVkPresent *output,unsigned index){
     PeerChild result={0};
     HANDLE map=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(PeerDescriptor),NULL);
     CHECK(map);
@@ -134,9 +134,9 @@ static PeerChild start_peer(PulseVkScene *scene,unsigned index){
     result.process=child.hProcess;
     DeleteProcThreadAttributeList(attrs);free(attrs);CloseHandle(inherit);
     HANDLE remote=NULL;LUID adapter={0};
-    CHECK(pulse_vk_scene_duplicate_output(scene,result.process,&remote,&adapter)==S_OK);
+    CHECK(pulse_vk_dx_duplicate_output(&output->bridge,result.process,&remote,&adapter)==S_OK);
     HANDLE extra=NULL;LUID ignored={0};
-    CHECK(pulse_vk_scene_duplicate_output(scene,result.process,&extra,&ignored)==E_INVALIDARG&&!extra);
+    CHECK(pulse_vk_dx_duplicate_output(&output->bridge,result.process,&extra,&ignored)==E_INVALIDARG&&!extra);
     *desc=(PeerDescriptor){(uint64_t)(uintptr_t)remote,adapter,index,2};
     UnmapViewOfFile(desc);CloseHandle(map);
     CHECK(ResumeThread(child.hThread)==1);CloseHandle(child.hThread);
@@ -148,26 +148,43 @@ static void verify_peer_scenes(PulseVkDxDevice *group,const char *shader_path){
     CHECK(fseek(shader,0,SEEK_SET)==0);
     uint32_t *code=malloc((size_t)length);
     CHECK(code&&fread(code,1,(size_t)length,shader)==(size_t)length);fclose(shader);
-    PulseVkScene scenes[2]={{0},{0}};PeerChild peers[2]={{0},{0}};
+    PulseVkScene batch={0};PulseVkPresent outputs[2]={{0},{0}};
+    PeerChild peers[2]={{0},{0}};
+    OK(pulse_vk_scene_open_compute(&batch,group,192,192,4,4,2,code,(size_t)length));
+    free(code);
     for(unsigned i=0;i<2;i++){
-        OK(pulse_vk_scene_open_export(&scenes[i],group,64,64,2,2,1,code,(size_t)length));
-        CHECK(pulse_vk_scene_submit(&scenes[i],NULL,0,0)==VK_ERROR_INITIALIZATION_FAILED);
-        peers[i]=start_peer(&scenes[i],i);
+        OK(pulse_vk_present_open_export(&outputs[i],group,64,64));
+        peers[i]=start_peer(&outputs[i],i);
     }
-    free(code);CHECK(group->clients==4);
+    CHECK(group->clients==3);
+    /* Nonzero x/y, padded row stride, and smaller-than-capacity
+       dispatch. Both outputs originate in a single compute submission. */
     for(unsigned pass=0;pass<2;pass++){
+        PulseBatchItem items[2]={{0},{0}};
         for(unsigned i=0;i<2;i++){
             uint32_t color=peer_color(i,pass);
             uint8_t rgba[4]={(uint8_t)(color>>16),(uint8_t)(color>>8),(uint8_t)color,255};
-            OK(pulse_vk_scene_upload(&scenes[i],(PulseBatchRegion){0,0,1,1},rgba,4,1,1,0,0));
-            PulseBatchItem item={.w=64,.h=64,.clip_right=64,.clip_bottom=64,
-                .uw=1,.vh=1,.color=0xffffffffu,.kind=PULSE_BATCH_SPRITE};
-            OK(pulse_vk_scene_submit(&scenes[i],&item,1,0));
+            OK(pulse_vk_scene_upload(&batch,(PulseBatchRegion){i*2,0,1,1},rgba,4,1,1,0,0));
+            int32_t x=(int32_t)(i*64u+8u),y=(int32_t)(i*16u+8u);
+            items[i]=(PulseBatchItem){.x=x,.y=y,.w=64,.h=64,
+                .clip_left=x,.clip_top=y,.clip_right=x+64,.clip_bottom=y+64,
+                .u=i*2,.uw=1,.vh=1,.color=0xffffffffu,.kind=PULSE_BATCH_SPRITE};
         }
-        unsigned done=0;ULONGLONG start=GetTickCount64();
+        CHECK(pulse_vk_scene_submit_extent(&batch,193,96,items,2,0)==VK_ERROR_INITIALIZATION_FAILED);
+        OK(pulse_vk_scene_submit_extent(&batch,144,96,items,2,0));
+        CHECK(pulse_vk_scene_submit_extent(&batch,144,96,items,2,0)==VK_NOT_READY);
+        VkResult r;ULONGLONG start=GetTickCount64();
+        while((r=pulse_vk_scene_poll(&batch))==VK_NOT_READY&&GetTickCount64()-start<10000)Sleep(1);
+        OK(r);
+        for(unsigned i=0;i<2;i++){
+            CHECK(pulse_vk_dx_submit_crop(&outputs[i].bridge,batch.buffers[3].buffer,batch.buffers[3].bytes,144,96,81,0)==VK_ERROR_INITIALIZATION_FAILED);
+            OK(pulse_vk_dx_submit_crop(&outputs[i].bridge,batch.buffers[3].buffer,batch.buffers[3].bytes,
+                144,96,(uint32_t)items[i].x,(uint32_t)items[i].y));
+        }
+        unsigned done=0;start=GetTickCount64();
         while(done!=3u&&GetTickCount64()-start<10000){
             for(unsigned i=0;i<2;i++)if(!(done&(1u<<i))){
-                VkResult r=pulse_vk_scene_poll(&scenes[i]);
+                r=pulse_vk_present_poll(&outputs[i]);
                 CHECK(r==VK_SUCCESS||r==VK_NOT_READY);
                 if(r==VK_SUCCESS)done|=1u<<i;
             }
@@ -179,12 +196,13 @@ static void verify_peer_scenes(PulseVkDxDevice *group,const char *shader_path){
         DWORD code_exit=1;
         CHECK(WaitForSingleObject(peers[i].process,10000)==WAIT_OBJECT_0);
         CHECK(GetExitCodeProcess(peers[i].process,&code_exit)&&code_exit==0);
-        CHECK(scenes[i].present.frames==2);
-        OK(pulse_vk_scene_close(&scenes[i]));
+        CHECK(outputs[i].frames==2);
+        OK(pulse_vk_present_close(&outputs[i]));
         CloseHandle(peers[i].process);CloseHandle(peers[i].job);
     }
+    OK(pulse_vk_scene_close(&batch));
     CHECK(!group->clients&&!group->reserved);
-    puts("PASS: one Vulkan device, two actual D3D-only child processes, two independent sprite frames each");
+    puts("PASS: one compute dispatch per frame, cropped outputs to two real D3D-only child processes");
 }
 int main(int argc,char **argv){
     if(argc==3&&!strcmp(argv[1],"--peer"))return peer_main(argv[2]);

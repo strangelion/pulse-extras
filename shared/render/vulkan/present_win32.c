@@ -115,7 +115,7 @@ static VkResult scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *c
         return VK_ERROR_INITIALIZATION_FAILED;
     uint32_t tiles=((w+7u)/8u)*((h+7u)/8u);
     if(tiles>PULSE_BATCH_MAX_TILES)return VK_ERROR_INITIALIZATION_FAILED;
-    if(g->clients>=PULSE_VK_SESSION_LIMIT-1u)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if(g->clients>=PULSE_VK_SESSION_LIMIT-(exported==2?0u:1u))return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     PFN_vkMapMemory map=(PFN_vkMapMemory)g->get(g->device,"vkMapMemory");
     PFN_vkUnmapMemory unmap=(PFN_vkUnmapMemory)g->get(g->device,"vkUnmapMemory");
     if(!map||!unmap)return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -133,9 +133,11 @@ static VkResult scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *c
     r=scene_buffer(s,3,(VkDeviceSize)w*h*4u,0,map);if(r!=VK_SUCCESS)goto failed;
     r=pulse_vk_batch_create(&s->batch,g->get,g->device,g->queue,g->family,spirv,bytes);
     if(r!=VK_SUCCESS)goto failed;
-    r=exported?pulse_vk_present_open_export(&s->present,g,w,h):
-        pulse_vk_present_open(&s->present,g,comp,window,w,h);
-    if(r!=VK_SUCCESS)goto failed;
+    if(exported!=2){
+        r=exported?pulse_vk_present_open_export(&s->present,g,w,h):
+            pulse_vk_present_open(&s->present,g,comp,window,w,h);
+        if(r!=VK_SUCCESS)goto failed;
+    }
     return VK_SUCCESS;
 failed:
     (void)pulse_vk_scene_close(s);return r;
@@ -144,6 +146,10 @@ VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice 
     HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
     const uint32_t *spirv,size_t bytes){
     return scene_open(s,g,comp,window,w,h,aw,ah,max_items,spirv,bytes,0);
+}
+VkResult pulse_vk_scene_open_compute(PulseVkScene *s,PulseVkDxDevice *g,
+    uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,const uint32_t *spirv,size_t bytes){
+    return scene_open(s,g,NULL,NULL,w,h,aw,ah,max_items,spirv,bytes,2);
 }
 VkResult pulse_vk_scene_open_export(PulseVkScene *s,PulseVkDxDevice *g,
     uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,const uint32_t *spirv,size_t bytes){
@@ -161,13 +167,16 @@ VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
     return pulse_batch_atlas_rgba(s->buffers[0].mapped,(size_t)s->aw*s->ah,s->aw,s->ah,
         region,rgba,bytes,stride,rows,sx,sy)?VK_SUCCESS:VK_ERROR_INITIALIZATION_FAILED;
 }
-VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint32_t count,uint32_t clear){
+VkResult pulse_vk_scene_submit_extent(PulseVkScene *s,uint32_t w,uint32_t h,
+    const PulseBatchItem *items,uint32_t count,uint32_t clear){
     if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
     if(s->failed)return VK_ERROR_DEVICE_LOST;
     if(s->phase)return VK_NOT_READY;
     if(s->present.bridge.export_handle&&!s->present.bridge.peer_process)return VK_ERROR_INITIALIZATION_FAILED;
     if(count>s->max_items||(!items&&count))return VK_ERROR_INITIALIZATION_FAILED;
-    PulseBatchConfig cfg={s->width,s->height,s->aw,s->ah,count,(s->width+7u)/8u,(s->height+7u)/8u,clear};
+    if(!w||!h||w>s->width||h>s->height||(s->present.group&&(w!=s->width||h!=s->height)))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    PulseBatchConfig cfg={w,h,s->aw,s->ah,count,(w+7u)/8u,(h+7u)/8u,clear};
     PulseVkSceneBuffer *b=s->buffers;
     if(count)memmove(b[1].mapped,items,(size_t)count*sizeof(*items));
     uint32_t words=pulse_batch_build(cfg,b[1].mapped,b[2].mapped,s->bin_words,s->scratch,s->tiles);
@@ -178,6 +187,10 @@ VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint3
     else if(r==VK_ERROR_DEVICE_LOST)s->failed=1;
     return r;
 }
+VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint32_t count,uint32_t clear){
+    if(!s)return VK_ERROR_INITIALIZATION_FAILED;
+    return pulse_vk_scene_submit_extent(s,s->width,s->height,items,count,clear);
+}
 VkResult pulse_vk_scene_poll(PulseVkScene *s){
     if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
     if(s->failed)return VK_ERROR_DEVICE_LOST;
@@ -185,6 +198,7 @@ VkResult pulse_vk_scene_poll(PulseVkScene *s){
     VkResult r;
     if(s->phase==1){
         r=pulse_vk_compute_poll(&s->batch);if(r!=VK_SUCCESS)goto result;
+        if(!s->present.group){s->phase=0;return VK_SUCCESS;}
         r=pulse_vk_present_submit(&s->present,s->buffers[3].buffer,s->buffers[3].bytes);
         if(r!=VK_SUCCESS)goto result;
         s->phase=2;
