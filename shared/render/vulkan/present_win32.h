@@ -21,6 +21,8 @@ VkResult pulse_vk_present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDev
 /* Exported output mode has no HWND/DirectComposition on the producer.
  * The authenticated receiver owns its local presentation. */
 VkResult pulse_vk_present_open_export(PulseVkPresent *p,PulseVkDxDevice *g,uint32_t width,uint32_t height);
+/* Local texture without a window: caller owns subsequent D3D presentation. */
+VkResult pulse_vk_present_open_buffer(PulseVkPresent *p,PulseVkDxDevice *g,uint32_t width,uint32_t height);
 VkResult pulse_vk_present_submit(PulseVkPresent *p,VkBuffer source,VkDeviceSize bytes);
 /* Poll then present a finished frame. VK_NOT_READY is normal.
  * Failure means caller must use existing D3D/CPU path. */

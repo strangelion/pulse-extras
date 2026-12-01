@@ -4,7 +4,7 @@
 #define PULSE_PET_RENDER_STATUS_H
 #include <windows.h>
 #include <stdint.h>
-enum { PET_RENDER_UNKNOWN=0,PET_RENDER_CPU=1,PET_RENDER_LOCAL=2,PET_RENDER_SHARED=3 };
+enum { PET_RENDER_UNKNOWN=0,PET_RENDER_CPU=1,PET_RENDER_LOCAL=2,PET_RENDER_SHARED=3,PET_RENDER_SHARED_LIGHT=4 };
 enum { PET_RENDER_REASON_NONE=0,PET_RENDER_REASON_FORCED=1,PET_RENDER_REASON_INIT=2,
     PET_RENDER_REASON_RUNTIME=3,PET_RENDER_REASON_REBUILD=4,PET_RENDER_REASON_INPUT=5 };
 /* Stable error stages; code is the original HRESULT, VkResult or
@@ -22,6 +22,8 @@ enum {
 static inline LONG64 pet_gpu_error(unsigned stage,uint32_t code){
     return (LONG64)(((uint64_t)stage<<32)|code);
 }
+#define PET_RENDER_INPUT_PASS_FLAG UINT32_C(0x10000)
+#define PET_RENDER_INPUT_KNOWN_FLAG UINT32_C(0x20000)
 #define PET_RENDER_DIAG_MAGIC UINT32_C(0x31445250)
 typedef struct {
     uint32_t magic;
@@ -50,6 +52,13 @@ static inline void pet_render_failure(pet_render_diag *d,unsigned stage,uint32_t
 static inline void pet_render_note(pet_render_diag *d,unsigned mode,unsigned reason){
     if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
     InterlockedIncrement64(&d->frames);
-    InterlockedExchange(&d->status,(LONG)(mode|(reason<<8)));
+    LONG flags=InterlockedCompareExchange(&d->status,0,0)&PET_RENDER_INPUT_PASS_FLAG;
+    InterlockedExchange(&d->status,(LONG)(mode|(reason<<8)|flags|PET_RENDER_INPUT_KNOWN_FLAG));
+}
+static inline void pet_render_input_note(pet_render_diag *d,BOOL pass){
+    if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
+    LONG status=InterlockedCompareExchange(&d->status,0,0);
+    InterlockedExchange(&d->status,(status&0xffff)|PET_RENDER_INPUT_KNOWN_FLAG|
+        (pass?PET_RENDER_INPUT_PASS_FLAG:0));
 }
 #endif

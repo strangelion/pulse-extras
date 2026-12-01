@@ -3,6 +3,7 @@
  * for hardware rendering. Run under the Windows Vulkan workflow. */
 #include "../../shared/companion/pet_render_host_win32.h"
 #include "../../shared/render/vulkan/interop_win32.h"
+#include "../../shared/render/composition_shared_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,38 @@ typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,
 static HANDLE arg_handle(const char *s){
     char *end=NULL;unsigned long long n=strtoull(s,&end,10);
     CHECK(n&&end&&!*end);return (HANDLE)(uintptr_t)n;
+}
+static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned index){
+    HMODULE dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dcomp);
+    PulseCompDevice *comp=NULL;CHECK(pulse_comp_create_light(dcomp,&comp)==S_OK);
+    HWND window=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,
+        L"STATIC",L"Shared presentation fixture",WS_POPUP,0,0,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,
+        NULL,NULL,GetModuleHandleW(NULL),NULL);
+    CHECK(window);
+    PulseCompPresenter p={0};CHECK(pulse_comp_attach_result(&p,comp,window)==S_OK);
+    HANDLE shared=(HANDLE)(uintptr_t)InterlockedExchange64(&m->texture,0);CHECK(shared);
+    CHECK(pulse_comp_bind_shared(&p,shared)==S_OK);CloseHandle(shared);
+    for(unsigned pass=0;pass<2;pass++){
+        ULONGLONG start=GetTickCount64();
+        while(pet_render_read(&m->state)!=PET_RENDER_IDLE&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(pet_render_read(&m->state)==PET_RENDER_IDLE);
+        for(size_t i=0;i<sizeof(m->rgba);i+=4u){
+            m->rgba[i]=(uint8_t)(30u+index*50u);m->rgba[i+1]=(uint8_t)(40u+pass*60u);
+            m->rgba[i+2]=20;m->rgba[i+3]=(i%8u)?255:128;
+        }
+        m->opacity=255;
+        CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_REQUEST,PET_RENDER_IDLE)==PET_RENDER_IDLE);
+        CHECK(SetEvent(wake));start=GetTickCount64();
+        while(pet_render_read(&m->state)!=PET_RENDER_FRAME&&GetTickCount64()-start<10000u)Sleep(2);
+        CHECK(pet_render_read(&m->state)==PET_RENDER_FRAME);
+        CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME)==PET_RENDER_FRAME);
+        CHECK(SetEvent(wake));
+    }
+    pulse_comp_detach(&p);comp->lpVtbl->Release(comp);DestroyWindow(window);FreeLibrary(dcomp);
+    InterlockedExchange(&m->cancel,1);SetEvent(wake);
+    UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);
+    puts("PASS: broker-owned composition chain, client without rendering device");
+    return 0;
 }
 static int peer(HANDLE mapping,HANDLE wake,unsigned index){
     pet_render_mailbox *m=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(*m));CHECK(m);
@@ -26,6 +59,9 @@ static int peer(HANDLE mapping,HANDLE wake,unsigned index){
         UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);return 77;
     }
     CHECK(state==PET_RENDER_IDLE);
+    if(m->present_mode==PET_RENDER_COMPOSITION)return light_peer(m,mapping,wake,index);
+    CHECK(m->present_mode==PET_RENDER_TEXTURE);
+    if(index==1)puts("NOTE: composition chain unsupported; legacy texture fallback selected");
     HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dx);
     D3DCreate create=(D3DCreate)(void *)GetProcAddress(dx,"D3D11CreateDevice");CHECK(create);
     ID3D11Device *device=NULL;ID3D11DeviceContext *ctx=NULL;
@@ -92,7 +128,7 @@ int main(int argc,char **argv){
     unsigned launched=0,skipped=0;
     for(unsigned i=0;i<2;i++){
         pet_render_offer offer={0};
-        if(!pet_render_host_offer(host,&offer,100)){
+        if(!pet_render_host_offer_mode(host,&offer,100,i==0?PET_RENDER_TEXTURE:PET_RENDER_COMPOSITION)){
             CHECK(pet_render_host_availability(host)==PET_RENDER_FAILED);
             ++skipped;continue;
         }
@@ -127,7 +163,7 @@ int main(int argc,char **argv){
     }
     pet_render_host_close(&host);CHECK(!host);
     CHECK(completed+skipped==2u&&launched<=2u);
-    if(completed==2)puts("PASS: production broker, two real clients, independent frame pixels and retirement");
+    if(completed==2)puts("PASS: production broker, two real clients, texture pixel check and negotiated presentation");
     else printf("SKIP: broker GPU unavailable (completed=%u, skipped=%u)\n",completed,skipped);
     return 0;
 }

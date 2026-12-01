@@ -1,5 +1,6 @@
 #include "pet_render_ipc.h"
 #include "../render/vulkan/present_win32.h"
+#include "../render/composition_shared_win32.h"
 #include "pulse_batch_spv.h"
 #include <string.h>
 #include <stdio.h>
@@ -17,7 +18,9 @@ typedef struct {
     HANDLE process;
     pet_render_mailbox *box;
     PulseVkPresent output;
-    unsigned failed;
+    PulseCompChain chain;
+    ULONGLONG present_since;
+    unsigned failed,copy_ready;
 } BrokerSlot;
 typedef struct {
     uint64_t last;
@@ -41,10 +44,11 @@ static void fail_slot(BrokerSlot *s){
 }
 static int release_slot(BrokerSlot *s,pet_render_registration *reg){
     if(pulse_vk_present_close(&s->output)!=VK_SUCCESS)return 0;
+    pulse_comp_chain_close(&s->chain);
     if(s->box)UnmapViewOfFile(s->box);
     if(s->process)CloseHandle(s->process);
     ZeroMemory(s,sizeof(*s));
-    reg->mapping=reg->process=0;
+    reg->mapping=reg->process=0;reg->present_preference=0;
     InterlockedExchange(&reg->state,PET_RENDER_FREE);return 1;
 }
 static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
@@ -62,6 +66,26 @@ static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,
     unsigned w=s->box->width,h=s->box->height;
     if(!pet_render_size(w,h)){fail_slot(s);return;}
     HANDLE remote=NULL;LUID luid={0};
+    /* Preference is supervisor-owned. No client-supplied HWND or PID. */
+    if(reg->present_preference==PET_RENDER_COMPOSITION){
+        VkResult result=pulse_vk_present_open_buffer(&s->output,g,w,h);
+        if(result==VK_SUCCESS){
+            /* Charge bridge and two back buffers before allocation. */
+            uint64_t extra=(uint64_t)w*h*4u;
+            if(extra<=PULSE_VK_SESSION_BUDGET-g->reserved){
+                g->reserved+=extra;s->output.reserved+=extra;
+                HRESULT hr=pulse_comp_chain_open(&s->chain,g->d3d,w,h);
+                if(hr==S_OK&&pulse_comp_chain_duplicate(&s->chain,s->process,&remote)==S_OK){
+                    s->box->present_mode=PET_RENDER_COMPOSITION;
+                    InterlockedExchange64(&s->box->texture,(LONG64)(uintptr_t)remote);
+                    InterlockedExchange(&s->box->state,PET_RENDER_IDLE);return;
+                }
+            }
+        }
+        pulse_comp_chain_close(&s->chain);
+        if(pulse_vk_present_close(&s->output)!=VK_SUCCESS){fail_slot(s);return;}
+    }
+    s->box->present_mode=PET_RENDER_TEXTURE;
     VkResult result=pulse_vk_present_open_export(&s->output,g,w,h);
     if(result!=VK_SUCCESS){
         InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_EXPORT,(uint32_t)result));
@@ -161,11 +185,41 @@ static void batch_poll(BrokerBatch *b,BrokerSlot *slots){
         if(r==VK_NOT_READY)continue;
         if(r!=VK_SUCCESS)ExitProcess(2);
         b->transfers&=~(1u<<i);
-        InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
+        if(s->chain.owner)s->present_since=GetTickCount64();
+        else InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
     }
     /* Only the GPU copies pin the shared output. A slow consumer owns
        its separate texture, not the batch output or shared atlas. */
     if(!b->transfers){b->phase=0;b->count=0;}
+}
+/* A full flip queue delays only its own slot, not the shared output. */
+static void present_chain(BrokerSlot *s,PulseVkDxDevice *g,DWORD *delay){
+    if(!s->chain.owner||!s->present_since){fail_slot(s);*delay=0;return;}
+    if(GetTickCount64()-s->present_since>=500u){
+        InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_PRESENT,WAIT_TIMEOUT));
+        fail_slot(s);*delay=0;return;
+    }
+    HRESULT hr;
+    if(!s->copy_ready){
+        ID3D11Texture2D *image=NULL;
+        hr=pulse_vk_dx_acquire(&s->output.bridge,&image);
+        if(hr==WAIT_TIMEOUT){*delay=8;return;}
+        if(hr!=S_OK||!image)goto failed;
+        hr=pulse_comp_chain_copy(&s->chain,g->d3d,g->context,image);
+        HRESULT release=pulse_vk_dx_release(&s->output.bridge);
+        if(release!=S_OK)ExitProcess(2);
+        if(hr!=S_OK)goto failed;
+        s->copy_ready=1;
+    }
+    hr=pulse_comp_chain_present(&s->chain);
+    if(hr==DXGI_ERROR_WAS_STILL_DRAWING){*delay=8;return;}
+    if(hr!=S_OK)goto failed;
+    s->copy_ready=0;s->present_since=0;
+    InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
+    return;
+failed:
+    InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_PRESENT,(uint32_t)hr));
+    fail_slot(s);*delay=0;
 }
 int pet_render_broker_run(HANDLE mapping,HANDLE wake){
     pet_render_control *control=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(*control));
@@ -210,8 +264,10 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             }
             waits[nwait++]=s->process;
             LONG state=pet_render_read(&s->box->state);
-            if(state==PET_RENDER_ACK){
-                VkResult r=pulse_vk_present_poll(&s->output);
+            if(state==PET_RENDER_BUSY&&s->chain.owner){
+                present_chain(s,&group,&delay);
+            }else if(state==PET_RENDER_ACK){
+                VkResult r=s->chain.owner?VK_SUCCESS:pulse_vk_present_poll(&s->output);
                 if(r==VK_SUCCESS)InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
                 else if(r==VK_NOT_READY)delay=8;
                 else fail_slot(s);

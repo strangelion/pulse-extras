@@ -69,8 +69,8 @@ void pet_render_offer_close(pet_render_offer *o){
     if(o->mapping)CloseHandle(o->mapping);
     *o=(pet_render_offer){0};
 }
-int pet_render_host_offer(pet_render_host *h,pet_render_offer *o,unsigned scale){
-    if(!h||!o||o->mapping||scale<PET_MIN_SCALE||scale>PET_MAX_SCALE||
+int pet_render_host_offer_mode(pet_render_host *h,pet_render_offer *o,unsigned scale,unsigned preference){
+    if(!h||!o||o->mapping||preference>PET_RENDER_COMPOSITION||scale<PET_MIN_SCALE||scale>PET_MAX_SCALE||
        WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT||
        pet_render_read(&h->control->availability)==PET_RENDER_FAILED)return 0;
     unsigned slot=0;
@@ -84,9 +84,12 @@ int pet_render_host_offer(pet_render_host *h,pet_render_offer *o,unsigned scale)
     UnmapViewOfFile(box);
     if(!DuplicateHandle(GetCurrentProcess(),o->mapping,GetCurrentProcess(),&o->inherit[0],SECTION_MAP_READ|SECTION_MAP_WRITE,TRUE,0)||
        !DuplicateHandle(GetCurrentProcess(),h->wake,GetCurrentProcess(),&o->inherit[1],EVENT_MODIFY_STATE,TRUE,0))goto fail;
-    o->host=h;o->slot=slot;return 1;
+    o->host=h;o->slot=slot;o->present_preference=preference;return 1;
 fail:
     pet_render_offer_close(o);return 0;
+}
+int pet_render_host_offer(pet_render_host *h,pet_render_offer *o,unsigned scale){
+    return pet_render_host_offer_mode(h,o,scale,PET_RENDER_TEXTURE);
 }
 static void close_remote(HANDLE process,HANDLE remote){
     HANDLE local=NULL;
@@ -111,6 +114,7 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
         return 0;
     }
     slot->mapping=(uint64_t)(uintptr_t)remote_map;slot->process=(uint64_t)(uintptr_t)remote_child;
+    slot->present_preference=o->present_preference;
     InterlockedExchange(&slot->state,PET_RENDER_REGISTERED);
     SetEvent(h->wake);return 1;
 }

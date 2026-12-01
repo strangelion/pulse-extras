@@ -254,7 +254,7 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
                 render_host=pet_render_host_open(approved_exe,env,cwd);
             }
         }
-        if(pet_render_host_offer(render_host,&render_offer,options->scale)){
+        if(pet_render_host_offer_mode(render_host,&render_offer,options->scale,PET_RENDER_COMPOSITION)){
             inherited[4]=render_offer.inherit[0];inherited[5]=render_offer.inherit[1];
             inherited_count=6;
         }
@@ -427,13 +427,13 @@ pet_child_result pet_child_start(pet_supervisor *owner, const wchar_t *approved_
 
 pet_child_result pet_child_publish(pet_supervisor *owner, unsigned reaction) {
     if (!owner || !owner->job || !owner->process || !owner->state_slot ||
-        !owner->state_event || reaction > PET_STATE_SHOW) return PET_CHILD_INVALID;
+        !owner->state_event || reaction > PET_STATE_INPUT_RESTORE) return PET_CHILD_INVALID;
     DWORD status = WaitForSingleObject(owner->process, 0);
     if (status == WAIT_OBJECT_0) return PET_CHILD_INVALID;
     if (status != WAIT_TIMEOUT) return PET_CHILD_OS_ERROR;
-    if (reaction == owner->reaction) return PET_CHILD_OK;
+    if (reaction == owner->reaction && reaction < PET_STATE_INPUT_PASS) return PET_CHILD_OK;
     if (owner->generation >= PET_STATE_MAX_GENERATION) return PET_CHILD_INVALID;
-    if (reaction == PET_STATE_HIDE || reaction == PET_STATE_SHOW) {
+    if (reaction >= PET_STATE_HIDE) {
         /* First frame or preceding visibility command must be acknowledged.
          * A caller must never retry an unconfirmed command blindly. */
         if (!owner->ready_event || WaitForSingleObject(owner->ready_event, 0) != WAIT_OBJECT_0)
@@ -758,7 +758,7 @@ pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render
         switch(mode){
             case PET_RENDER_CPU:++out->cpu;break;
             case PET_RENDER_LOCAL:++out->local;break;
-            case PET_RENDER_SHARED:++out->shared;break;
+            case PET_RENDER_SHARED:case PET_RENDER_SHARED_LIGHT:++out->shared;break;
             default:++out->unknown;break;
         }
         if(mode==PET_RENDER_CPU)switch(reason){

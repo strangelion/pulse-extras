@@ -34,9 +34,12 @@ typedef struct {
     HRESULT (STDMETHODCALLTYPE *CreateTargetForHwnd)(PulseCompDevice *,HWND,BOOL,void **);
     HRESULT (STDMETHODCALLTYPE *CreateVisual)(PulseCompDevice *,void **);
     HRESULT (STDMETHODCALLTYPE *CreateSurface)(PulseCompDevice *,UINT,UINT,DXGI_FORMAT,DXGI_ALPHA_MODE,PulseCompSurface **);
+    void (STDMETHODCALLTYPE *reserved_virtual_surface)(void);
+    HRESULT (STDMETHODCALLTYPE *CreateSurfaceFromHandle)(PulseCompDevice *,HANDLE,IUnknown **);
 } PulseCompDeviceVtbl;
 struct PulseCompDevice {const PulseCompDeviceVtbl *lpVtbl;};
 _Static_assert(offsetof(PulseCompDeviceVtbl,CreateSurface)==8*sizeof(void *),"DirectComposition ABI prefix");
+_Static_assert(offsetof(PulseCompDeviceVtbl,CreateSurfaceFromHandle)==10*sizeof(void *),"DComp shared surface ABI");
 
 typedef struct PulseCompVisual PulseCompVisual;
 typedef struct PulseCompTarget PulseCompTarget;

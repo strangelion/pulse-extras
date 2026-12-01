@@ -1,5 +1,6 @@
 #include "pet_vulkan_win32.h"
 #include "../render/vulkan/present_win32.h"
+#include "../render/composition_shared_win32.h"
 #include "pulse_batch_spv.h"
 #include "../render/sprite.h"
 #include <string.h>
@@ -21,7 +22,7 @@ struct pet_vk {
     ID3D11DeviceContext *peer_ctx;
     PulseDxPeerOutput peer;
     PulseCompPresenter peer_present;
-    int peer_pending,presented;
+    int peer_pending,presented,peer_bound,light;
     pet_render_diag *diag;
     HRGN queued_region,pending_region;
     BYTE opacity;
@@ -60,6 +61,28 @@ done:
     HeapFree(GetProcessHeap(),0,data);
     return region;
 }
+static HRESULT open_device(pet_vk *v,ID3D11Device **device,ID3D11DeviceContext **context){
+    IDXGIDevice *dxgi=NULL;
+    v->dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!v->dcomp)v->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!v->dx||!v->dcomp){
+        pet_render_failure(v->diag,PET_GPU_STAGE_LOAD,GetLastError());return E_FAIL;
+    }
+    D3DCreate create=(D3DCreate)(void *)GetProcAddress(v->dx,"D3D11CreateDevice");
+    CompCreate comp=(CompCreate)(void *)GetProcAddress(v->dcomp,"DCompositionCreateDevice");
+    static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
+    static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
+    if(!create||!comp){pet_render_failure(v->diag,PET_GPU_STAGE_LOAD,ERROR_PROC_NOT_FOUND);return E_FAIL;}
+    HRESULT hr=create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        NULL,0,D3D11_SDK_VERSION,device,NULL,context);
+    if(FAILED(hr)||!*device||!*context){pet_render_failure(v->diag,PET_GPU_STAGE_D3D,(uint32_t)hr);return FAILED(hr)?hr:E_FAIL;}
+    hr=(*device)->lpVtbl->QueryInterface(*device,&dxgi_iid,(void **)&dxgi);
+    if(FAILED(hr)||!dxgi){pet_render_failure(v->diag,PET_GPU_STAGE_DXGI,(uint32_t)hr);return FAILED(hr)?hr:E_FAIL;}
+    hr=comp(dxgi,&comp_iid,(void **)&v->comp);
+    dxgi->lpVtbl->Release(dxgi);
+    if(FAILED(hr)||!v->comp){pet_render_failure(v->diag,PET_GPU_STAGE_DCOMP,(uint32_t)hr);return FAILED(hr)?hr:E_FAIL;}
+    return S_OK;
+}
 pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbox *mailbox,HANDLE wake,pet_render_diag *diag){
     if(!window||!width||!height||width>PET_FRAME_WIDTH*2u||height>PET_FRAME_HEIGHT*2u||
        GetSystemMetrics(SM_REMOTESESSION)){
@@ -67,57 +90,33 @@ pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbo
     }
     pet_vk *v=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*v));
     if(!v){pet_render_failure(diag,PET_GPU_STAGE_ALLOC,ERROR_NOT_ENOUGH_MEMORY);return NULL;}
-    v->diag=diag;
-    v->window=window;v->width=width;v->height=height;
-    ID3D11Device *device=NULL;
-    ID3D11DeviceContext *context=NULL;
-    IDXGIDevice *dxgi=NULL;
-    v->dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    v->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if(!v->dx||!v->dcomp){pet_render_failure(diag,PET_GPU_STAGE_LOAD,GetLastError());goto failed;}
-    D3DCreate create=(D3DCreate)(void *)GetProcAddress(v->dx,"D3D11CreateDevice");
-    CompCreate comp=(CompCreate)(void *)GetProcAddress(v->dcomp,"DCompositionCreateDevice");
-    static const GUID dxgi_iid={0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
-    static const GUID comp_iid={0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
-    if(!create||!comp){pet_render_failure(diag,PET_GPU_STAGE_LOAD,ERROR_PROC_NOT_FOUND);goto failed;}
-    HRESULT hr=create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        NULL,0,D3D11_SDK_VERSION,&device,NULL,&context);
-    if(FAILED(hr)||!device||!context){pet_render_failure(diag,PET_GPU_STAGE_D3D,(uint32_t)hr);goto failed;}
-    hr=device->lpVtbl->QueryInterface(device,&dxgi_iid,(void **)&dxgi);
-    if(FAILED(hr)||!dxgi){pet_render_failure(diag,PET_GPU_STAGE_DXGI,(uint32_t)hr);goto failed;}
-    hr=comp(dxgi,&comp_iid,(void **)&v->comp);
-    if(FAILED(hr)||!v->comp){pet_render_failure(diag,PET_GPU_STAGE_DCOMP,(uint32_t)hr);goto failed;}
+    v->diag=diag;v->window=window;v->width=width;v->height=height;
     if(mailbox&&wake&&mailbox->magic==PET_RENDER_MAGIC&&mailbox->width==width&&mailbox->height==height&&
        !pet_render_read(&mailbox->cancel)&&pet_render_read(&mailbox->state)!=PET_RENDER_FAILED){
-        hr=pulse_comp_attach_result(&v->peer_present,v->comp,window);
-        if(hr!=S_OK){pet_render_failure(diag,PET_GPU_STAGE_ATTACH,(uint32_t)hr);goto failed;}
-        v->mailbox=mailbox;v->wake=wake;v->peer_device=device;v->peer_ctx=context;
-        device=NULL;context=NULL;v->submitted_at=GetTickCount64();SetEvent(wake);
-    }else{
-        if(mailbox&&wake){
-            LONG64 failure=InterlockedCompareExchange64(&mailbox->failure,0,0);
-            if(failure)pet_render_failure(diag,(unsigned)((uint64_t)failure>>32),(uint32_t)failure);
-            InterlockedExchange(&mailbox->cancel,1);SetEvent(wake);
-        }
-        VkResult result=pulse_vk_session_device_open(&v->group,device);
-        if(result!=VK_SUCCESS){pet_render_failure(diag,PET_GPU_STAGE_LOCAL_DEVICE,(uint32_t)result);goto failed;}
-        result=pulse_vk_scene_open(&v->scene,&v->group,v->comp,window,width,height,
-            PET_FRAME_WIDTH,PET_FRAME_HEIGHT,1,pulse_lens_spv,sizeof(pulse_lens_spv));
-        if(result!=VK_SUCCESS){pet_render_failure(diag,PET_GPU_STAGE_LOCAL_SCENE,(uint32_t)result);goto failed;}
+        /* Wait for the negotiated presentation mode before loading D3D.
+           The lightweight path never creates a per-pet rendering device. */
+        v->mailbox=mailbox;v->wake=wake;v->submitted_at=GetTickCount64();SetEvent(wake);
+        return v;
     }
-    dxgi->lpVtbl->Release(dxgi);if(context)context->lpVtbl->Release(context);if(device)device->lpVtbl->Release(device);
-    return v;
-failed:
     if(mailbox&&wake&&mailbox->magic==PET_RENDER_MAGIC){
+        LONG64 failure=InterlockedCompareExchange64(&mailbox->failure,0,0);
+        if(failure)pet_render_failure(diag,(unsigned)((uint64_t)failure>>32),(uint32_t)failure);
         InterlockedExchange(&mailbox->cancel,1);SetEvent(wake);
         HANDLE unused=(HANDLE)(uintptr_t)InterlockedExchange64(&mailbox->texture,0);
         if(unused)CloseHandle(unused);
     }
-    if(dxgi)dxgi->lpVtbl->Release(dxgi);
+    ID3D11Device *device=NULL;ID3D11DeviceContext *context=NULL;
+    if(open_device(v,&device,&context)!=S_OK)goto failed;
+    VkResult result=pulse_vk_session_device_open(&v->group,device);
+    if(result!=VK_SUCCESS){pet_render_failure(diag,PET_GPU_STAGE_LOCAL_DEVICE,(uint32_t)result);goto failed;}
+    result=pulse_vk_scene_open(&v->scene,&v->group,v->comp,window,width,height,
+        PET_FRAME_WIDTH,PET_FRAME_HEIGHT,1,pulse_lens_spv,sizeof(pulse_lens_spv));
+    if(result!=VK_SUCCESS){pet_render_failure(diag,PET_GPU_STAGE_LOCAL_SCENE,(uint32_t)result);goto failed;}
+    context->lpVtbl->Release(context);device->lpVtbl->Release(device);return v;
+failed:
     if(context)context->lpVtbl->Release(context);
     if(device)device->lpVtbl->Release(device);
-    (void)pet_vk_close(&v);
-    return NULL;
+    (void)pet_vk_close(&v);return NULL;
 }
 int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsigned sy,
     const uint8_t *bgra,BYTE opacity){
@@ -150,16 +149,29 @@ static int peer_tick(pet_vk *v){
         uint64_t failure=(uint64_t)InterlockedCompareExchange64(&m->failure,0,0);
         return gpu_error(v,failure?(unsigned)(failure>>32):PET_GPU_STAGE_ADMISSION,(uint32_t)failure);
     }
-    if(!v->peer.owner){
+    if(!v->peer_bound){
         if(state!=PET_RENDER_IDLE)return GetTickCount64()-v->submitted_at>=3000u?gpu_error(v,PET_GPU_STAGE_WAIT,WAIT_TIMEOUT):0;
         HANDLE shared=(HANDLE)(uintptr_t)InterlockedExchange64(&m->texture,0);
         if(!shared)return gpu_error(v,PET_GPU_STAGE_HANDLE,ERROR_INVALID_HANDLE);
-        HRESULT hr=pulse_dx_peer_open(&v->peer,v->peer_device,shared,m->adapter,v->width,v->height);
+        HRESULT hr=E_INVALIDARG;
+        if(m->present_mode==PET_RENDER_COMPOSITION){
+            v->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+            hr=pulse_comp_create_light(v->dcomp,&v->comp);
+            if(hr==S_OK)hr=pulse_comp_attach_result(&v->peer_present,v->comp,v->window);
+            if(hr==S_OK)hr=pulse_comp_bind_shared(&v->peer_present,shared);
+            if(hr==S_OK)v->light=1;
+        }else if(m->present_mode==PET_RENDER_TEXTURE){
+            hr=open_device(v,&v->peer_device,&v->peer_ctx);
+            if(hr==S_OK)hr=pulse_comp_attach_result(&v->peer_present,v->comp,v->window);
+            if(hr==S_OK)hr=pulse_dx_peer_open(&v->peer,v->peer_device,shared,m->adapter,v->width,v->height);
+        }
         CloseHandle(shared);if(hr!=S_OK)return gpu_error(v,PET_GPU_STAGE_IMPORT,(uint32_t)hr);
+        v->peer_bound=1;
     }
     int completed=0;
     if(v->peer_pending){
         if(state!=PET_RENDER_FRAME)return GetTickCount64()-v->submitted_at>=(v->presented?500u:1500u)?gpu_error(v,PET_GPU_STAGE_FRAME_WAIT,WAIT_TIMEOUT):0;
+        if(!v->light){
         ID3D11Texture2D *image=NULL;
         HRESULT hr=pulse_dx_peer_acquire(&v->peer,&image);
         if(hr==WAIT_TIMEOUT)return GetTickCount64()-v->submitted_at>=(v->presented?500u:1500u)?gpu_error(v,PET_GPU_STAGE_ACQUIRE,(uint32_t)hr):0;
@@ -167,8 +179,9 @@ static int peer_tick(pet_vk *v){
         int drawn=pulse_comp_present(&v->peer_present,v->peer_device,v->peer_ctx,image,v->width,v->height);
         hr=pulse_dx_peer_release(&v->peer,v->peer_ctx);
         if(hr!=S_OK)return gpu_error(v,PET_GPU_STAGE_RELEASE,(uint32_t)hr);
-        InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME);SetEvent(v->wake);
         if(!drawn)return gpu_error(v,PET_GPU_STAGE_PRESENT,0);
+        }
+        InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME);SetEvent(v->wake);
         if(!v->pending_region||!SetWindowRgn(v->window,v->pending_region,TRUE))return gpu_error(v,PET_GPU_STAGE_REGION,GetLastError());
         v->pending_region=NULL;v->peer_pending=0;v->presented=1;completed=1;
         state=pet_render_read(&m->state);
@@ -215,6 +228,7 @@ int pet_vk_tick(pet_vk *v){
     return completed;
 }
 int pet_vk_is_shared(const pet_vk *v){return v&&v->mailbox!=NULL;}
+unsigned pet_vk_render_mode(const pet_vk *v){return v&&v->light?PET_RENDER_SHARED_LIGHT:(pet_vk_is_shared(v)?PET_RENDER_SHARED:PET_RENDER_LOCAL);}
 int pet_vk_copy_cell(const pet_vk *v,uint8_t *cell,size_t bytes){
     if(!v||!v->has_cell||!cell||bytes<sizeof(v->cell))return 0;
     memcpy(cell,v->cell,sizeof(v->cell));return 1;

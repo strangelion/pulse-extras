@@ -14,6 +14,7 @@ int pet_vk_restore_cpu(const pet_vk *v,uint8_t *bgra,size_t bytes);
 int pet_vk_tick(pet_vk *v); /* -1 failed, 0 pending/idle, 1 presented */
 int pet_vk_busy(const pet_vk *v);
 int pet_vk_is_shared(const pet_vk *v);
+unsigned pet_vk_render_mode(const pet_vk *v);
 int pet_vk_copy_cell(const pet_vk *v,uint8_t *cell,size_t bytes);
 void pet_vk_retire(pet_vk *v);
 int pet_vk_close(pet_vk **v); /* 0: retry after GPU retirement */

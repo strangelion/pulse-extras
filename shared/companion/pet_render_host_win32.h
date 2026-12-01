@@ -13,9 +13,10 @@ int pet_render_host_availability(pet_render_host *host);
 typedef struct {
     pet_render_host *host;
     HANDLE mapping,inherit[2];
-    unsigned slot;
+    unsigned slot,present_preference;
 } pet_render_offer;
 int pet_render_host_offer(pet_render_host *host,pet_render_offer *offer,unsigned scale);
+int pet_render_host_offer_mode(pet_render_host *host,pet_render_offer *offer,unsigned scale,unsigned preference);
 int pet_render_host_register(pet_render_offer *offer,HANDLE child);
 void pet_render_offer_close(pet_render_offer *offer);
 #endif

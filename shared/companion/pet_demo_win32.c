@@ -179,7 +179,7 @@ static void close_settings(const pet_resources *resources, HKEY key) {
 
 enum {
     MENU_TOPMOST = 100, MENU_REDUCED, MENU_RESET, MENU_INTERACT,
-    MENU_EXIT, MENU_GAZE, MENU_ACTIVITY_FIRST = 300, MENU_AUTO_FIRST = 400, MENU_OUTFIT_FIRST = 500, MENU_OUTFIT_AUTO = 517, MENU_SCALE_50 = 200, MENU_SCALE_75, MENU_SCALE_100,
+    MENU_EXIT, MENU_GAZE, MENU_PASS_THROUGH, MENU_ACTIVITY_FIRST = 300, MENU_AUTO_FIRST = 400, MENU_OUTFIT_FIRST = 500, MENU_OUTFIT_AUTO = 517, MENU_SCALE_50 = 200, MENU_SCALE_75, MENU_SCALE_100,
     MENU_SCALE_125, MENU_SCALE_150, MENU_SCALE_200
 };
 
@@ -208,7 +208,7 @@ static BOOL destroy_menu(const pet_resources *resources, HMENU menu, unsigned co
 static unsigned pet_menu(const pet_resources *resources, pet_surface *surface, HANDLE stop, POINT at, unsigned scale, int topmost,
     int reduced, int managed, pet_language language, const pet_package *package,
     const pet_idle_policy *idle, unsigned outfit, int auto_outfit, int gaze_supported,
-    int gaze_enabled, int display, int *built) {
+    int gaze_enabled, int display, int can_restore_input, int *built) {
     if (built) *built = 0;
     unsigned attached = 1;
     pet_menu_strings strings = pet_menu_labels(language, GetUserDefaultUILanguage());
@@ -302,6 +302,7 @@ static unsigned pet_menu(const pet_resources *resources, pet_surface *surface, H
     if (!AppendMenuW(menu, MF_SEPARATOR, 0, NULL) ||
         !AppendMenuW(menu, MF_STRING | (topmost ? MF_CHECKED : 0), MENU_TOPMOST, strings.topmost) ||
         !AppendMenuW(menu, MF_STRING | (reduced ? MF_CHECKED : 0), MENU_REDUCED, strings.reduced) ||
+        (can_restore_input && !AppendMenuW(menu, MF_STRING, MENU_PASS_THROUGH, strings.pass_through)) ||
         (gaze_supported && !AppendMenuW(menu, MF_STRING | (gaze_enabled ? MF_CHECKED : 0) |
             (reduced ? MF_GRAYED : 0), MENU_GAZE, strings.gaze)) ||
         !AppendMenuW(menu, MF_SEPARATOR, 0, NULL) ||
@@ -818,7 +819,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         package.meta.items[0].reps[0].frames = 4;
         int built = 0;
         (void)pet_menu(memory->resource_bridge, &surface, stop, (POINT){0, 0},
-            scale, topmost, reduced, state_slot != NULL, language, &package, &idle, 0, 1, 1, 1, 0, &built);
+            scale, topmost, reduced, state_slot != NULL, language, &package, &idle, 0, 1, 1, 1, 0, state_slot != NULL, &built);
         ZeroMemory(&package.meta, sizeof(package.meta));
         if (!built) goto cleanup;
     }
@@ -896,7 +897,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                         last_row = base.row; last_column = base.column;
                     }
                     unsigned command = pet_menu(memory->resource_bridge, &surface, stop, cursor, scale, topmost,
-                        reduced, 0, language, &package, &idle, outfit, auto_outfit, gaze_supported, gaze_enabled, 1, NULL);
+                        reduced, 0, language, &package, &idle, outfit, auto_outfit, gaze_supported, gaze_enabled, 1, state_slot != NULL && ready_sent, NULL);
                     /* A modal menu may span a civil-time boundary. */
                     schedule_due = 0;
                     pet_gaze_suspend(&gaze, GetTickCount64());
@@ -909,6 +910,9 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                         if (pet_surface_policy(&surface, !topmost, FALSE) == PET_SURFACE_OK)
                             topmost = !topmost;
                         else fputs("Pet z-order update failed.\n", stderr);
+                    } else if (command == MENU_PASS_THROUGH && state_slot && ready_sent) {
+                        if (pet_surface_policy(&surface, topmost, TRUE) != PET_SURFACE_OK)
+                            fputs("Pet input policy update failed.\n", stderr);
                     } else if (command == MENU_REDUCED) {
                         reduced = !reduced;
                         started = GetTickCount64();
@@ -1060,6 +1064,17 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                     pressed = dragged = 0;
                     pet_gaze_reset(&gaze);
                     started = now;
+                    if (!SetEvent(ready_event)) goto cleanup;
+                } else if (command == PET_STATE_INPUT_PASS || command == PET_STATE_INPUT_RESTORE) {
+                    if (!ready_sent || !ready_event || smoke || stress_hidden || !shown) goto cleanup;
+                    if (GetCapture() == surface.window) ReleaseCapture();
+                    pressed = dragged = 0;
+                    if (pet_surface_policy(&surface, topmost, command == PET_STATE_INPUT_PASS) == PET_SURFACE_OK) {
+                        last_row = last_column = UINT32_MAX;
+                        pet_gaze_reset(&gaze);
+                    } else fputs("Pet input policy update failed.\n", stderr);
+                    /* Completion is acknowledged; actual policy is published
+                       independently, never inferred from the requested value. */
                     if (!SetEvent(ready_event)) goto cleanup;
                 } else {
                     reaction = command;

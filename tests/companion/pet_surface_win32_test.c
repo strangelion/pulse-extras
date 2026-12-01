@@ -285,7 +285,13 @@ int main(void) {
     CHECK(pet_surface_present(&surface, atlas, bytes, 2, 11, 7, 20, 20, 255) == PET_SURFACE_INVALID);
     CHECK(render_diag.status==PET_RENDER_UNKNOWN&&render_diag.frames==0);
     CHECK(pet_surface_present(&surface, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
-    CHECK(render_diag.status==PET_RENDER_CPU&&render_diag.frames==1);
+    CHECK((render_diag.status&0xffff)==PET_RENDER_CPU&&render_diag.frames==1);
+    CHECK(pet_surface_policy(&surface,FALSE,TRUE)==PET_SURFACE_OK);
+    CHECK((GetWindowLongPtrW(surface.window,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0);
+    CHECK((render_diag.status&PET_RENDER_INPUT_PASS_FLAG)!=0);
+    CHECK(pet_surface_policy(&surface,FALSE,FALSE)==PET_SURFACE_OK);
+    CHECK((GetWindowLongPtrW(surface.window,GWL_EXSTYLE)&WS_EX_TRANSPARENT)==0);
+    CHECK((render_diag.status&PET_RENDER_INPUT_PASS_FLAG)==0);
     pet_render_failure(&render_diag,PET_GPU_STAGE_IMPORT,0x80070057u);
     CHECK((uint64_t)render_diag.failure==(((uint64_t)PET_GPU_STAGE_IMPORT<<32)|0x80070057u));
     CHECK(memcmp(surface.pixels, out, PET_FRAME_BYTES) == 0);

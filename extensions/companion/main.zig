@@ -36,7 +36,7 @@ const running_page_size: usize = 12;
 const Section = enum { library, running, market, global };
 const TaskKind = enum { runtime_check, builtin_session };
 const names = [_][]const u8{ "素材库", "运行管理", "在线市场", "全局设置" };
-const commands = [_][]const u8{ "companion.library", "companion.running", "companion.market", "companion.global", "companion.settings.refresh", "companion.download.less", "companion.download.more", "companion.library.reload", "companion.library.poll", "companion.library.previous", "companion.library.next", "companion.library.favorites", "companion.running.start", "companion.running.stop", "companion.running.stop-one", "companion.library.start", "companion.library.favorite-toggle", "companion.library.tag-add", "companion.library.tag-remove", "companion.library.import", "companion.library.import-cancel", "companion.library.browse", "companion.library.recovery-scan", "companion.library.remove", "companion.library.restore", "companion.quarantine.previous", "companion.quarantine.next", "companion.quarantine.purge", "companion.library.search-clear", "companion.running.search", "companion.running.search-clear", "companion.market.search", "companion.market.offline", "companion.market.previous", "companion.market.next", "companion.market.install-base", "companion.market.install-full", "companion.market.cancel", "companion.market.poll", "companion.market.search-clear", "companion.market.select-1", "companion.market.select-2", "companion.market.select-3", "companion.market.select-4", "companion.market.select-5", "companion.market.select-6", "companion.market.select-7", "companion.market.select-8", "companion.market.select-9", "companion.market.select-10", "companion.market.select-11", "companion.market.select-12", "companion.runtime.limits-save", "companion.running.previous", "companion.running.next", "companion.market.filter-mode", "companion.market.filter-category", "companion.market.filter-version", "companion.market.queue-base", "companion.market.queue-full", "companion.market.queue-start", "companion.market.queue-clear", "companion.market.queue-item-1", "companion.market.queue-item-2", "companion.market.queue-item-3", "companion.market.queue-item-4", "companion.market.queue-item-5", "companion.market.queue-item-6", "companion.market.queue-item-7", "companion.market.queue-item-8", "companion.library.profile-default", "companion.library.profile-alternate", "companion.library.profile-reset", "companion.library.profile-clear", "companion.library.start-alternate", "companion.library.start-custom", "companion.library.detail", "companion.market.image-test", "companion.market.open-gallery", "companion.market.image-fallback", "companion.runtime.policy-save", "companion.runtime.plan-start", "companion.runtime.plan-cancel", "companion.running.hide", "companion.running.show", "companion.running.hide-all", "companion.running.show-all", "companion.runtime.diagnostics", "companion.library.select", "companion.library.advanced", "companion.library.load-alternate", "companion.library.pick-1", "companion.library.pick-2", "companion.library.pick-3", "companion.library.pick-4", "companion.library.pick-5", "companion.library.pick-6", "companion.library.pick-7", "companion.library.pick-8", "companion.library.pick-9", "companion.library.pick-10", "companion.library.pick-11", "companion.library.pick-12", "companion.library.pick-13", "companion.library.pick-14", "companion.library.pick-15", "companion.library.pick-16", "companion.library.import-file" };
+const commands = [_][]const u8{ "companion.library", "companion.running", "companion.market", "companion.global", "companion.settings.refresh", "companion.download.less", "companion.download.more", "companion.library.reload", "companion.library.poll", "companion.library.previous", "companion.library.next", "companion.library.favorites", "companion.running.start", "companion.running.stop", "companion.running.stop-one", "companion.library.start", "companion.library.favorite-toggle", "companion.library.tag-add", "companion.library.tag-remove", "companion.library.import", "companion.library.import-cancel", "companion.library.browse", "companion.library.recovery-scan", "companion.library.remove", "companion.library.restore", "companion.quarantine.previous", "companion.quarantine.next", "companion.quarantine.purge", "companion.library.search-clear", "companion.running.search", "companion.running.search-clear", "companion.market.search", "companion.market.offline", "companion.market.previous", "companion.market.next", "companion.market.install-base", "companion.market.install-full", "companion.market.cancel", "companion.market.poll", "companion.market.search-clear", "companion.market.select-1", "companion.market.select-2", "companion.market.select-3", "companion.market.select-4", "companion.market.select-5", "companion.market.select-6", "companion.market.select-7", "companion.market.select-8", "companion.market.select-9", "companion.market.select-10", "companion.market.select-11", "companion.market.select-12", "companion.runtime.limits-save", "companion.running.previous", "companion.running.next", "companion.market.filter-mode", "companion.market.filter-category", "companion.market.filter-version", "companion.market.queue-base", "companion.market.queue-full", "companion.market.queue-start", "companion.market.queue-clear", "companion.market.queue-item-1", "companion.market.queue-item-2", "companion.market.queue-item-3", "companion.market.queue-item-4", "companion.market.queue-item-5", "companion.market.queue-item-6", "companion.market.queue-item-7", "companion.market.queue-item-8", "companion.library.profile-default", "companion.library.profile-alternate", "companion.library.profile-reset", "companion.library.profile-clear", "companion.library.start-alternate", "companion.library.start-custom", "companion.library.detail", "companion.market.image-test", "companion.market.open-gallery", "companion.market.image-fallback", "companion.runtime.policy-save", "companion.runtime.plan-start", "companion.runtime.plan-cancel", "companion.running.hide", "companion.running.show", "companion.running.hide-all", "companion.running.show-all", "companion.runtime.diagnostics", "companion.library.select", "companion.library.advanced", "companion.library.load-alternate", "companion.library.pick-1", "companion.library.pick-2", "companion.library.pick-3", "companion.library.pick-4", "companion.library.pick-5", "companion.library.pick-6", "companion.library.pick-7", "companion.library.pick-8", "companion.library.pick-9", "companion.library.pick-10", "companion.library.pick-11", "companion.library.pick-12", "companion.library.pick-13", "companion.library.pick-14", "companion.library.pick-15", "companion.library.pick-16", "companion.library.import-file", "companion.running.input-pass", "companion.running.input-restore", "companion.running.input-pass-all", "companion.running.input-restore-all" };
 
 const Instance = struct {
     host: host_mod.Host,
@@ -205,6 +205,8 @@ const Content = struct {
     policy_text: [512]u8 = undefined,
     policy_actions: [3]ui.Node = undefined,
     visibility_actions: [4]ui.Node = undefined,
+    input_actions: [4]ui.Node = undefined,
+    input_frame: [3]ui.Node = undefined,
     plan_status: [192]u8 = undefined,
     plan_status_id: [64]u8 = undefined,
     diagnostic_text: [1024]u8 = undefined,
@@ -962,7 +964,8 @@ fn renderBackendText(status: u32) []const u8 {
             else => "CPU",
         },
         2 => "Vulkan · 独立",
-        3 => "Vulkan · 共享",
+        3 => "Vulkan · 共享（独立呈现设备）",
+        4 => "Vulkan · 共享（集中呈现）",
         else => "未确认",
     };
 }
@@ -1030,7 +1033,7 @@ fn fillSettingsSections(content: *Content) []const ui.Node {
         content.children[1],
         grid("settings.overview", &content.settings_overview, 2),
         settingsGroup("settings.policy", "启动与退出", content.children[8..11]),
-        settingsGroup("settings.render", "渲染后端与性能", content.children[13..17]),
+        settingsGroup("settings.render", "渲染后端与性能", content.children[13..19]),
         settingsGroup("settings.diagnostics-group", "诊断", content.children[11..13]),
     };
     return &content.settings_sections;
@@ -1304,6 +1307,11 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                         } else std.fmt.bufPrint(row[length..], "\n渲染：{s}", .{backend}) catch unreachable;
                         length += render_tail.len;
                         if (report) |r| {
+                            const input_text: []const u8 = if ((r.status & 0x20000) == 0) "未确认" else if ((r.status & 0x10000) != 0) "开启" else "关闭";
+                            const input_detail = std.fmt.bufPrint(row[length..], " · 鼠标穿透：{s}", .{input_text}) catch unreachable;
+                            length += input_detail.len;
+                        }
+                        if (report) |r| {
                             if (r.failure != 0) {
                                 const detail = std.fmt.bufPrint(row[length..], "\n最近 GPU 错误：{s} · 0x{x:0>8}", .{ renderFailureText(@intCast(r.failure >> 32)), @as(u32, @truncate(r.failure)) }) catch unreachable;
                                 length += detail.len;
@@ -1333,6 +1341,12 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                     content.visibility_actions[2] = styledAction("running.hide-all", "全部隐藏", commands[85], can_visibility, "transparent", 104);
                     content.visibility_actions[3] = styledAction("running.show-all", "全部显示", commands[86], can_visibility, "transparent", 104);
                     content.children[count] = centred(&content.visibility_frame, "running.visibility-frame", compactToolbar("running.visibility", &content.visibility_actions));
+                    count += 1;
+                    content.input_actions[0] = styledAction("running.input-pass", "指定实例穿透", commands[108], can_visibility and readable, "standard", 128);
+                    content.input_actions[1] = styledAction("running.input-restore", "恢复指定实例交互", commands[109], can_visibility and readable, "standard", 152);
+                    content.input_actions[2] = styledAction("running.input-pass-all", "全部穿透", commands[110], can_visibility, "transparent", 108);
+                    content.input_actions[3] = styledAction("running.input-restore-all", "恢复全部交互", commands[111], can_visibility, "primary", 128);
+                    content.children[count] = centred(&content.input_frame, "running.input-frame", compactToolbar("running.input", &content.input_actions));
                     count += 1;
                 }
             }
@@ -1380,7 +1394,12 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
             content.children[12] = changingCaption(&content.diagnostic_id, "settings.diagnostic-status", diagnostic);
             content.children[13] = captionLabel("settings.render-policy", "Vulkan 优先：共享服务 → 独立 Vulkan → CPU。按实际呈现采样，每秒更新；呈现速率不是显示器刷新率。");
             fillRenderSummary(instance, content, 14);
-            count = 17;
+            const input_editable = instance.session.phase.load(.acquire) == @backingInt(library.Phase.running) and !instance.stop_requested and !instance.session.visibility_busy.load(.acquire) and instance.session.visibility_id.load(.acquire) == 0;
+            content.input_actions[0] = styledAction("settings.input-pass-all", "全部桌宠鼠标穿透", commands[110], input_editable, "standard", 160);
+            content.input_actions[1] = styledAction("settings.input-restore-all", "恢复全部桌宠交互", commands[111], input_editable, "primary", 160);
+            content.children[17] = captionLabel("settings.input-help", "鼠标穿透开启后可在此处恢复交互；单实例控制位于运行管理。完整穿透使用兼容呈现模式。");
+            content.children[18] = horizontal("settings.input-actions", content.input_actions[0..2]);
+            count = 19;
         },
     }
     const sections = if (instance.section == .global) fillSettingsSections(content) else content.children[0..count];
@@ -2590,7 +2609,9 @@ fn pollLibrary(instance: *Instance) void {
         } else {
             instance.market_status = if (instance.task_state == raw.PULSE_TASK_CANCELLED) (if (request == .install) "市场任务已取消；未确认写入请检查本地素材库" else "读取市场信息已取消") else if (done) if (instance.work_error) |err| workFailureText(err) else "市场任务未返回有效结果" else "市场任务未完成";
             if (request == .install) {
-                if (instance.work_error == error.StaleSelection) instance.market_status = "目录版本或素材已变化；请搜索 / 刷新并重新选择，未下载旧包";
+                if (instance.work_error) |err| {
+                    if (err == error.StaleSelection) instance.market_status = "目录版本或素材已变化；请搜索 / 刷新并重新选择，未下载旧包";
+                }
                 instance.library_loaded = false;
                 instance.library_detail = null;
                 instance.recovery_report = null;
@@ -2929,7 +2950,7 @@ fn startSession(instance: *Instance, asset_id: u64, choice: library.LaunchProfil
     refresh(instance);
 }
 
-fn setVisibility(instance: *Instance, all: bool, show: bool) void {
+fn setVisibility(instance: *Instance, all: bool, show: bool, input: bool) void {
     if (!runtimeBusy(instance) or instance.task_kind != .builtin_session or instance.stop_requested) return;
     const id = if (all) std.math.maxInt(u64) else blk: {
         const panel = instance.panel orelse return;
@@ -2953,7 +2974,8 @@ fn setVisibility(instance: *Instance, all: bool, show: bool) void {
         refresh(instance);
         return;
     };
-    instance.runtime_status = if (instance.session.requestVisibility(id, show)) "已提交可见性请求；等待子进程确认" else "可见性请求繁忙或实例未就绪";
+    const accepted = if (input) instance.session.requestInput(id, show) else instance.session.requestVisibility(id, show);
+    instance.runtime_status = if (accepted) "已提交窗口策略请求；等待子进程确认" else "窗口策略请求繁忙或实例未就绪";
     refresh(instance);
 }
 
@@ -4169,10 +4191,10 @@ fn onCommand(user: ?*anyopaque, panel: u64, command: abi.StringView) callconv(.c
                 instance.session.plan_cancel.store(true, .release);
                 refresh(instance);
             },
-            83 => setVisibility(instance, false, false),
-            84 => setVisibility(instance, false, true),
-            85 => setVisibility(instance, true, false),
-            86 => setVisibility(instance, true, true),
+            83 => setVisibility(instance, false, false, false),
+            84 => setVisibility(instance, false, true, false),
+            85 => setVisibility(instance, true, false, false),
+            86 => setVisibility(instance, true, true, false),
             87 => exportDiagnostic(instance),
             88 => selectLibraryFromState(instance),
             89 => {
@@ -4187,6 +4209,10 @@ fn onCommand(user: ?*anyopaque, panel: u64, command: abi.StringView) callconv(.c
                 selectLibraryId(instance, instance.library_snapshot.rows[index].id);
             },
             107 => browseImportFile(instance),
+            108 => setVisibility(instance, false, true, true),
+            109 => setVisibility(instance, false, false, true),
+            110 => setVisibility(instance, true, true, true),
+            111 => setVisibility(instance, true, false, true),
             55...57 => changeMarketFilter(instance, n - 55),
             58 => queueMarket(instance, false),
             59 => queueMarket(instance, true),
@@ -5028,14 +5054,14 @@ test "running page bounds rendered controls at full storage capacity" {
     var tree: ui.Tree = undefined;
     fill(instance, &content, &tree);
     try std.testing.expectEqual(@as(usize, 1020), runningPageStart(1024, library.session_limit));
-    try std.testing.expectEqual(@as(u32, 26), content.root.children.count);
+    try std.testing.expectEqual(@as(u32, 27), content.root.children.count);
     instance.running_offset = 1024;
     fill(instance, &content, &tree);
-    try std.testing.expectEqual(@as(u32, 18), content.root.children.count);
+    try std.testing.expectEqual(@as(u32, 19), content.root.children.count);
     try std.testing.expect(std.mem.startsWith(u8, abi.slice(content.children[12].id).?, "instance-3fd-"));
     instance.running_rows.count = 1;
     fill(instance, &content, &tree);
-    try std.testing.expectEqual(@as(u32, 14), content.root.children.count);
+    try std.testing.expectEqual(@as(u32, 15), content.root.children.count);
     try std.testing.expectEqual(@as(u32, 0), content.stop_toolbar[0].max_width.present);
     try std.testing.expectEqual(@as(i64, 1), content.stop_toolbar[0].flex.value);
     try std.testing.expectEqualStrings(commands[14], abi.slice(content.stop_toolbar[1].command.value).?);
@@ -5298,7 +5324,8 @@ test "pickerCompleted uses file vs folder wording accurately across cancel, erro
 test "render diagnostic labels distinguish confirmed GPU from unknown and CPU fallback" {
     try std.testing.expectEqualStrings("未确认", renderBackendText(0));
     try std.testing.expectEqualStrings("Vulkan · 独立", renderBackendText(2));
-    try std.testing.expectEqualStrings("Vulkan · 共享", renderBackendText(3));
+    try std.testing.expectEqualStrings("Vulkan · 共享（独立呈现设备）", renderBackendText(3));
+    try std.testing.expectEqualStrings("Vulkan · 共享（集中呈现）", renderBackendText(4));
     try std.testing.expectEqualStrings("CPU · GPU 初始化失败", renderBackendText(1 | (2 << 8)));
     try std.testing.expectEqualStrings("CPU · GPU 运行失败或超时", renderBackendText(1 | (3 << 8)));
 }

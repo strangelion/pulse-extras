@@ -410,6 +410,10 @@ pub const Group = struct {
         try check(self.api.publish.?(&self.native, native_id, reaction));
     }
 
+    pub fn requestInput(self: *Group, id: u64, pass: bool) !void {
+        try self.publish(id, if (pass) 13 else 14);
+    }
+
     pub fn requestVisibility(self: *Group, id: u64, visible: bool) !void {
         try self.publish(id, if (visible) 12 else 11);
     }

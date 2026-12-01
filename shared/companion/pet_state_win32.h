@@ -13,13 +13,14 @@ enum {
     PET_STATE_EDITING = 3, PET_STATE_RUNNING = 4, PET_STATE_TESTING = 5,
     PET_STATE_WAITING = 6, PET_STATE_WAVING = 7, PET_STATE_SUCCESS = 8,
     PET_STATE_ERROR = 9, PET_STATE_CELEBRATING = 10,
-    PET_STATE_HIDE = 11, PET_STATE_SHOW = 12
+    PET_STATE_HIDE = 11, PET_STATE_SHOW = 12,
+    PET_STATE_INPUT_PASS = 13, PET_STATE_INPUT_RESTORE = 14
 };
 #define PET_STATE_MAX_GENERATION 0x07ffffffu
 
 static inline BOOL pet_state_valid(DWORD word) {
     return (word >> 4) >= 1 && (word >> 4) <= PET_STATE_MAX_GENERATION &&
-        (word & 15u) <= PET_STATE_SHOW;
+        (word & 15u) <= PET_STATE_INPUT_RESTORE;
 }
 
 static inline DWORD pet_state_read(const volatile LONG *slot) {

@@ -917,6 +917,7 @@ pub const RunningSource = struct {
     profile: Profile = .{},
     visibility: Visibility = .unknown,
     visibility_since: u64 = 0,
+    input_pending: bool = false,
     visibility_failed: bool = false,
     auto_visibility: AutoVisibility = .{},
     bytes: [64]u8 = @splat(0),
@@ -959,6 +960,7 @@ pub const Session = struct {
     visibility_busy: std.atomic.Value(bool) = .init(false),
     visibility_id: std.atomic.Value(u64) = .init(0),
     visibility_show: std.atomic.Value(bool) = .init(true),
+    visibility_input: std.atomic.Value(bool) = .init(false),
     host_window_state: std.atomic.Value(u32) = .init(@backingInt(HostWindowState.unknown)),
     phase: std.atomic.Value(u32) = .init(@backingInt(Phase.idle)),
     working_set: std.atomic.Value(usize) = .init(0),
@@ -1010,8 +1012,17 @@ pub const Session = struct {
     }
 
     pub fn requestVisibility(self: *Session, id: u64, show: bool) bool {
+        return self.requestWindowPolicy(id, show, false);
+    }
+
+    pub fn requestInput(self: *Session, id: u64, pass: bool) bool {
+        return self.requestWindowPolicy(id, pass, true);
+    }
+
+    fn requestWindowPolicy(self: *Session, id: u64, show: bool, input: bool) bool {
         if (id == 0 or self.phase.load(.acquire) != @backingInt(Phase.running) or self.visibility_busy.load(.acquire) or self.visibility_id.load(.acquire) != 0 or self.pending_start.load(.acquire) or self.pending_stop.load(.acquire) != 0 or self.stopping_id.load(.acquire) != 0) return false;
         self.visibility_show.store(show, .monotonic);
+        self.visibility_input.store(input, .monotonic);
         self.visibility_id.store(id, .release);
         return true;
     }
@@ -1434,6 +1445,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
         all_ready = starting == 0 and ready != 0;
         const visibility = session.visibility_id.load(.acquire);
         const show = session.visibility_show.load(.acquire);
+        const input = session.visibility_input.load(.acquire);
         if (visibility != 0) session.visibility_busy.store(true, .release);
         var visibility_pending = false;
         var defer_manual = false;
@@ -1441,6 +1453,19 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
         for (sources) |*source| {
             if (source.id == 0) continue;
             const manual = visibility != 0 and (visibility == std.math.maxInt(u64) or visibility == source.id);
+            if (source.input_pending) {
+                if (owner.group.visibilityAck(source.id) catch false) {
+                    source.input_pending = false;
+                } else if (GetTickCount64() - source.visibility_since >= 3000) {
+                    source.input_pending = false;
+                    source.visibility_failed = true;
+                    session.reject(.unknown_instance);
+                } else {
+                    visibility_pending = true;
+                    if (manual) defer_manual = true;
+                    continue;
+                }
+            }
             if (source.visibility == .pending_show or source.visibility == .pending_hide) {
                 const acknowledged = owner.group.visibilityAck(source.id) catch false;
                 if (acknowledged) {
@@ -1464,6 +1489,16 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
                 }
             }
             if (!running) continue;
+            if (manual and input) {
+                owner.group.requestInput(source.id, show) catch {
+                    session.reject(.unknown_instance);
+                    continue;
+                };
+                source.input_pending = true;
+                source.visibility_since = GetTickCount64();
+                visibility_pending = true;
+                continue;
+            }
             if (source.visibility == .unknown) source.visibility = .visible;
             const requested_visibility = source.auto_visibility.desired(host_window_state, source.visibility, if (manual) show else null) orelse continue;
             if (source.visibility == (if (requested_visibility) Visibility.visible else Visibility.hidden)) continue;
@@ -1732,6 +1767,7 @@ test "visibility and launch policy commands retain one pending request" {
     session.plan_active.store(false, .release);
     try std.testing.expect(session.requestVisibility(7, false));
     try std.testing.expect(!session.requestVisibility(8, true));
+    try std.testing.expect(!session.requestInput(7, true));
     try std.testing.expectEqual(@as(u64, 7), session.visibility_id.load(.acquire));
     try std.testing.expect(!session.visibility_show.load(.acquire));
 }

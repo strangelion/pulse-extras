@@ -11,7 +11,7 @@ static VkResult present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDevic
     uint64_t reserve=(uint64_t)w*h*8u;
     if(g->clients>=PULSE_VK_SESSION_LIMIT||reserve>PULSE_VK_SESSION_BUDGET-g->reserved)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     p->group=g;p->reserved=reserve;g->reserved+=reserve;++g->clients;
-    VkResult r=exported?pulse_vk_dx_create_export(&p->bridge,g->get,g->device,g->queue,g->family,g->d3d,w,h):
+    VkResult r=exported==1?pulse_vk_dx_create_export(&p->bridge,g->get,g->device,g->queue,g->family,g->d3d,w,h):
         pulse_vk_dx_create(&p->bridge,g->get,g->device,g->queue,g->family,g->d3d,w,h);
     if(r!=VK_SUCCESS)goto failed;
     if(!exported&&!pulse_comp_attach(&p->presenter,comp,window)){r=VK_ERROR_INITIALIZATION_FAILED;goto failed;}
@@ -25,6 +25,9 @@ VkResult pulse_vk_present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDev
 }
 VkResult pulse_vk_present_open_export(PulseVkPresent *p,PulseVkDxDevice *g,uint32_t w,uint32_t h){
     return present_open(p,g,NULL,NULL,w,h,1);
+}
+VkResult pulse_vk_present_open_buffer(PulseVkPresent *p,PulseVkDxDevice *g,uint32_t w,uint32_t h){
+    return present_open(p,g,NULL,NULL,w,h,2);
 }
 VkResult pulse_vk_present_submit(PulseVkPresent *p,VkBuffer source,VkDeviceSize bytes){
     if(!owner(p)||p->closing)return VK_ERROR_INITIALIZATION_FAILED;

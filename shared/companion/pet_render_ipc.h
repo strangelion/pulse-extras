@@ -9,11 +9,12 @@
 _Static_assert(PET_RENDER_SLOTS+1u<=MAXIMUM_WAIT_OBJECTS,"bounded broker wait set");
 #define PET_RENDER_MAGIC UINT32_C(0x31524750)
 enum { PET_RENDER_FREE=0, PET_RENDER_REGISTERED=1 };
+enum { PET_RENDER_TEXTURE=0, PET_RENDER_COMPOSITION=1 };
 enum { PET_RENDER_WAIT=0,PET_RENDER_IDLE=1,PET_RENDER_REQUEST=2,
     PET_RENDER_BUSY=3,PET_RENDER_FRAME=4,PET_RENDER_ACK=5,PET_RENDER_FAILED=6 };
 typedef struct {
     volatile LONG state;
-    uint32_t reserved;
+    uint32_t present_preference; /* supervisor-owned, not from child */
     uint64_t mapping,process;
 } pet_render_registration;
 typedef struct {
@@ -25,6 +26,7 @@ typedef struct {
 typedef struct {
     volatile LONG state,cancel;
     uint32_t magic,width,height,opacity;
+    uint32_t present_mode; /* immutable after IDLE publication */
     LUID adapter;
     volatile LONG64 texture,failure;
     uint8_t rgba[PET_FRAME_BYTES];
