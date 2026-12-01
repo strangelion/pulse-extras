@@ -62,8 +62,8 @@ fn pick(mode: Mode) !void {
     if (mode == .file) {
         const filters = [_]FilterSpec{
             .{
-                .name = std.unicode.wtf8ToWtf16LeStringLiteral("桌宠压缩包与图像 (*.zip;*.gif;*.png)"),
-                .spec = std.unicode.wtf8ToWtf16LeStringLiteral("*.zip;*.gif;*.png"),
+                .name = std.unicode.wtf8ToWtf16LeStringLiteral("桌宠压缩包与图像 (*.zip;*.gif;*.png;*.apng)"),
+                .spec = std.unicode.wtf8ToWtf16LeStringLiteral("*.zip;*.gif;*.png;*.apng"),
             },
             .{
                 .name = std.unicode.wtf8ToWtf16LeStringLiteral("所有文件 (*.*)"),
@@ -77,7 +77,7 @@ fn pick(mode: Mode) !void {
     const set_title = method(*const fn (*Object, [*:0]const u16) callconv(.winapi) i32, dialog, 17);
     const title = switch (mode) {
         .folder => std.unicode.wtf8ToWtf16LeStringLiteral("选择桌宠素材文件夹"),
-        .file => std.unicode.wtf8ToWtf16LeStringLiteral("选择桌宠 ZIP、GIF 或 PNG 文件"),
+        .file => std.unicode.wtf8ToWtf16LeStringLiteral("选择桌宠 ZIP、GIF、PNG 或 APNG 文件"),
     };
     if (set_title(dialog, title) < 0) return error.DialogFailed;
 

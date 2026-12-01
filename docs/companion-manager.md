@@ -54,6 +54,7 @@ separate from the slug.
 | OpenPets Classic V1/V2 directory or supported native ZIP | Existing validated package route; native V2 wardrobe/activity metadata is preserved where supported. |
 | Shimeji image set (directory or ZIP) | Recognizes numbered shimeji1.png–shimeji46.png / shime1.png–shime46.png; maps available poses onto Classic V1. No Java application, XML action interpreter or original Shimeji behavior engine is executed. |
 | Animated GIF (file, directory or ZIP) | Bounded frame decoding and mapping to Classic V1 animation rows; original GIF timing/behavior is not a guaranteed exact reproduction. |
+| APNG (file, directory or ZIP) | Bounded animation-frame conversion to Classic V1, detected by acTL as well as .apng; supports frame rectangles, SOURCE/OVER blending and NONE/BACKGROUND/PREVIOUS disposal. Original frame delays and loops are not preserved by Classic conversion. |
 | PNG (file, directory or ZIP) | Direct 1536×1872 Classic V1 PNG atlas, naturally sorted frame sequence, or single static image; supports 8-bit and 16-bit (downscaled to 8-bit) as well as non-interlaced and Adam7 interlaced PNGs, skipping macOS `__MACOSX`/`._*` archive metadata. |
 
 When running on Pulse 1.0.62+, Companion prefers the official `pulse.pickers` v1
@@ -77,6 +78,8 @@ this is not a total process memory ceiling (encoded inputs, atlas, temporary
 decode buffers and metadata also occupy memory). Deflate windows use bounded
 heap storage and allocation/resource failures propagate instead of silently
 retrying a different format.
+PNG inflate now streams into two scanline buffers rather than allocating a full inflated image; the RGBA output and existing dimension limits remain. APNG reuses the PNG decoder, with a bounded canvas and rectangle-only PREVIOUS backup.
+
 JPEG, standalone WebP selection, arbitrary executable/script pets and
 full Shimeji engine compatibility are not promised. See [runtime](openpets-spike.md).
 

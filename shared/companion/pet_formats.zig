@@ -44,6 +44,7 @@ pub const Image = struct {
 pub const FormatKind = enum {
     shimeji,
     gif,
+    apng,
     png_atlas,
     png_frames,
     png_static,
@@ -397,15 +398,12 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     }
     if (raw_len > 36 * 1024 * 1024) return error.ResourceLimit;
 
-    const raw = allocator.alloc(u8, raw_len) catch return error.OutOfMemory;
-    defer allocator.free(raw);
-
+    // Stream the inflated scanlines directly into two reusable row buffers.
+    // The theoretical inflated size is still checked above.
     var input = std.Io.Reader.fixed(idat.items);
     const window = allocator.create([std.compress.flate.max_window_len]u8) catch return error.OutOfMemory;
     defer allocator.destroy(window);
     var decomp = std.compress.flate.Decompress.init(&input, .zlib, window);
-    decomp.reader.readSliceAll(raw) catch return error.CorruptPayload;
-
     const pixels = allocator.alloc(u8, @as(usize, width) * @as(usize, height) * 4) catch return error.OutOfMemory;
     errdefer allocator.free(pixels);
 
@@ -415,7 +413,6 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     defer allocator.free(cur_row);
 
     const pass_count: usize = if (interlace == 0) 1 else 7;
-    var raw_off: usize = 0;
     for (0..pass_count) |pass| {
         const x0: usize = if (interlace == 0) 0 else adam7_x0[pass];
         const y0: usize = if (interlace == 0) 0 else adam7_y0[pass];
@@ -428,20 +425,20 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
         @memset(prev_row[0..row_bytes], 0);
 
         for (0..ph) |py| {
-            const src_row = raw[raw_off..];
-            raw_off += 1 + row_bytes;
-            const filter_type = src_row[0];
-            const filtered = src_row[1 .. 1 + row_bytes];
+            var filter: [1]u8 = undefined;
+            decomp.reader.readSliceAll(&filter) catch return error.CorruptPayload;
+            decomp.reader.readSliceAll(cur_row[0..row_bytes]) catch return error.CorruptPayload;
+            const filter_type = filter[0];
             for (0..row_bytes) |i| {
                 const left: u8 = if (i >= filter_bpp) cur_row[i - filter_bpp] else 0;
                 const up: u8 = prev_row[i];
                 const up_left: u8 = if (i >= filter_bpp) prev_row[i - filter_bpp] else 0;
                 cur_row[i] = switch (filter_type) {
-                    0 => filtered[i],
-                    1 => filtered[i] +% left,
-                    2 => filtered[i] +% up,
-                    3 => filtered[i] +% @as(u8, @intCast((@as(u16, left) + @as(u16, up)) / 2)),
-                    4 => filtered[i] +% paethPredictor(left, up, up_left),
+                    0 => cur_row[i],
+                    1 => cur_row[i] +% left,
+                    2 => cur_row[i] +% up,
+                    3 => cur_row[i] +% @as(u8, @intCast((@as(u16, left) + @as(u16, up)) / 2)),
+                    4 => cur_row[i] +% paethPredictor(left, up, up_left),
                     else => return error.CorruptPayload,
                 };
             }
@@ -507,6 +504,195 @@ pub fn decodePng(allocator: std.mem.Allocator, bytes: []const u8) Error!Image {
     }
 
     return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+// APNG uses the same bounded PNG decoder for each frame rectangle. Only
+// one reconstructed PNG, one canvas and an optional disposal backup are
+// live at a time, in addition to the bounded retained output frames.
+const png_signature = [_]u8{ 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
+
+fn appendPngChunk(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), tag: *const [4]u8, data: []const u8) !void {
+    var word: [4]u8 = undefined;
+    std.mem.writeInt(u32, &word, @intCast(data.len), .big);
+    try out.appendSlice(allocator, &word);
+    try out.appendSlice(allocator, tag);
+    try out.appendSlice(allocator, data);
+    var crc = std.hash.Crc32.init();
+    crc.update(tag);
+    crc.update(data);
+    std.mem.writeInt(u32, &word, crc.final(), .big);
+    try out.appendSlice(allocator, &word);
+}
+
+fn hasApngControl(bytes: []const u8) bool {
+    if (bytes.len < 8 or !std.mem.eql(u8, bytes[0..8], &png_signature)) return false;
+    var pos: usize = 8;
+    while (bytes.len - pos >= 12) {
+        const len: usize = readU32Be(bytes, pos);
+        if (len > bytes.len - pos - 12) return false;
+        if (std.mem.eql(u8, bytes[pos + 4 ..][0..4], "acTL")) return true;
+        pos += 12 + len;
+    }
+    return false;
+}
+
+const ApngControl = struct {
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    dispose: u8,
+    blend: u8,
+    uses_idat: bool,
+};
+
+fn apngOver(dst: *[4]u8, src: *const [4]u8) void {
+    const sa: u32 = src[3];
+    const da: u32 = dst[3];
+    const alpha = sa * 255 + da * (255 - sa);
+    if (alpha == 0) {
+        dst.* = .{ 0, 0, 0, 0 };
+        return;
+    }
+    for (0..3) |i| {
+        const channel = @as(u32, src[i]) * sa * 255 + @as(u32, dst[i]) * da * (255 - sa);
+        dst[i] = @intCast((channel + alpha / 2) / alpha);
+    }
+    dst[3] = @intCast((alpha + 127) / 255);
+}
+
+fn finishApngFrame(allocator: std.mem.Allocator, frame_png: *std.ArrayListUnmanaged(u8), control: ApngControl, canvas: *Image, frames: *std.ArrayListUnmanaged(Image), retained: *usize) Error!void {
+    if (frames.items.len >= max_frames) return error.ResourceLimit;
+    try retainFrameBytes(retained, canvas.pixels.len);
+    appendPngChunk(allocator, frame_png, "IEND", "") catch return error.OutOfMemory;
+    var rect = try decodePng(allocator, frame_png.items);
+    defer rect.deinit(allocator);
+    if (rect.width != control.width or rect.height != control.height) return error.InvalidFormat;
+    // PREVIOUS only needs the affected rectangle, not a second full canvas.
+    const backup = if (control.dispose == 2) allocator.alloc(u8, rect.pixels.len) catch return error.OutOfMemory else null;
+    defer if (backup) |buf| allocator.free(buf);
+    for (0..control.height) |y| {
+        for (0..control.width) |x| {
+            const ri = (y * control.width + x) * 4;
+            const ci = ((y + control.y) * canvas.width + x + control.x) * 4;
+            const dst = canvas.pixels[ci..][0..4];
+            const src = rect.pixels[ri..][0..4];
+            if (backup) |buf| @memcpy(buf[ri..][0..4], dst);
+            if (control.blend == 0) dst.* = src.* else apngOver(dst, src);
+        }
+    }
+    const pixels = allocator.dupe(u8, canvas.pixels) catch return error.OutOfMemory;
+    errdefer allocator.free(pixels);
+    frames.append(allocator, .{ .width = canvas.width, .height = canvas.height, .pixels = pixels }) catch return error.OutOfMemory;
+    if (control.dispose != 0) {
+        for (0..control.height) |y| {
+            const ci = ((y + control.y) * canvas.width + control.x) * 4;
+            const ri = y * control.width * 4;
+            const row = canvas.pixels[ci..][0 .. @as(usize, control.width) * 4];
+            if (backup) |buf| {
+                @memcpy(row, buf[ri..][0..row.len]);
+            } else {
+                @memset(row, 0);
+            }
+        }
+    }
+}
+
+pub fn decodeApngFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]Image {
+    if (bytes.len < 33 or bytes.len > max_image_bytes or !std.mem.eql(u8, bytes[0..8], &png_signature)) return error.InvalidFormat;
+    if (readU32Be(bytes, 8) != 13 or !std.mem.eql(u8, bytes[12..16], "IHDR")) return error.InvalidFormat;
+    const width = readU32Be(bytes, 16);
+    const height = readU32Be(bytes, 20);
+    if (width == 0 or height == 0 or width > max_image_dim or height > max_image_dim) return error.ResourceLimit;
+    var canvas: Image = .{ .width = width, .height = height, .pixels = allocator.alloc(u8, @as(usize, width) * height * 4) catch return error.OutOfMemory };
+    defer canvas.deinit(allocator);
+    @memset(canvas.pixels, 0);
+    var frames: std.ArrayListUnmanaged(Image) = .empty;
+    errdefer {
+        for (frames.items) |*img| img.deinit(allocator);
+        frames.deinit(allocator);
+    }
+    var frame_png: std.ArrayListUnmanaged(u8) = .empty;
+    defer frame_png.deinit(allocator);
+    var palette: ?[]const u8 = null;
+    var transparency: ?[]const u8 = null;
+    var control: ?ApngControl = null;
+    var declared: u32 = 0;
+    var sequence: u32 = 0;
+    var retained: usize = 0;
+    var saw_idat = false;
+    var frame_data = false;
+    var ended = false;
+    var pos: usize = 8;
+    while (bytes.len - pos >= 12) {
+        const len: usize = readU32Be(bytes, pos);
+        if (len > bytes.len - pos - 12) return error.InvalidFormat;
+        const tag = bytes[pos + 4 ..][0..4];
+        const data = bytes[pos + 8 ..][0..len];
+        var crc = std.hash.Crc32.init();
+        crc.update(tag);
+        crc.update(data);
+        if (crc.final() != readU32Be(bytes, pos + 8 + len)) return error.CorruptPayload;
+        const first = pos == 8;
+        pos += len + 12;
+        if (std.mem.eql(u8, tag, "IHDR")) {
+            if (!first or len != 13) return error.InvalidFormat;
+        } else if (std.mem.eql(u8, tag, "acTL")) {
+            if (declared != 0 or saw_idat or len != 8) return error.InvalidFormat;
+            declared = readU32Be(data, 0);
+            if (declared == 0 or declared > max_frames) return error.ResourceLimit;
+        } else if (std.mem.eql(u8, tag, "PLTE")) {
+            if (saw_idat or control != null or palette != null) return error.InvalidFormat;
+            palette = data;
+        } else if (std.mem.eql(u8, tag, "tRNS")) {
+            if (saw_idat or control != null or transparency != null) return error.InvalidFormat;
+            transparency = data;
+        } else if (std.mem.eql(u8, tag, "fcTL")) {
+            if (declared == 0 or len != 26 or readU32Be(data, 0) != sequence) return error.InvalidFormat;
+            sequence += 1;
+            if (control) |previous| {
+                if (!frame_data) return error.InvalidFormat;
+                try finishApngFrame(allocator, &frame_png, previous, &canvas, &frames, &retained);
+            }
+            if (frames.items.len >= declared) return error.InvalidFormat;
+            const next: ApngControl = .{ .width = readU32Be(data, 4), .height = readU32Be(data, 8), .x = readU32Be(data, 12), .y = readU32Be(data, 16), .dispose = data[24], .blend = data[25], .uses_idat = !saw_idat };
+            if (next.width == 0 or next.height == 0 or next.width > width or next.height > height or next.x > width - next.width or next.y > height - next.height or next.dispose > 2 or next.blend > 1) return error.InvalidFormat;
+            if (next.uses_idat and (next.width != width or next.height != height or next.x != 0 or next.y != 0)) return error.InvalidFormat;
+            control = next;
+            frame_data = false;
+            frame_png.clearRetainingCapacity();
+            frame_png.appendSlice(allocator, &png_signature) catch return error.OutOfMemory;
+            var ihdr: [13]u8 = bytes[16..29].*;
+            std.mem.writeInt(u32, ihdr[0..4], next.width, .big);
+            std.mem.writeInt(u32, ihdr[4..8], next.height, .big);
+            appendPngChunk(allocator, &frame_png, "IHDR", &ihdr) catch return error.OutOfMemory;
+            if (palette) |p| appendPngChunk(allocator, &frame_png, "PLTE", p) catch return error.OutOfMemory;
+            if (transparency) |p| appendPngChunk(allocator, &frame_png, "tRNS", p) catch return error.OutOfMemory;
+        } else if (std.mem.eql(u8, tag, "IDAT")) {
+            if (declared == 0) return error.InvalidFormat;
+            saw_idat = true;
+            if (control) |current| {
+                if (!current.uses_idat) return error.InvalidFormat;
+                appendPngChunk(allocator, &frame_png, "IDAT", data) catch return error.OutOfMemory;
+                frame_data = true;
+            }
+        } else if (std.mem.eql(u8, tag, "fdAT")) {
+            if (!saw_idat or control == null or control.?.uses_idat or len < 4 or readU32Be(data, 0) != sequence) return error.InvalidFormat;
+            sequence += 1;
+            appendPngChunk(allocator, &frame_png, "IDAT", data[4..]) catch return error.OutOfMemory;
+            frame_data = true;
+        } else if (std.mem.eql(u8, tag, "IEND")) {
+            if (len != 0 or !saw_idat or !frame_data or pos != bytes.len) return error.InvalidFormat;
+            try finishApngFrame(allocator, &frame_png, control orelse return error.InvalidFormat, &canvas, &frames, &retained);
+            ended = true;
+            break;
+        } else if (tag[0] & 0x20 == 0) {
+            return error.UnsupportedFormat;
+        }
+        if (frame_png.items.len > max_image_bytes - 12) return error.ResourceLimit;
+    }
+    if (!ended or frames.items.len != declared) return error.InvalidFormat;
+    return frames.toOwnedSlice(allocator) catch return error.OutOfMemory;
 }
 
 const GifLzwTables = struct {
@@ -911,7 +1097,7 @@ pub fn deriveSourceId(raw_name: []const u8, out: *[64]u8) usize {
     // Strip path components and known archive/image extensions.
     var base = raw_name;
     if (std.mem.lastIndexOfAny(u8, base, "\\/")) |sep| base = base[sep + 1 ..];
-    for ([_][]const u8{ ".zip", ".gif", ".png", ".webp" }) |ext| {
+    for ([_][]const u8{ ".zip", ".gif", ".png", ".apng", ".webp" }) |ext| {
         if (base.len > ext.len and std.ascii.eqlIgnoreCase(base[base.len - ext.len ..], ext)) {
             base = base[0 .. base.len - ext.len];
             break;
@@ -1047,6 +1233,26 @@ fn convertBlobsToClassic(
     blobs: []NamedBlob,
 ) !FormatKind {
     if (!inventory.validSource(source_id) or blobs.len == 0) return error.InvalidFormat;
+
+    // APNG is detected by content as well as extension; do not silently
+    // convert an animated PNG into its default static image.
+    for (blobs) |blob| {
+        if (std.ascii.endsWithIgnoreCase(blob.name, ".apng") or hasApngControl(blob.bytes)) {
+            const frames = try decodeApngFrames(allocator, blob.bytes);
+            defer {
+                for (frames) |*frame| frame.deinit(allocator);
+                allocator.free(frames);
+            }
+            const atlas = try buildFrameSequenceAtlas(allocator, frames);
+            defer allocator.free(atlas);
+            const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
+            defer allocator.free(webp);
+            const meta = try formatClassicMetadata(allocator, source_id, source_id, "从 APNG 动图导入转换");
+            defer allocator.free(meta);
+            try writeClassicStage(io, scratch, meta, webp);
+            return .apng;
+        }
+    }
 
     // 1. Check for Shimeji (shimeji1.png..shimeji46.png / shime1.png..shime46.png).
     var shimeji_slots: [47]?Image = @splat(null);
@@ -1256,7 +1462,7 @@ pub fn convertZipToClassic(
 
         if (name.len == 0 or name[name.len - 1] == '/') continue;
         if (isIgnoredArchiveEntry(name)) continue;
-        if (!std.ascii.endsWithIgnoreCase(name, ".png") and !std.ascii.endsWithIgnoreCase(name, ".gif")) continue;
+        if (!std.ascii.endsWithIgnoreCase(name, ".png") and !std.ascii.endsWithIgnoreCase(name, ".gif") and !std.ascii.endsWithIgnoreCase(name, ".apng")) continue;
         if (method != 0 and method != 8) continue;
         if (uncomp_size == 0 or uncomp_size > max_image_bytes or total_extracted + uncomp_size > max_source_bytes) continue;
         if (local_off + 30 > cd_off or readU32Le(raw, local_off) != 0x04034b50) return error.InvalidArchive;
@@ -1350,7 +1556,7 @@ fn collectDirImages(
         }
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.name, "._")) continue;
-        if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") and !std.ascii.endsWithIgnoreCase(entry.name, ".gif")) continue;
+        if (!std.ascii.endsWithIgnoreCase(entry.name, ".png") and !std.ascii.endsWithIgnoreCase(entry.name, ".gif") and !std.ascii.endsWithIgnoreCase(entry.name, ".apng")) continue;
         const f = dir.openFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
         defer f.close(io);
         const st = f.stat(io) catch continue;
@@ -1558,6 +1764,46 @@ test "decodePng supports 16-bit RGBA and Adam7 interlaced PNGs" {
         255, 0, 0,   255, 0,   255, 0,   255,
         0,   0, 255, 255, 255, 255, 255, 255,
     }, img_a7.pixels);
+}
+
+test "APNG source and over composition, previous disposal and sequence validation" {
+    const allocator = std.testing.allocator;
+    const red = try buildStoredTestPng(allocator, 2, 1, 8, 6, 0, &.{ 0, 255, 0, 0, 255, 255, 0, 0, 255 });
+    defer allocator.free(red);
+    const blue = try buildStoredTestPng(allocator, 1, 1, 8, 6, 0, &.{ 0, 0, 0, 255, 128 });
+    defer allocator.free(blue);
+    var png: std.ArrayListUnmanaged(u8) = .empty;
+    defer png.deinit(allocator);
+    try png.appendSlice(allocator, red[0..33]);
+    try appendPngChunk(allocator, &png, "acTL", &.{ 0, 0, 0, 2, 0, 0, 0, 0 });
+    var fc: [26]u8 = @splat(0);
+    std.mem.writeInt(u32, fc[4..8], 2, .big);
+    std.mem.writeInt(u32, fc[8..12], 1, .big);
+    try appendPngChunk(allocator, &png, "fcTL", &fc);
+    try appendPngChunk(allocator, &png, "IDAT", red[41..][0..readU32Be(red, 33)]);
+    std.mem.writeInt(u32, fc[0..4], 1, .big);
+    std.mem.writeInt(u32, fc[4..8], 1, .big);
+    fc[24] = 2;
+    fc[25] = 1;
+    try appendPngChunk(allocator, &png, "fcTL", &fc);
+    var fd: std.ArrayListUnmanaged(u8) = .empty;
+    defer fd.deinit(allocator);
+    try fd.appendSlice(allocator, &.{ 0, 0, 0, 2 });
+    try fd.appendSlice(allocator, blue[41..][0..readU32Be(blue, 33)]);
+    try appendPngChunk(allocator, &png, "fdAT", fd.items);
+    try appendPngChunk(allocator, &png, "IEND", "");
+    try std.testing.expect(hasApngControl(png.items));
+    const frames = try decodeApngFrames(allocator, png.items);
+    defer {
+        for (frames) |*frame| frame.deinit(allocator);
+        allocator.free(frames);
+    }
+    try std.testing.expectEqual(@as(usize, 2), frames.len);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255, 255, 0, 0, 255 }, frames[0].pixels);
+    try std.testing.expectEqualSlices(u8, &.{ 127, 0, 128, 255, 255, 0, 0, 255 }, frames[1].pixels);
+    try std.testing.expectError(error.InvalidFormat, decodeApngFrames(allocator, png.items[0 .. png.items.len - 12]));
+    png.items[png.items.len - 1] ^= 1;
+    try std.testing.expectError(error.CorruptPayload, decodeApngFrames(allocator, png.items));
 }
 
 test "converted IDs and cumulative retained frame budget are bounded" {

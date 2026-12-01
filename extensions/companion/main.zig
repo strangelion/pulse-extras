@@ -1135,7 +1135,7 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                 }
                 if (snapshot.count == 0) {
                     content.children[count] = if (snapshot.total == 0)
-                        emptyState("library.empty", "暂无本地素材", if (import_available) "支持导入 OpenPets / Shimeji 文件夹或 ZIP、GIF / PNG，或在在线市场查找桌宠。" else "可以先到在线市场浏览桌宠。")
+                        emptyState("library.empty", "暂无本地素材", if (import_available) "支持导入 OpenPets / Shimeji 文件夹或 ZIP、GIF / PNG / APNG，或在在线市场查找桌宠。" else "可以先到在线市场浏览桌宠。")
                     else
                         emptyState("library.no-match", "没有匹配的素材", "调整搜索词或关闭「仅看收藏」后重试。");
                     count += 1;
@@ -1517,7 +1517,7 @@ noinline fn fillSidePreview(instance: *const Instance, frame: *SidePreviewFrame)
             } else {
                 frame.addText("preview.lib.empty", "未选中素材", false);
                 frame.addText("preview.lib.summary", frame.fmtLine(0, "本地已索引 {d} 项 · 运行中 {d} 个实例", .{ instance.library_snapshot.total, instance.running_rows.count }), true);
-                frame.addText("preview.lib.hint", "支持导入 OpenPets、Shimeji (shime*.png)、GIF 动图和 PNG 精灵图。", true);
+                frame.addText("preview.lib.hint", "支持导入 OpenPets、Shimeji (shime*.png)、GIF / APNG 动图和 PNG 精灵图。", true);
             }
             break :blk "素材预览";
         },
@@ -3266,7 +3266,7 @@ fn importClosed(user: ?*anyopaque, dialog: u64, status: abi.Status, button: abi.
         return;
     }
     instance.import_request = importRequestFromStates(states[0..count]) catch {
-        instance.library_status = "请输入本地绝对文件夹、ZIP、GIF 或 PNG 路径；来源 ID 可留空自动识别";
+        instance.library_status = "请输入本地绝对文件夹、ZIP、GIF、PNG 或 APNG 路径；来源 ID 可留空自动识别";
         refresh(instance);
         return;
     };
@@ -3344,7 +3344,7 @@ fn pickerCompleted(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
 
 fn importFileFilters() [2]pickers.Filter {
     return .{
-        pickers.filter("桌宠压缩包与图像 (*.zip;*.gif;*.png)", "*.zip;*.gif;*.png"),
+        pickers.filter("桌宠压缩包与图像 (*.zip;*.gif;*.png;*.apng)", "*.zip;*.gif;*.png;*.apng"),
         pickers.filter("所有文件 (*.*)", "*.*"),
     };
 }
@@ -3366,7 +3366,7 @@ fn importDialogCommand(user: ?*anyopaque, dialog: u64, command: abi.StringView) 
             return;
         };
         const filters = importFileFilters();
-        const request = pickers.openFileRequest("选择桌宠 ZIP、GIF 或 PNG 文件", "选择", &filters);
+        const request = pickers.openFileRequest("选择桌宠 ZIP、GIF、PNG 或 APNG 文件", "选择", &filters);
         break :blk open_files(table.context, &request, pickerCompleted, instance, &request_id);
     } else blk: {
         const pick = table.pick_folders orelse {
@@ -3433,7 +3433,7 @@ fn browseImportFile(instance: *Instance) void {
         if (picker.open_files) |open_files| {
             if (picker.cancel != null) {
                 const filters = importFileFilters();
-                const request = pickers.openFileRequest("选择桌宠 ZIP、GIF 或 PNG 文件", "选择", &filters);
+                const request = pickers.openFileRequest("选择桌宠 ZIP、GIF、PNG 或 APNG 文件", "选择", &filters);
                 var id: u64 = 0;
                 const status = open_files(picker.context, &request, pickerCompleted, instance, &id);
                 if (status == abi.ok and id != 0) {
@@ -3470,7 +3470,7 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     const dialogs = instance.dialogs orelse return;
     const embedded_picker = instance.dialog_v2_table != null and instance.picker_api != null and !instance.dialog_picker_disabled;
     const embedded_file_picker = embedded_picker and instance.picker_api.?.open_files != null;
-    var fields = [_]ui.Node{ inputField("import.path", "素材文件夹、ZIP 或图像", "本地绝对路径，如 C:\\Pets\\shimeji.zip 或 .gif / .png"), inputField("import.id", "来源 ID（可选）", "留空自动识别；原生素材使用 pet.json 中的 id"), ui.node(ui.NodeKind.stack) };
+    var fields = [_]ui.Node{ inputField("import.path", "素材文件夹、ZIP 或图像", "本地绝对路径，如 C:\\Pets\\shimeji.zip 或 .gif / .png / .apng"), inputField("import.id", "来源 ID（可选）", "留空自动识别；原生素材使用 pet.json 中的 id"), ui.node(ui.NodeKind.stack) };
     var picker_buttons = [_]ui.Node{
         action("import.browse", "浏览文件夹…", "browse", instance.picker_request == 0),
         action("import.browse-file", "选择 ZIP/动图…", "browse-file", instance.picker_request == 0),
@@ -3508,7 +3508,7 @@ fn showImportWithSelection(instance: *Instance, selection: *const Selection) voi
     const request: raw.PulseDialogRequest = .{
         .size = @sizeOf(raw.PulseDialogRequest),
         .title = abi.view("导入桌宠素材"),
-        .message = abi.view("支持 OpenPets（文件夹/ZIP）、Shimeji（含 shimeji*.png 的文件夹/ZIP）、GIF 动图或 PNG 精灵图/序列帧；来源 ID 留空自动识别；仅复制并转换至私有库，不修改源文件。"),
+        .message = abi.view("支持 OpenPets（文件夹/ZIP）、Shimeji（含 shimeji*.png 的文件夹/ZIP）、GIF / APNG 动图或 PNG 精灵图/序列帧；来源 ID 留空自动识别；仅复制并转换至私有库，不修改源文件。"),
         .width = 580,
         .height = 176,
         .default_button = 0,
@@ -3773,7 +3773,7 @@ fn startLibrary(instance: *Instance, capture_query: bool) void {
     var id: u64 = 0;
     if (create(tasks.context, &descriptor, &id) == abi.ok and id != 0) {
         instance.task_id = id;
-        instance.library_status = if (instance.detail_request != null) "正在核对素材双摘要及详情" else if (instance.fallback_pick) (if (instance.fallback_pick_file) "正在使用 Windows 文件选择器（支持 ZIP / GIF / PNG，60 秒超时）" else "正在使用 Windows 文件夹选择器（60 秒超时）") else if (instance.recovery_scan) "正在进行只读恢复扫描" else if (instance.removal_request != null) "正在维护桌宠素材" else if (instance.import_request != null) "正在导入本地素材" else if (instance.preference_edit != null) "正在保存素材偏好" else "正在自动读取素材清单";
+        instance.library_status = if (instance.detail_request != null) "正在核对素材双摘要及详情" else if (instance.fallback_pick) (if (instance.fallback_pick_file) "正在使用 Windows 文件选择器（支持 ZIP / GIF / PNG / APNG，60 秒超时）" else "正在使用 Windows 文件夹选择器（60 秒超时）") else if (instance.recovery_scan) "正在进行只读恢复扫描" else if (instance.removal_request != null) "正在维护桌宠素材" else if (instance.import_request != null) "正在导入本地素材" else if (instance.preference_edit != null) "正在保存素材偏好" else "正在自动读取素材清单";
         armTimer(instance);
         if (instance.timer == null) instance.library_status = "正在读取；宿主自动刷新不可用，可手动检查";
     } else {
