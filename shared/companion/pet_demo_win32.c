@@ -781,6 +781,25 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
         fputs("Saved outfit decode failed; default appearance retained.\n", stderr);
     }
     if (!atlas) goto cleanup;
+    /* Fully decode and validate the canonical asset before trimming.
+     * Timed V1 metadata cannot have outfits/activities, so the live atlas
+     * geometry remains constant. An allocation failure keeps the full
+     * decoded atlas and existing rendering path. */
+    if (package_dir && !smoke && version == 1 && !outfit &&
+        !package.meta.outfit_count && !package.meta.count &&
+        package.meta.timeline.count && package.meta.timeline.count <= 64u &&
+        bytes == (size_t)ATLAS_WIDTH * PET_FRAME_HEIGHT * 9u * 4u) {
+        const unsigned rows = (package.meta.timeline.count + 7u) / 8u;
+        const size_t compact_bytes = (size_t)ATLAS_WIDTH * PET_FRAME_HEIGHT * rows * 4u;
+        uint8_t *compact = pet_alloc(memory, compact_bytes);
+        if (compact) {
+            memcpy(compact, atlas, compact_bytes);
+            pet_free(memory, atlas, bytes);
+            atlas = compact;
+            bytes = compact_bytes;
+            surface.compact_atlas_rows = rows;
+        }
+    }
     if (smoke && !pet_art_check_atlas(atlas, bytes)) {
         fputs("Builtin artwork failed atlas verification.\n", stderr);
         goto cleanup;

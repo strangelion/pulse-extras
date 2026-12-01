@@ -10,7 +10,7 @@ static pet_surface_result frame_sample(const uint8_t *atlas, size_t atlas_bytes,
     unsigned columns, unsigned rows, unsigned row, unsigned column, uint8_t *out,
     size_t out_bytes, unsigned width, unsigned height, int alpha_only) {
     if (!atlas || !out ||
-        !((columns == 8 && (rows == 9 || rows == 11)) ||
+        !((columns == 8 && ((rows >= 1 && rows <= 9) || rows == 11)) ||
           (rows == 1 && columns >= 4 && columns <= 32)) ||
         row >= rows || column >= columns ||
         atlas_bytes != (size_t)columns * PET_FRAME_WIDTH * PET_FRAME_HEIGHT * rows * 4u ||
@@ -588,11 +588,22 @@ static pet_surface_result present_grid(pet_surface *surface, const uint8_t *atla
     return present_cpu(surface,x,y,opacity);
 }
 
+/* Only the validated timed V1 caller may opt into compact row storage.
+ * Full Classic and activity APIs retain their exact geometry checks. */
+static unsigned classic_rows(const pet_surface *surface,unsigned version){
+    if(!surface)return 0;
+    if(surface->compact_atlas_rows){
+        if(version!=1||surface->compact_atlas_rows>8)return 0;
+        return surface->compact_atlas_rows;
+    }
+    return version==1?9u:(version==2?11u:0u);
+}
+
 pet_surface_result pet_surface_present(pet_surface *surface, const uint8_t *atlas,
     size_t atlas_bytes, unsigned version, unsigned row, unsigned column,
     LONG x, LONG y, BYTE opacity) {
     return present_grid(surface, atlas, atlas_bytes, 8,
-        version == 1 ? 9u : (version == 2 ? 11u : 0u), row, column, x, y, opacity);
+        classic_rows(surface,version), row, column, x, y, opacity);
 }
 
 pet_surface_result pet_surface_present_activity(pet_surface *surface,
@@ -653,7 +664,7 @@ pet_surface_result pet_surface_resize(pet_surface *surface, unsigned percent,
     previous = SelectObject(dc, bitmap);
     if (!previous || previous == HGDI_ERROR) { previous = NULL; goto cleanup; }
     result = frame_scaled(atlas, atlas_bytes, 8,
-        version == 1 ? 9u : (version == 2 ? 11u : 0u), row, column, pixels,
+        classic_rows(surface,version), row, column, pixels,
         (size_t)width * height * 4u, width, height);
     if (result != PET_SURFACE_OK) goto cleanup;
 #ifdef PULSE_PET_VULKAN

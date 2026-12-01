@@ -44,6 +44,7 @@ typedef struct {
     DWORD owner_thread;
     BOOL primed;
     unsigned width, height;
+    unsigned compact_atlas_rows; /* validated timed V1 only; zero = full Classic */
     BOOL placement_dirty;
     BOOL schedule_dirty;
     UINT_PTR menu_timer;

@@ -374,6 +374,20 @@ int main(void) {
     CHECK(GetWindowRect(surface.window, &actual) && actual.left == 30 && actual.top == 40);
     CHECK(pet_surface_close(&surface) == PET_SURFACE_OK);
     CHECK(pet_surface_open_scaled(&surface, FALSE, FALSE, 50) == PET_SURFACE_OK);
+    {
+        const size_t compact_bytes = (size_t)1536 * PET_FRAME_HEIGHT * 2u * 4u;
+        CHECK(pet_surface_present(&surface, atlas, compact_bytes, 1, 1, 7, 20, 20, 255) == PET_SURFACE_INVALID);
+        surface.compact_atlas_rows = 2;
+        CHECK(pet_surface_present(&surface, atlas, compact_bytes, 1, 1, 7, 20, 20, 255) == PET_SURFACE_OK);
+        CHECK(matches_reference(&surface, atlas, 1, 7));
+        CHECK(pet_surface_present(&surface, atlas, compact_bytes, 1, 2, 0, 20, 20, 255) == PET_SURFACE_INVALID);
+        CHECK(pet_surface_present(&surface, atlas, compact_bytes - 1, 1, 1, 7, 20, 20, 255) == PET_SURFACE_INVALID);
+        CHECK(pet_surface_present(&surface, atlas, compact_bytes, 2, 1, 7, 20, 20, 255) == PET_SURFACE_INVALID);
+        CHECK(pet_surface_resize(&surface, 75, atlas, compact_bytes, 1, 1, 7, 20, 20, 255) == PET_SURFACE_OK);
+        CHECK(matches_reference(&surface, atlas, 1, 7));
+        surface.compact_atlas_rows = 0;
+        CHECK(pet_surface_resize(&surface, 50, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
+    }
     CHECK(surface.width == 96 && surface.height == 104);
     CHECK(pet_surface_close(&surface) == PET_SURFACE_OK);
     /* Fail at each native admission stage after earlier acquisitions. */
