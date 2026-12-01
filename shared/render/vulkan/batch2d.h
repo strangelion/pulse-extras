@@ -40,6 +40,18 @@ int pulse_batch_atlas_alloc(PulseBatchAtlas *a,uint32_t w,uint32_t h,PulseBatchR
  * Strides/capacities are explicit. Caller must synchronize atlas writes. */
 int pulse_batch_atlas_mask(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
     PulseBatchRegion region,const uint8_t *mask,size_t bytes,uint32_t stride);
+/* Fixed-size grid paging for large sprite sheets and animation strips.
+ * Each cell has a one-pixel guard at its right and bottom. The caller
+ * owns pages and their lifetime; this helper allocates nothing. */
+int pulse_batch_grid_region(uint32_t aw,uint32_t ah,uint32_t w,uint32_t h,
+    uint32_t index,uint32_t *page,PulseBatchRegion *out);
+/* Copy a straight RGBA8 source rectangle to a premultiplied BGRA8 atlas
+ * region. Source stride and height are in pixels (up to 8192 each).
+ * Source and destination must not overlap. All bounds are checked before
+ * writes; neighboring regions are unchanged. Upload only on cache miss. */
+int pulse_batch_atlas_rgba(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
+    PulseBatchRegion region,const uint8_t *src,size_t bytes,uint32_t stride,
+    uint32_t rows,uint32_t sx,uint32_t sy);
 /* words: tiles+1 prefix offsets followed by ordered item indices.
  * scratch: tiles uint32_t counters, caller-provided, no allocations.
  * Returns used word count, 0 on invalid or over-budget scene. */

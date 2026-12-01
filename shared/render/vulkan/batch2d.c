@@ -1,4 +1,5 @@
 #include "batch2d.h"
+#include "../sprite.h"
 #include <string.h>
 static int dimensions(uint32_t w,uint32_t h){
     return w&&h&&w<=2048&&h<=2048&&(uint64_t)w*h<=PULSE_RENDER_GPU_PIXELS;
@@ -21,6 +22,37 @@ int pulse_batch_atlas_mask(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah
     for(uint32_t y=0;y<r.h;y++)for(uint32_t x=0;x<r.w;x++){
         uint32_t v=mask[(size_t)y*stride+x];
         atlas[(size_t)(r.y+y)*aw+r.x+x]=v*0x01010101u;
+    }
+    return 1;
+}
+int pulse_batch_grid_region(uint32_t aw,uint32_t ah,uint32_t w,uint32_t h,
+    uint32_t index,uint32_t *page,PulseBatchRegion *out){
+    if(!page||!out||!dimensions(aw,ah)||!w||!h||w>=aw||h>=ah)return 0;
+    uint32_t cols=aw/(w+1u),rows=ah/(h+1u),capacity=cols*rows;
+    if(!capacity)return 0;
+    uint32_t slot=index%capacity;
+    *page=index/capacity;
+    *out=(PulseBatchRegion){(slot%cols)*(w+1u),(slot/cols)*(h+1u),w,h};
+    return 1;
+}
+int pulse_batch_atlas_rgba(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
+    PulseBatchRegion r,const uint8_t *src,size_t bytes,uint32_t stride,
+    uint32_t rows,uint32_t sx,uint32_t sy){
+    if(!atlas||!src||!dimensions(aw,ah)||pixels<(size_t)aw*ah||
+       !r.w||!r.h||r.w>aw||r.h>ah||r.x>aw-r.w||r.y>ah-r.h||
+       !stride||!rows||stride>8192u||rows>8192u||
+       r.w>stride||r.h>rows||sx>stride-r.w||sy>rows-r.h||
+       (uint64_t)stride*rows*4u>bytes)return 0;
+    size_t source_bytes=(size_t)stride*rows*4u,atlas_bytes=(size_t)aw*ah*4u;
+    uintptr_t a=(uintptr_t)src,b=(uintptr_t)atlas;
+    if((a<=b&&b-a<source_bytes)||(b<a&&a-b<atlas_bytes))return 0;
+    for(uint32_t y=0;y<r.h;y++){
+        const uint8_t *line=src+((size_t)(sy+y)*stride+sx)*4u;
+        uint32_t *dst=atlas+(size_t)(r.y+y)*aw+r.x;
+        for(uint32_t x=0;x<r.w;x++){
+            uint8_t p[4];pulse_sprite_pixel(line+x*4u,p);
+            dst[x]=(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+        }
     }
     return 1;
 }

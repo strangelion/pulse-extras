@@ -53,7 +53,32 @@ static void batch_fixture(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     Buffer atlas=buffer(physical,device,16u*16u*4u),items=buffer(physical,device,4096u*sizeof(PulseBatchItem)),
         bins=buffer(physical,device,4096u*4u),out=buffer(physical,device,103u*103u*4u);
     uint32_t *tex=atlas.mapped;for(unsigned i=0;i<256;i++)tex[i]=0xff00ff00u;
-    for(unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++)tex[y*16+x]=0xff0000ffu;
+    /* Upload a cell from a padded RGBA sheet and consume it on the GPU.
+       The source rectangle is not a contiguous four-by-four image. */
+    uint8_t rgba[6u*6u*4u]={0};
+    for(unsigned y=1;y<5;y++)for(unsigned x=1;x<5;x++){
+        size_t i=((size_t)y*6u+x)*4u;rgba[i+2]=255;rgba[i+3]=255;
+    }
+    CHECK(!pulse_batch_atlas_rgba(tex,256,16,16,region,rgba,sizeof(rgba)-1,6,6,1,1));
+    CHECK(tex[0]==0xff00ff00u);
+    CHECK(!pulse_batch_atlas_rgba(tex,256,16,16,region,(const uint8_t *)tex,1024,16,16,0,0));
+    CHECK(!pulse_batch_atlas_rgba(tex,256,16,16,region,rgba,sizeof(rgba),6,6,3,1));
+    CHECK(pulse_batch_atlas_rgba(tex,256,16,16,region,rgba,sizeof(rgba),6,6,1,1));
+    CHECK(tex[0]==0xff0000ffu&&tex[3*16+3]==0xff0000ffu&&tex[4]==0xff00ff00u);
+    const uint8_t alpha[8]={200,100,50,128,255,255,255,0};
+    PulseBatchRegion edge={10,0,2,1};
+    CHECK(pulse_batch_atlas_rgba(tex,256,16,16,edge,alpha,sizeof(alpha),2,1,0,0));
+    CHECK(tex[10]==0x80643219u&&tex[11]==0&&tex[12]==0xff00ff00u);
+    /* Companion 192x208 cells: 20 per 1024x1024 page. V2 has 88 frames;
+       a 32-frame activity strip also crosses a page boundary. */
+    uint32_t page=UINT32_MAX;PulseBatchRegion cell={0};
+    CHECK(pulse_batch_grid_region(1024,1024,192,208,19,&page,&cell));
+    CHECK(page==0&&cell.x==772&&cell.y==627&&cell.w==192&&cell.h==208);
+    CHECK(pulse_batch_grid_region(1024,1024,192,208,20,&page,&cell)&&page==1&&cell.x==0&&cell.y==0);
+    CHECK(pulse_batch_grid_region(1024,1024,192,208,31,&page,&cell)&&page==1&&cell.x==193&&cell.y==418);
+    CHECK(pulse_batch_grid_region(1024,1024,192,208,87,&page,&cell)&&page==4&&cell.x==386&&cell.y==209);
+    CHECK(!pulse_batch_grid_region(2048,2048,192,208,0,&page,&cell));
+    CHECK(!pulse_batch_grid_region(1024,1024,1024,208,0,&page,&cell));
     PulseBatchItem *p=items.mapped;memset(p,0,4096u*sizeof(*p));
     for(unsigned i=0;i<100;i++)p[i]=(PulseBatchItem){.x=(int32_t)(i%10)*10,.y=(int32_t)(i/10)*10,
         .w=8,.h=8,.clip_right=103,.clip_bottom=103,.color=0xffffffffu,.kind=1,.uw=4,.vh=4};
