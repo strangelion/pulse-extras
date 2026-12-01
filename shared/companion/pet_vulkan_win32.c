@@ -36,34 +36,64 @@ struct pet_vk {
     ULONGLONG submitted_at;
     uint8_t cell[PET_FRAME_BYTES];
 };
+/* Find the next matching bit without scanning homogeneous bytes pixel by
+ * pixel. The exclusive end may fall inside a byte or on an odd-width row. */
+static size_t hit_next(const uint8_t *mask,size_t i,size_t end,int set){
+    while(i<end&&(i&7u)){
+        if(pulse_hit_mask_test(mask,i)==set)return i;
+        ++i;
+    }
+    const uint8_t skip=set?0u:255u;
+    while(end-i>=8u&&mask[i/8u]==skip)i+=8u;
+    while(i<end&&pulse_hit_mask_test(mask,i)!=set)++i;
+    return i;
+}
 static HRGN hit_region(const uint8_t *mask,unsigned w,unsigned h){
-    size_t bytes=sizeof(RGNDATAHEADER)+PET_VK_REGION_LIMIT*sizeof(RECT);
-    RGNDATA *data=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,bytes);
-    if(!data)return NULL;
-    RECT *rects=(RECT *)(void *)data->Buffer;
+    const size_t bytes=sizeof(RGNDATAHEADER)+PET_VK_REGION_LIMIT*sizeof(RECT);
+    RGNDATA *data=NULL;
     DWORD count=0;
     RECT bound={(LONG)w,(LONG)h,0,0};
     HRGN region=NULL;
-    for(unsigned y=0;y<h;y++){
-        unsigned x=0;
-        while(x<w){
-            while(x<w&&!pulse_hit_mask_test(mask,(size_t)y*w+x))++x;
-            unsigned left=x;
-            while(x<w&&pulse_hit_mask_test(mask,(size_t)y*w+x))++x;
-            if(left==x)break;
-            if(count==PET_VK_REGION_LIMIT)goto done;
-            rects[count++]=(RECT){(LONG)left,(LONG)y,(LONG)x,(LONG)y+1};
-            if((LONG)left<bound.left)bound.left=(LONG)left;
-            if((LONG)x>bound.right)bound.right=(LONG)x;
-            if((LONG)y<bound.top)bound.top=(LONG)y;
-            bound.bottom=(LONG)y+1;
+    DWORD error=ERROR_SUCCESS;
+    for(unsigned y=0;y<h;){
+        unsigned bottom=y+1u;
+        const size_t start=(size_t)y*w,end=start+w;
+        /* A band of identical byte-aligned rows has exactly the same
+         * horizontal runs. Emit one rectangle per run for the entire band.
+         * Unaligned rows use the exact bit iterator without coalescing. */
+        if(!(w&7u)){
+            const size_t row_bytes=w/8u;
+            while(bottom<h&&!memcmp(mask+start/8u,mask+(size_t)bottom*row_bytes,row_bytes))++bottom;
         }
+        size_t pos=start;
+        while(pos<end){
+            const size_t left=hit_next(mask,pos,end,1);
+            if(left==end)break;
+            pos=hit_next(mask,left,end,0);
+            if(count==PET_VK_REGION_LIMIT){error=ERROR_NOT_ENOUGH_MEMORY;goto done;}
+            /* Only initialized header/rectangles are passed to GDI. Empty
+             * coverage does not allocate the temporary region buffer. */
+            if(!data){
+                data=HeapAlloc(GetProcessHeap(),0,bytes);
+                if(!data){error=ERROR_NOT_ENOUGH_MEMORY;goto done;}
+            }
+            RECT *rects=(RECT *)(void *)data->Buffer;
+            const LONG x0=(LONG)(left-start),x1=(LONG)(pos-start);
+            rects[count++]=(RECT){x0,(LONG)y,x1,(LONG)bottom};
+            if(x0<bound.left)bound.left=x0;
+            if(x1>bound.right)bound.right=x1;
+            if((LONG)y<bound.top)bound.top=(LONG)y;
+            bound.bottom=(LONG)bottom;
+        }
+        y=bottom;
     }
-    if(!count){region=CreateRectRgn(0,0,0,0);goto done;}
+    if(!count){region=CreateRectRgn(0,0,0,0);if(!region)error=GetLastError();goto done;}
     data->rdh=(RGNDATAHEADER){sizeof(RGNDATAHEADER),RDH_RECTANGLES,count,(DWORD)(count*sizeof(RECT)),bound};
     region=ExtCreateRegion(NULL,(DWORD)(sizeof(RGNDATAHEADER)+count*sizeof(RECT)),data);
+    if(!region)error=GetLastError();
 done:
-    HeapFree(GetProcessHeap(),0,data);
+    if(data)HeapFree(GetProcessHeap(),0,data);
+    if(!region)SetLastError(error);
     return region;
 }
 static HRESULT open_device(pet_vk *v,ID3D11Device **device,ID3D11DeviceContext **context){
