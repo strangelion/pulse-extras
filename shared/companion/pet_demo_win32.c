@@ -1321,7 +1321,15 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                     if((state_policy_v2||state_policy_v3)&&now>=gaze.suspended_until){
                         unsigned population=pet_state_read(state_slot+1);
                         if(population>PET_STATE_POPULATION_MAX)population=PET_STATE_POPULATION_MAX;
-                        gaze.next=pet_gaze_poll_after(now,pet_gaze_population_interval(population),gaze_seed);
+                        /* V3 physical-coordinate clients read the shared cursor
+                         * snapshot instead of querying USER32 per pet. Keep
+                         * these cheap reads responsive while retaining the
+                         * phased, conservative legacy/local-query policy. */
+                        unsigned interval=pet_gaze_population_interval(population);
+                        if(state_policy_v3&&awareness==DPI_AWARENESS_PER_MONITOR_AWARE){
+                            interval=population<=8u?100u:population<=64u?125u:200u;
+                        }
+                        gaze.next=pet_gaze_poll_after(now,interval,gaze_seed);
                     }
                 }
                 if (gaze.direction >= 0) {
