@@ -3,24 +3,33 @@
 static int owner(const PulseVkPresent *p){
     return p&&p->group&&p->group->device&&p->group->owner==GetCurrentThreadId();
 }
-VkResult pulse_vk_present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDevice *comp,
-    HWND window,uint32_t w,uint32_t h){
-    if(!p||p->group||!g||!g->device||g->owner!=GetCurrentThreadId()||!comp||
+static VkResult present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDevice *comp,
+    HWND window,uint32_t w,uint32_t h,int exported){
+    if(!p||p->group||!g||!g->device||g->owner!=GetCurrentThreadId()||(!exported&&!comp)||
        !w||!h||w>2048||h>2048||(uint64_t)w*h>PULSE_RENDER_GPU_PIXELS)return VK_ERROR_INITIALIZATION_FAILED;
     /* Reserve shared image and compositor backing (logical bytes). */
     uint64_t reserve=(uint64_t)w*h*8u;
     if(g->clients>=PULSE_VK_SESSION_LIMIT||reserve>PULSE_VK_SESSION_BUDGET-g->reserved)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     p->group=g;p->reserved=reserve;g->reserved+=reserve;++g->clients;
-    VkResult r=pulse_vk_dx_create(&p->bridge,g->get,g->device,g->queue,g->family,g->d3d,w,h);
+    VkResult r=exported?pulse_vk_dx_create_export(&p->bridge,g->get,g->device,g->queue,g->family,g->d3d,w,h):
+        pulse_vk_dx_create(&p->bridge,g->get,g->device,g->queue,g->family,g->d3d,w,h);
     if(r!=VK_SUCCESS)goto failed;
-    if(!pulse_comp_attach(&p->presenter,comp,window)){r=VK_ERROR_INITIALIZATION_FAILED;goto failed;}
+    if(!exported&&!pulse_comp_attach(&p->presenter,comp,window)){r=VK_ERROR_INITIALIZATION_FAILED;goto failed;}
     return VK_SUCCESS;
 failed:
     (void)pulse_vk_present_close(p);return r;
 }
+VkResult pulse_vk_present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDevice *comp,
+    HWND window,uint32_t w,uint32_t h){
+    return present_open(p,g,comp,window,w,h,0);
+}
+VkResult pulse_vk_present_open_export(PulseVkPresent *p,PulseVkDxDevice *g,uint32_t w,uint32_t h){
+    return present_open(p,g,NULL,NULL,w,h,1);
+}
 VkResult pulse_vk_present_submit(PulseVkPresent *p,VkBuffer source,VkDeviceSize bytes){
     if(!owner(p)||p->closing)return VK_ERROR_INITIALIZATION_FAILED;
     if(p->failed)return VK_ERROR_DEVICE_LOST;
+    if(p->bridge.export_handle&&!p->bridge.peer_process)return VK_ERROR_INITIALIZATION_FAILED;
     if(p->bridge.state!=PULSE_VK_DX_READY){pulse_render_inc(&p->dropped);return VK_NOT_READY;}
     VkResult r=pulse_vk_dx_submit(&p->bridge,source,bytes);
     if(r!=VK_SUCCESS&&r!=VK_NOT_READY&&p->bridge.state==PULSE_VK_DX_FAILED)p->failed=1;
@@ -32,6 +41,12 @@ VkResult pulse_vk_present_poll(PulseVkPresent *p){
     VkResult r=pulse_vk_dx_poll(&p->bridge);
     if(r==VK_NOT_READY)return r;
     if(r!=VK_SUCCESS){p->failed=1;return r;}
+    if(p->bridge.export_handle){
+        r=pulse_vk_dx_reclaim_output(&p->bridge);
+        if(r==VK_SUCCESS)pulse_render_inc(&p->frames);
+        else if(r!=VK_NOT_READY)p->failed=1;
+        return r;
+    }
     ID3D11Texture2D *image=NULL;
     HRESULT hr=pulse_vk_dx_acquire(&p->bridge,&image);
     if(hr==WAIT_TIMEOUT)return VK_NOT_READY;
@@ -50,6 +65,10 @@ VkResult pulse_vk_present_close(PulseVkPresent *p){
     p->closing=1;
     if(p->bridge.state==PULSE_VK_DX_PENDING)(void)pulse_vk_dx_poll(&p->bridge);
     if(p->bridge.state==PULSE_VK_DX_PENDING||p->bridge.state==PULSE_VK_DX_D3D_OWNED)return VK_NOT_READY;
+    if(p->bridge.export_handle&&p->bridge.state==PULSE_VK_DX_OFFERED){
+        VkResult reclaim=pulse_vk_dx_reclaim_output(&p->bridge);
+        if(reclaim!=VK_SUCCESS&&p->bridge.state!=PULSE_VK_DX_FAILED)return reclaim;
+    }
     pulse_comp_detach(&p->presenter);
     VkResult r=pulse_vk_dx_destroy(&p->bridge);if(r!=VK_SUCCESS)return r;
     p->group->reserved-=p->reserved;--p->group->clients;*p=(PulseVkPresent){0};return VK_SUCCESS;
@@ -88,9 +107,9 @@ static VkResult scene_buffer(PulseVkScene *s,unsigned i,VkDeviceSize bytes,int u
     }
     return VK_SUCCESS;
 }
-VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
+static VkResult scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
     HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
-    const uint32_t *spirv,size_t bytes){
+    const uint32_t *spirv,size_t bytes,int exported){
     if(!s||s->group||!g||!g->device||g->owner!=GetCurrentThreadId()||
        !scene_dims(w,h)||!scene_dims(aw,ah)||!max_items||max_items>PULSE_BATCH_MAX_ITEMS)
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -114,10 +133,25 @@ VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice 
     r=scene_buffer(s,3,(VkDeviceSize)w*h*4u,0,map);if(r!=VK_SUCCESS)goto failed;
     r=pulse_vk_batch_create(&s->batch,g->get,g->device,g->queue,g->family,spirv,bytes);
     if(r!=VK_SUCCESS)goto failed;
-    r=pulse_vk_present_open(&s->present,g,comp,window,w,h);if(r!=VK_SUCCESS)goto failed;
+    r=exported?pulse_vk_present_open_export(&s->present,g,w,h):
+        pulse_vk_present_open(&s->present,g,comp,window,w,h);
+    if(r!=VK_SUCCESS)goto failed;
     return VK_SUCCESS;
 failed:
     (void)pulse_vk_scene_close(s);return r;
+}
+VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
+    HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
+    const uint32_t *spirv,size_t bytes){
+    return scene_open(s,g,comp,window,w,h,aw,ah,max_items,spirv,bytes,0);
+}
+VkResult pulse_vk_scene_open_export(PulseVkScene *s,PulseVkDxDevice *g,
+    uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,const uint32_t *spirv,size_t bytes){
+    return scene_open(s,g,NULL,NULL,w,h,aw,ah,max_items,spirv,bytes,1);
+}
+HRESULT pulse_vk_scene_duplicate_output(PulseVkScene *s,HANDLE process,HANDLE *remote,LUID *adapter){
+    if(!scene_owner(s)||s->closing||s->phase||s->failed)return E_INVALIDARG;
+    return pulse_vk_dx_duplicate_output(&s->present.bridge,process,remote,adapter);
 }
 VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
     const uint8_t *rgba,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy){
@@ -131,6 +165,7 @@ VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint3
     if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
     if(s->failed)return VK_ERROR_DEVICE_LOST;
     if(s->phase)return VK_NOT_READY;
+    if(s->present.bridge.export_handle&&!s->present.bridge.peer_process)return VK_ERROR_INITIALIZATION_FAILED;
     if(count>s->max_items||(!items&&count))return VK_ERROR_INITIALIZATION_FAILED;
     PulseBatchConfig cfg={s->width,s->height,s->aw,s->ah,count,(s->width+7u)/8u,(s->height+7u)/8u,clear};
     PulseVkSceneBuffer *b=s->buffers;

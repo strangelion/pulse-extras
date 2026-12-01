@@ -18,6 +18,9 @@ typedef struct {
 } PulseVkPresent;
 VkResult pulse_vk_present_open(PulseVkPresent *p,PulseVkDxDevice *g,PulseCompDevice *comp,
     HWND window,uint32_t width,uint32_t height);
+/* Exported output mode has no HWND/DirectComposition on the producer.
+ * The authenticated receiver owns its local presentation. */
+VkResult pulse_vk_present_open_export(PulseVkPresent *p,PulseVkDxDevice *g,uint32_t width,uint32_t height);
 VkResult pulse_vk_present_submit(PulseVkPresent *p,VkBuffer source,VkDeviceSize bytes);
 /* Poll then present a finished frame. VK_NOT_READY is normal.
  * Failure means caller must use existing D3D/CPU path. */
@@ -49,10 +52,14 @@ typedef struct {
 VkResult pulse_vk_scene_open(PulseVkScene *s,PulseVkDxDevice *g,PulseCompDevice *comp,
     HWND window,uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,
     const uint32_t *spirv,size_t bytes);
+VkResult pulse_vk_scene_open_export(PulseVkScene *s,PulseVkDxDevice *g,
+    uint32_t w,uint32_t h,uint32_t aw,uint32_t ah,uint32_t max_items,const uint32_t *spirv,size_t bytes);
+HRESULT pulse_vk_scene_duplicate_output(PulseVkScene *s,HANDLE authorized_process,HANDLE *remote_handle,LUID *adapter);
 VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
     const uint8_t *rgba,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy);
 VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint32_t count,uint32_t clear);
-/* VK_SUCCESS only after a frame has been presented; idle -> NOT_READY. */
+/* VK_SUCCESS after local presentation or exported output reclamation;
+ * idle -> NOT_READY. A remote acknowledgment alone is not GPU retirement. */
 VkResult pulse_vk_scene_poll(PulseVkScene *s);
 /* Nonblocking retirement. Repeat until SUCCESS before releasing group. */
 VkResult pulse_vk_scene_close(PulseVkScene *s);

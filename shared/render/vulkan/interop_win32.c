@@ -86,6 +86,7 @@ VkResult pulse_vk_dx_destroy(PulseVkDxBridge *b){
     if(b->state==PULSE_VK_DX_PENDING||b->state==PULSE_VK_DX_D3D_OWNED||
        (b->export_handle&&b->state==PULSE_VK_DX_OFFERED))return VK_NOT_READY;
     if(b->export_handle)CloseHandle(b->export_handle);
+    if(b->peer_process)CloseHandle(b->peer_process);
     if(b->fence)b->DestroyFence(b->device,b->fence,NULL);
     if(b->pool)b->DestroyCommandPool(b->device,b->pool,NULL);
     if(b->image)b->DestroyImage(b->device,b->image,NULL);
@@ -236,20 +237,29 @@ HRESULT pulse_vk_dx_release(PulseVkDxBridge *b){
 HRESULT pulse_vk_dx_duplicate_output(PulseVkDxBridge *b,HANDLE process,HANDLE *remote,LUID *adapter){
     if(!remote||!adapter)return E_INVALIDARG;
     *remote=NULL;*adapter=(LUID){0};
-    if(!owner(b)||!b->export_handle||!process||b->state!=PULSE_VK_DX_READY)return E_INVALIDARG;
+    if(!owner(b)||!b->export_handle||b->peer_process||!process||b->state!=PULSE_VK_DX_READY)return E_INVALIDARG;
     ID3D11Device *device=NULL;b->texture->lpVtbl->GetDevice(b->texture,&device);
     int same=device&&adapter_luid(device,adapter);
     if(device)device->lpVtbl->Release(device);
     if(!same)return E_FAIL;
-    if(!DuplicateHandle(GetCurrentProcess(),b->export_handle,process,remote,0,FALSE,DUPLICATE_SAME_ACCESS))
+    HANDLE pinned=NULL;
+    if(!DuplicateHandle(GetCurrentProcess(),process,GetCurrentProcess(),&pinned,SYNCHRONIZE,FALSE,0))
         return HRESULT_FROM_WIN32(GetLastError());
-    return S_OK;
+    if(!DuplicateHandle(GetCurrentProcess(),b->export_handle,process,remote,0,FALSE,DUPLICATE_SAME_ACCESS)){
+        DWORD error=GetLastError();CloseHandle(pinned);return HRESULT_FROM_WIN32(error);
+    }
+    b->peer_process=pinned;return S_OK;
 }
 VkResult pulse_vk_dx_reclaim_output(PulseVkDxBridge *b){
     if(!owner(b)||!b->export_handle)return VK_ERROR_INITIALIZATION_FAILED;
     if(b->state==PULSE_VK_DX_FAILED)return VK_ERROR_DEVICE_LOST;
     if(b->state!=PULSE_VK_DX_OFFERED)return VK_NOT_READY;
     HRESULT hr=b->mutex->lpVtbl->AcquireSync(b->mutex,0,0);
+    if(hr==WAIT_TIMEOUT&&b->peer_process&&WaitForSingleObject(b->peer_process,0)==WAIT_OBJECT_0){
+        /* Only after confirmed peer exit may the producer discard an
+           unconsumed offer. No live consumer can acquire key 1 now. */
+        hr=b->mutex->lpVtbl->AcquireSync(b->mutex,1,0);
+    }
     if(hr==WAIT_TIMEOUT)return VK_NOT_READY;
     if(hr!=S_OK){b->state=PULSE_VK_DX_FAILED;return VK_ERROR_DEVICE_LOST;}
     b->state=PULSE_VK_DX_D3D_OWNED;

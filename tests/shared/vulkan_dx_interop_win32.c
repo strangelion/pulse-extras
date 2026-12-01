@@ -6,6 +6,8 @@
 #include "../../shared/render/vulkan/live_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 #define OK(x) do {VkResult r_=(x);if(r_!=VK_SUCCESS){fprintf(stderr,"FAIL line %d: %s = %d\n",__LINE__,#x,(int)r_);exit(1);}}while(0)
 typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
@@ -52,7 +54,140 @@ static void verify_live_frames(ID3D11Device *d3d,ID3D11Texture2D *source,ID3D11T
     CHECK(!live);
     puts("PASS: live Vulkan publishes under advancing capture generations, rejects old crop and expired input, and resets on capture retirement");
 }
+/* Test-only bootstrap: no named mapping, no inherited broad process
+ * handle. Parent launches its own fixture in a kill-on-close job and
+ * passes only a read-only mapping handle. The texture handle is
+ * duplicated directly into the suspended child. */
+typedef struct {uint64_t handle;LUID adapter;uint32_t index,frames;} PeerDescriptor;
+typedef struct {HANDLE process,job;} PeerChild;
+static uint32_t peer_color(unsigned index,unsigned pass){
+    return 0xff000000u|((index+1u)*41u<<16)|((pass+1u)*53u<<8)|17u;
+}
+static int peer_main(const char *arg){
+    char *end=NULL;
+    unsigned long long value=strtoull(arg,&end,10);
+    CHECK(value&&end&&!*end);
+    HANDLE mapping=(HANDLE)(uintptr_t)value;
+    const PeerDescriptor *view=MapViewOfFile(mapping,FILE_MAP_READ,0,0,sizeof(*view));
+    CHECK(view);PeerDescriptor desc=*view;
+    CHECK(UnmapViewOfFile(view)&&CloseHandle(mapping));
+    CHECK(desc.handle&&desc.index<2u&&desc.frames==2u);
+    HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dx);
+    D3DCreate create=(D3DCreate)(void *)GetProcAddress(dx,"D3D11CreateDevice");CHECK(create);
+    ID3D11Device *device=NULL;ID3D11DeviceContext *ctx=NULL;
+    CHECK(SUCCEEDED(create(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        NULL,0,D3D11_SDK_VERSION,&device,NULL,&ctx))&&device&&ctx);
+    PulseDxPeerOutput peer={0};
+    HANDLE shared=(HANDLE)(uintptr_t)desc.handle;
+    CHECK(pulse_dx_peer_open(&peer,device,shared,desc.adapter,64,64)==S_OK);
+    CHECK(CloseHandle(shared));
+    D3D11_TEXTURE2D_DESC td={0};
+    td.Width=64;td.Height=64;td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *read=NULL;
+    CHECK(SUCCEEDED(device->lpVtbl->CreateTexture2D(device,&td,NULL,&read)));
+    for(unsigned pass=0;pass<desc.frames;pass++){
+        ID3D11Texture2D *image=NULL;HRESULT hr;
+        ULONGLONG start=GetTickCount64();
+        while((hr=pulse_dx_peer_acquire(&peer,&image))==WAIT_TIMEOUT&&GetTickCount64()-start<10000)Sleep(1);
+        CHECK(hr==S_OK&&image);
+        ctx->lpVtbl->CopyResource(ctx,(ID3D11Resource *)read,(ID3D11Resource *)image);
+        CHECK(pulse_dx_peer_release(&peer,ctx)==S_OK);
+        D3D11_MAPPED_SUBRESOURCE map={0};
+        CHECK(SUCCEEDED(ctx->lpVtbl->Map(ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&map)));
+        for(unsigned y=0;y<64;y++){
+            const uint32_t *row=(const uint32_t *)((const unsigned char *)map.pData+y*map.RowPitch);
+            for(unsigned x=0;x<64;x++)CHECK(row[x]==peer_color(desc.index,pass));
+        }
+        ctx->lpVtbl->Unmap(ctx,(ID3D11Resource *)read,0);
+    }
+    CHECK(pulse_dx_peer_close(&peer)==S_OK);
+    read->lpVtbl->Release(read);ctx->lpVtbl->Release(ctx);device->lpVtbl->Release(device);
+    FreeLibrary(dx);return 0;
+}
+static PeerChild start_peer(PulseVkScene *scene,unsigned index){
+    PeerChild result={0};
+    HANDLE map=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(PeerDescriptor),NULL);
+    CHECK(map);
+    PeerDescriptor *desc=MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(*desc));CHECK(desc);
+    HANDLE inherit=NULL;
+    CHECK(DuplicateHandle(GetCurrentProcess(),map,GetCurrentProcess(),&inherit,SECTION_MAP_READ,TRUE,0));
+    result.job=CreateJobObjectW(NULL,NULL);CHECK(result.job);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit={0};
+    limit.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limit.BasicLimitInformation.ActiveProcessLimit=1;
+    CHECK(SetInformationJobObject(result.job,JobObjectExtendedLimitInformation,&limit,sizeof(limit)));
+    SIZE_T bytes=0;InitializeProcThreadAttributeList(NULL,2,0,&bytes);
+    CHECK(bytes&&bytes<=65536u);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs=malloc(bytes);CHECK(attrs);
+    CHECK(InitializeProcThreadAttributeList(attrs,2,0,&bytes));
+    CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,&inherit,sizeof(inherit),NULL,NULL));
+    CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&result.job,sizeof(result.job),NULL,NULL));
+    wchar_t exe[1024],cmd[1200];DWORD n=GetModuleFileNameW(NULL,exe,1024);
+    CHECK(n&&n<1024);
+    int len=swprintf(cmd,1200,L"\"%ls\" --peer %llu",exe,(unsigned long long)(uintptr_t)inherit);
+    CHECK(len>0&&len<1200);
+    STARTUPINFOEXW si={0};si.StartupInfo.cb=sizeof(si);si.lpAttributeList=attrs;
+    PROCESS_INFORMATION child={0};
+    CHECK(CreateProcessW(exe,cmd,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW,
+        NULL,NULL,&si.StartupInfo,&child));
+    result.process=child.hProcess;
+    DeleteProcThreadAttributeList(attrs);free(attrs);CloseHandle(inherit);
+    HANDLE remote=NULL;LUID adapter={0};
+    CHECK(pulse_vk_scene_duplicate_output(scene,result.process,&remote,&adapter)==S_OK);
+    HANDLE extra=NULL;LUID ignored={0};
+    CHECK(pulse_vk_scene_duplicate_output(scene,result.process,&extra,&ignored)==E_INVALIDARG&&!extra);
+    *desc=(PeerDescriptor){(uint64_t)(uintptr_t)remote,adapter,index,2};
+    UnmapViewOfFile(desc);CloseHandle(map);
+    CHECK(ResumeThread(child.hThread)==1);CloseHandle(child.hThread);
+    return result;
+}
+static void verify_peer_scenes(PulseVkDxDevice *group,const char *shader_path){
+    FILE *shader=fopen(shader_path,"rb");CHECK(shader&&fseek(shader,0,SEEK_END)==0);
+    long length=ftell(shader);CHECK(length>=20&&length<=65536&&length%4==0);
+    CHECK(fseek(shader,0,SEEK_SET)==0);
+    uint32_t *code=malloc((size_t)length);
+    CHECK(code&&fread(code,1,(size_t)length,shader)==(size_t)length);fclose(shader);
+    PulseVkScene scenes[2]={{0},{0}};PeerChild peers[2]={{0},{0}};
+    for(unsigned i=0;i<2;i++){
+        OK(pulse_vk_scene_open_export(&scenes[i],group,64,64,2,2,1,code,(size_t)length));
+        CHECK(pulse_vk_scene_submit(&scenes[i],NULL,0,0)==VK_ERROR_INITIALIZATION_FAILED);
+        peers[i]=start_peer(&scenes[i],i);
+    }
+    free(code);CHECK(group->clients==4);
+    for(unsigned pass=0;pass<2;pass++){
+        for(unsigned i=0;i<2;i++){
+            uint32_t color=peer_color(i,pass);
+            uint8_t rgba[4]={(uint8_t)(color>>16),(uint8_t)(color>>8),(uint8_t)color,255};
+            OK(pulse_vk_scene_upload(&scenes[i],(PulseBatchRegion){0,0,1,1},rgba,4,1,1,0,0));
+            PulseBatchItem item={.w=64,.h=64,.clip_right=64,.clip_bottom=64,
+                .uw=1,.vh=1,.color=0xffffffffu,.kind=PULSE_BATCH_SPRITE};
+            OK(pulse_vk_scene_submit(&scenes[i],&item,1,0));
+        }
+        unsigned done=0;ULONGLONG start=GetTickCount64();
+        while(done!=3u&&GetTickCount64()-start<10000){
+            for(unsigned i=0;i<2;i++)if(!(done&(1u<<i))){
+                VkResult r=pulse_vk_scene_poll(&scenes[i]);
+                CHECK(r==VK_SUCCESS||r==VK_NOT_READY);
+                if(r==VK_SUCCESS)done|=1u<<i;
+            }
+            if(done!=3u)Sleep(1);
+        }
+        CHECK(done==3u);
+    }
+    for(unsigned i=0;i<2;i++){
+        DWORD code_exit=1;
+        CHECK(WaitForSingleObject(peers[i].process,10000)==WAIT_OBJECT_0);
+        CHECK(GetExitCodeProcess(peers[i].process,&code_exit)&&code_exit==0);
+        CHECK(scenes[i].present.frames==2);
+        OK(pulse_vk_scene_close(&scenes[i]));
+        CloseHandle(peers[i].process);CloseHandle(peers[i].job);
+    }
+    CHECK(!group->clients&&!group->reserved);
+    puts("PASS: one Vulkan device, two actual D3D-only child processes, two independent sprite frames each");
+}
 int main(int argc,char **argv){
+    if(argc==3&&!strcmp(argv[1],"--peer"))return peer_main(argv[2]);
     CHECK(argc==3);
     HMODULE vk=LoadLibraryExW(L"vulkan-1.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
     HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -322,6 +457,7 @@ int main(int argc,char **argv){
         if(dxgi)dxgi->lpVtbl->Release(dxgi);
         FreeLibrary(dcomp);
     }else puts("SKIP: DirectComposition DLL unavailable");
+    verify_peer_scenes(&group,argv[2]);
     OK(pulse_vk_session_device_close(&group));
     puts("PASS: public Vulkan session; two frames, shared device budget, pending-close drain and verified distortion");
 

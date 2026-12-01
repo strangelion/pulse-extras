@@ -42,6 +42,7 @@ typedef struct {
     ID3D11Texture2D *texture;
     IDXGIKeyedMutex *mutex;
     HANDLE export_handle; /* only explicit exported output bridges */
+    HANDLE peer_process; /* pinned SYNCHRONIZE handle, one consumer */
     VkImage image;
     VkDeviceMemory memory;
     VkCommandPool pool;
