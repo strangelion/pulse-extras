@@ -849,7 +849,10 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
        &&pet_reserve(memory->resource_bridge,PET_RESOURCE_IPC,1)){
         render_diag=MapViewOfFile(diag_map,FILE_MAP_WRITE,0,0,sizeof(*render_diag));
         if(!render_diag)pet_release(memory->resource_bridge,PET_RESOURCE_IPC,1);
-        else if(render_diag->magic==PET_RENDER_DIAG_MAGIC)surface.render_diag=render_diag;
+        else if(render_diag->magic==PET_RENDER_DIAG_MAGIC){
+            if(shared_atlas)InterlockedOr(&render_diag->status,PET_RENDER_BUILTIN_SHARED_FLAG);
+            surface.render_diag=render_diag;
+        }
     }
 #ifdef PULSE_PET_VULKAN
     if(render_map&&render_wake&&render_map!=render_wake&&render_map!=stop&&render_map!=state_map&&

@@ -62,20 +62,25 @@ void pet_child_abandon(pet_supervisor *owner);
 #define PET_GROUP_CONFIG_MAX 2147483647u
 #define PET_GROUP_MEMORY_HEADROOM (512ull * 1024ull * 1024ull)
 #define PET_ADMISSION_MIN ((SIZE_T)24u * 1024u * 1024u)
+#define PET_ADMISSION_SHARED_MIN ((SIZE_T)16u * 1024u * 1024u)
 #define PET_ADMISSION_MARGIN_MIN ((SIZE_T)8u * 1024u * 1024u)
 #define PET_ADMISSION_MARGIN_MAX ((SIZE_T)16u * 1024u * 1024u)
 /* Peak commit is kernel-owned evidence, not a child-reported estimate.
  * Scale the spare allowance with the observed lifetime peak: lightweight
  * jobs need less slack, while larger jobs retain the original 16 MiB.
  * Unready, stopping or unmeasurable jobs retain their entire hard cap. */
-static inline SIZE_T pet_admission_charge(BOOL ready,SIZE_T peak){
+static inline SIZE_T pet_admission_charge_mode(BOOL ready,SIZE_T peak,BOOL shared_builtin){
     if(!ready||!peak||peak>=PET_CHILD_COMMIT_LIMIT)return PET_CHILD_COMMIT_LIMIT;
     SIZE_T margin=peak/4u;
     if(margin<PET_ADMISSION_MARGIN_MIN)margin=PET_ADMISSION_MARGIN_MIN;
     if(margin>PET_ADMISSION_MARGIN_MAX)margin=PET_ADMISSION_MARGIN_MAX;
     if(peak>=PET_CHILD_COMMIT_LIMIT-margin)return PET_CHILD_COMMIT_LIMIT;
     SIZE_T charge=peak+margin;
-    return charge<PET_ADMISSION_MIN?PET_ADMISSION_MIN:charge;
+    SIZE_T floor=shared_builtin?PET_ADMISSION_SHARED_MIN:PET_ADMISSION_MIN;
+    return charge<floor?floor:charge;
+}
+static inline SIZE_T pet_admission_charge(BOOL ready,SIZE_T peak){
+    return pet_admission_charge_mode(ready,peak,FALSE);
 }
 typedef struct {
     uint64_t id;

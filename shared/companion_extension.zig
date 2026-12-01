@@ -641,7 +641,9 @@ test "import request copies bounded local path and valid metadata identity" {
 pub const session_limit: usize = model.max_instances;
 pub const commit_per_instance_mib: usize = model.child_commit_ceiling / (1024 * 1024);
 // Keep the planning floor aligned with PET_ADMISSION_MIN in the native supervisor.
-pub const admission_floor_mib: usize = 24;
+// Optimistic allocation/plan bound for eligible shared builtins only.
+// Native admission retains the 24 MiB ordinary floor and charges the section.
+pub const admission_floor_mib: usize = 16;
 pub const admission_unknown: u64 = std.math.maxInt(u64);
 
 pub const RuntimeLimits = struct {
@@ -1900,7 +1902,7 @@ test "managed crash capture is opt-in and charges the monitor budget" {
     try std.testing.expectEqual(@as(usize, 7), defaults.conservativeWithBroker(.{}, 128));
     try std.testing.expectEqual(@as(usize, 16), defaults.effectiveWithBroker(.{ .instances = 16, .commit_mib = 1024 }, 128));
     try std.testing.expectEqual(@as(usize, 16), defaults.effectiveWithBroker(.{ .instances = 16, .commit_mib = 2176 }, 128));
-    try std.testing.expectEqual(@as(usize, 33), defaults.effectiveWithBroker(.{ .instances = 100, .commit_mib = 1024 }, 128));
+    try std.testing.expectEqual(@as(usize, 49), defaults.effectiveWithBroker(.{ .instances = 100, .commit_mib = 1024 }, 128));
     try std.testing.expectEqual(@as(usize, 0), defaults.effectiveWithBroker(.{ .instances = 100, .commit_mib = 255 }, 128));
     try std.testing.expectEqual(@as(usize, 1), defaults.effectiveWithBroker(.{ .instances = 100, .commit_mib = 256 }, 128));
     const policy = try RuntimePolicy.decode("0:4:500:2000:10000:0:0:1");

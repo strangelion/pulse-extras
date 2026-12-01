@@ -26,6 +26,7 @@ static void release_builtin_shared(void){
 static uint64_t group_charge(const pet_supervisor_group *group);
 /* Private sidecars, never included in caller-owned ABI v2 storage. */
 static pet_render_diag *render_views[PET_GROUP_MAX];
+static BOOL builtin_offered[PET_GROUP_MAX]; /* trusted supervisor-side eligibility */
 static uint64_t render_previous[PET_GROUP_MAX],render_sampled[PET_GROUP_MAX];
 #ifdef PULSE_PET_BROKER
 /* Exactly one active group is admitted by live_owner. Keep private broker
@@ -395,7 +396,10 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     owner->state_slot = slot; owner->generation = 1; owner->reaction = PET_STATE_IDLE;
     job = NULL; child.hProcess = NULL; stop = NULL;
     mapping = NULL; event = NULL; slot = NULL;
-    if(diag_out){*diag_out=diag_view;diag_view=NULL;}
+    if(diag_out){
+        if(group)builtin_offered[diag_out-render_views]=builtin_inherit!=NULL;
+        *diag_out=diag_view;diag_view=NULL;
+    }
     result = PET_CHILD_OK;
 cleanup: ;
     DWORD launch_error = result == PET_CHILD_OK ? ERROR_SUCCESS : GetLastError();
@@ -577,7 +581,14 @@ static uint64_t group_charge(const pet_supervisor_group *group){
             QueryInformationJobObject(child->job,JobObjectExtendedLimitInformation,&info,sizeof(info),NULL);
         SIZE_T peak=info.PeakProcessMemoryUsed>info.PeakJobMemoryUsed?
             info.PeakProcessMemoryUsed:info.PeakJobMemoryUsed;
-        used+=pet_admission_charge(ready,peak);
+        /* Telemetry alone cannot reduce charging: require an owner-issued
+         * builtin section and a live ready job with a measured kernel peak.
+         * Unknown, CPU and independent rendering retain the ordinary floor. */
+        pet_render_diag *diag=render_views[i];
+        unsigned status=diag&&diag->magic==PET_RENDER_DIAG_MAGIC?
+            (unsigned)InterlockedCompareExchange(&diag->status,0,0):0;
+        BOOL shared=builtin_shared&&builtin_offered[i]&&pet_render_shared_builtin_light(status);
+        used+=pet_admission_charge_mode(ready,peak,shared);
     }
     return used;
 }
@@ -616,6 +627,7 @@ static pet_child_result group_start(pet_supervisor_group *group, const wchar_t *
     for (unsigned i = 0; i < group->limit && i < PET_GROUP_MAX; ++i) {
         pet_group_slot *slot = &group->slots[i];
         if (slot->id) continue;
+        builtin_offered[i]=FALSE;
         slot->id = group->next_id++;
         ++group->count;
         pet_child_result result = start_child(&slot->child, approved_exe, options, directory, package_id, expected_sha, image_sha,
@@ -763,6 +775,7 @@ pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD 
     release_child(&slot->child);
     unsigned index=(unsigned)(slot-group->slots);
     if(render_views[index]){UnmapViewOfFile(render_views[index]);render_views[index]=NULL;}
+    builtin_offered[index]=FALSE;
     render_previous[index]=render_sampled[index]=0;
     *slot = (pet_group_slot){0};
     --group->count;
@@ -800,6 +813,7 @@ pet_child_result pet_group_abandon(pet_supervisor_group *group) {
             release_monitor(&group->monitors[i]);
             release_child(&group->slots[i].child);
             if(render_views[i]){UnmapViewOfFile(render_views[i]);render_views[i]=NULL;}
+            builtin_offered[i]=FALSE;
             render_previous[i]=render_sampled[i]=0;
         }
     }
