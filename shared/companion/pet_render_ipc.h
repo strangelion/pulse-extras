@@ -12,7 +12,7 @@ enum { PET_RENDER_FREE=0, PET_RENDER_REGISTERED=1 };
 enum { PET_RENDER_TEXTURE=0, PET_RENDER_COMPOSITION=1 };
 enum { PET_RENDER_WAIT=0,PET_RENDER_IDLE=1,PET_RENDER_REQUEST=2,
     PET_RENDER_BUSY=3,PET_RENDER_FRAME=4,PET_RENDER_ACK=5,PET_RENDER_FAILED=6,PET_RENDER_PAUSED=7 };
-enum { PET_RENDER_ACTIVE=0,PET_RENDER_CANCEL=1,PET_RENDER_RECYCLE=2 };
+enum { PET_RENDER_ACTIVE=0,PET_RENDER_CANCEL=1,PET_RENDER_RECYCLE=2,PET_RENDER_DOWNGRADE=3 };
 typedef struct {
     volatile LONG state;
     uint32_t present_preference; /* supervisor-owned, not from child */
@@ -46,7 +46,8 @@ static inline BOOL pet_render_size(unsigned w,unsigned h){
 static inline BOOL pet_render_resume(pet_render_mailbox *box,unsigned w,unsigned h){
     if(!box||box->magic!=PET_RENDER_MAGIC||!pet_render_size(w,h)||
        pet_render_read(&box->state)!=PET_RENDER_PAUSED||
-       pet_render_read(&box->cancel)!=PET_RENDER_RECYCLE)return FALSE;
+       (pet_render_read(&box->cancel)!=PET_RENDER_RECYCLE&&
+        pet_render_read(&box->cancel)!=PET_RENDER_DOWNGRADE))return FALSE;
     box->width=w;box->height=h;
     InterlockedExchange64(&box->failure,0);
     InterlockedExchange(&box->cancel,PET_RENDER_ACTIVE);

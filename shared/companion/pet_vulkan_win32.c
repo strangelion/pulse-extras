@@ -148,8 +148,8 @@ static int gpu_error(pet_vk *v,unsigned stage,uint32_t code){
 }
 static int peer_tick(pet_vk *v){
     pet_render_mailbox *m=v->mailbox;
-    LONG state=pet_render_read(&m->state);
-    if(!v->peer_bound&&pet_render_read(&m->cancel)==PET_RENDER_RECYCLE&&state!=PET_RENDER_FAILED){
+    LONG state=pet_render_read(&m->state),cancel=pet_render_read(&m->cancel);
+    if(!v->peer_bound&&(cancel==PET_RENDER_RECYCLE||cancel==PET_RENDER_DOWNGRADE)&&state!=PET_RENDER_FAILED){
         if(state==PET_RENDER_PAUSED&&pet_render_resume(m,v->width,v->height)){
             SetEvent(v->wake);state=PET_RENDER_WAIT;
         }
@@ -165,11 +165,24 @@ static int peer_tick(pet_vk *v){
         if(!shared)return gpu_error(v,PET_GPU_STAGE_HANDLE,ERROR_INVALID_HANDLE);
         HRESULT hr=E_INVALIDARG;
         if(m->present_mode==PET_RENDER_COMPOSITION){
+            unsigned stage=PET_GPU_STAGE_LIGHT_DEVICE;
             v->dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-            hr=pulse_comp_create_light(v->dcomp,&v->comp);
-            if(hr==S_OK)hr=pulse_comp_attach_result(&v->peer_present,v->comp,v->window);
-            if(hr==S_OK)hr=pulse_comp_bind_shared(&v->peer_present,shared);
+            hr=v->dcomp?pulse_comp_create_light(v->dcomp,&v->comp):HRESULT_FROM_WIN32(GetLastError());
+            if(hr==S_OK){stage=PET_GPU_STAGE_LIGHT_TARGET;hr=pulse_comp_attach_result(&v->peer_present,v->comp,v->window);}
+            if(hr==S_OK){stage=PET_GPU_STAGE_LIGHT_BIND;hr=pulse_comp_bind_shared(&v->peer_present,shared);}
             if(hr==S_OK)v->light=1;
+            else{
+                /* Keep the original queued frame. Ask this same broker
+                   for its established D3D texture transport, once. */
+                pet_render_failure(v->diag,stage,(uint32_t)hr);
+                pulse_comp_detach(&v->peer_present);
+                if(v->comp){v->comp->lpVtbl->Release(v->comp);v->comp=NULL;}
+                if(v->dcomp){FreeLibrary(v->dcomp);v->dcomp=NULL;}
+                CloseHandle(shared);
+                InterlockedExchange(&m->cancel,PET_RENDER_DOWNGRADE);
+                SetEvent(v->wake);v->submitted_at=GetTickCount64();
+                return 0;
+            }
         }else if(m->present_mode==PET_RENDER_TEXTURE){
             hr=open_device(v,&v->peer_device,&v->peer_ctx);
             if(hr==S_OK)hr=pulse_comp_attach_result(&v->peer_present,v->comp,v->window);

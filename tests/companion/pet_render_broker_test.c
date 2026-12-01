@@ -143,7 +143,10 @@ int main(int argc,char **argv){
     CHECK(!pet_render_resume(transition,1,1));
     CHECK(pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));
     CHECK(transition->state==PET_RENDER_WAIT&&transition->cancel==PET_RENDER_ACTIVE);
-    CHECK(!pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));free(transition);
+    CHECK(!pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));
+    transition->state=PET_RENDER_PAUSED;transition->cancel=PET_RENDER_DOWNGRADE;
+    CHECK(pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));
+    CHECK(transition->state==PET_RENDER_WAIT&&transition->cancel==PET_RENDER_ACTIVE);free(transition);
     wchar_t exe[1024],cwd[1024],env[1040]=L"SystemRoot=";
     DWORD n=GetModuleFileNameW(NULL,exe,1024);CHECK(n&&n<1024);
     UINT root=GetWindowsDirectoryW(env+11,1024);CHECK(root&&root<1024);

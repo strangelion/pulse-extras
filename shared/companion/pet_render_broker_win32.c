@@ -297,9 +297,11 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             if(!dead&&!s->failed&&cancel!=PET_RENDER_CANCEL&&state==PET_RENDER_PAUSED){
                 waits[nwait++]=s->process;continue;
             }
-            if(!dead&&!s->failed&&cancel==PET_RENDER_RECYCLE&&s->chain.owner){
-                /* Only a bound light client can recycle. No foreign keyed
-                   mutex ownership. Batch fences have retired above. */
+            if(!dead&&!s->failed&&(cancel==PET_RENDER_RECYCLE||cancel==PET_RENDER_DOWNGRADE)&&s->chain.owner){
+                /* The broker owns both the composition chain and bridge;
+                   no foreign keyed mutex ownership. Batch fences retired.
+                   A bind failure may request one texture-only generation. */
+                if(cancel==PET_RENDER_DOWNGRADE)reg->present_preference=PET_RENDER_TEXTURE;
                 if(!release_output(s)){delay=8;waits[nwait++]=s->process;continue;}
                 InterlockedExchange(&s->box->state,PET_RENDER_PAUSED);
                 waits[nwait++]=s->process;continue;

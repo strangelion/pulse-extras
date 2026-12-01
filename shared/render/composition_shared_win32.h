@@ -84,8 +84,10 @@ static inline HRESULT pulse_comp_chain_duplicate(PulseCompChain *s,HANDLE proces
     if(!remote)return E_INVALIDARG;
     *remote=NULL;
     if(!s||s->owner!=GetCurrentThreadId()||!s->handle||!process)return E_INVALIDARG;
-    /* Receiver needs only the composition wrapper, no surface write access. */
-    return DuplicateHandle(GetCurrentProcess(),s->handle,process,remote,0,FALSE,0)?
+    /* Give the authenticated HWND owner a usable read/execute reference,
+       not a zero-access handle and never surface write access. If the
+       platform rejects this access mask, admission uses the texture path. */
+    return DuplicateHandle(GetCurrentProcess(),s->handle,process,remote,GENERIC_READ|GENERIC_EXECUTE,FALSE,0)?
         S_OK:HRESULT_FROM_WIN32(GetLastError());
 }
 static inline HRESULT pulse_comp_chain_copy(PulseCompChain *s,ID3D11Device *device,ID3D11DeviceContext *ctx,ID3D11Texture2D *source){

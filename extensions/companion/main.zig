@@ -996,6 +996,9 @@ fn renderFailureText(stage: u32) []const u8 {
         22 => "独立 Vulkan 设备",
         23 => "独立 Vulkan Scene",
         24 => "独立 Vulkan 帧",
+        25 => "集中呈现设备创建",
+        26 => "集中呈现窗口绑定",
+        27 => "集中呈现共享表面绑定",
         else => "未知阶段",
     };
 }
