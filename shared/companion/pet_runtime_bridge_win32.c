@@ -53,8 +53,14 @@ __declspec(dllexport) pet_child_result pulse_companion_crash_stats_v1(
 __declspec(dllexport) pet_child_result pulse_companion_render_summary_v1(
     pet_supervisor_group *group,SIZE_T size,pet_render_summary *out,SIZE_T out_size,
     pet_render_row *rows,SIZE_T row_size,SIZE_T capacity){
+    if(size!=sizeof(*group)||out_size!=sizeof(*out)||row_size!=PET_RENDER_ROW_V1_BYTES)return PET_CHILD_INVALID;
+    return pet_group_render_summary(group,out,rows,row_size,capacity);
+}
+__declspec(dllexport) pet_child_result pulse_companion_render_summary_v2(
+    pet_supervisor_group *group,SIZE_T size,pet_render_summary *out,SIZE_T out_size,
+    pet_render_row *rows,SIZE_T row_size,SIZE_T capacity){
     if(size!=sizeof(*group)||out_size!=sizeof(*out)||row_size!=sizeof(*rows))return PET_CHILD_INVALID;
-    return pet_group_render_summary(group,out,rows,capacity);
+    return pet_group_render_summary(group,out,rows,row_size,capacity);
 }
 
 /* Independent versioned lease ABI; all storage belongs to the caller. */

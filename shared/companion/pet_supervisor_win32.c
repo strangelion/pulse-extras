@@ -737,15 +737,18 @@ pet_child_result pet_group_abandon(pet_supervisor_group *group) {
     return pet_group_close(group);
 }
 
-pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render_summary *out,pet_render_row *rows,SIZE_T capacity){
-    if(!group||group!=active_group||!out||!rows||capacity!=PET_GROUP_MAX)return PET_CHILD_INVALID;
+pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render_summary *out,void *rows,SIZE_T row_size,SIZE_T capacity){
+    if(!group||group!=active_group||!out||!rows||capacity!=PET_GROUP_MAX||
+       (row_size!=PET_RENDER_ROW_V1_BYTES&&row_size!=sizeof(pet_render_row)))return PET_CHILD_INVALID;
     *out=(pet_render_summary){0};
-    memset(rows,0,capacity*sizeof(*rows));
+    memset(rows,0,capacity*row_size);
     uint64_t now=GetTickCount64();
     for(unsigned i=0;i<PET_GROUP_MAX;i++)if(group->slots[i].id){
-        pet_render_row *row=&rows[i];row->native_id=group->slots[i].id;row->rate_x10=UINT32_MAX;
+        pet_render_row value={0};pet_render_row *row=&value;
+        row->native_id=group->slots[i].id;row->rate_x10=UINT32_MAX;
+        uint8_t *dest=(uint8_t *)rows+i*row_size;
         pet_render_diag *d=render_views[i];
-        if(!d||d->magic!=PET_RENDER_DIAG_MAGIC){++out->unknown;continue;}
+        if(!d||d->magic!=PET_RENDER_DIAG_MAGIC){++out->unknown;memcpy(dest,row,row_size);continue;}
         unsigned status=(unsigned)InterlockedCompareExchange(&d->status,0,0);
         unsigned mode=status&255u,reason=(status>>8)&255u;
         switch(mode){
@@ -763,6 +766,7 @@ pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render
         }
         uint64_t frames=(uint64_t)InterlockedCompareExchange64(&d->frames,0,0);
         row->status=status;row->frames=frames;
+        row->failure=(uint64_t)InterlockedCompareExchange64(&d->failure,0,0);
         out->frames=frames>UINT64_MAX-out->frames?UINT64_MAX:out->frames+frames;
         if(mode!=PET_RENDER_UNKNOWN&&render_sampled[i]&&now>render_sampled[i]&&
            frames>=render_previous[i]&&frames-render_previous[i]<=1000000u){
@@ -772,6 +776,7 @@ pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render
             }
         }
         render_previous[i]=frames;render_sampled[i]=now;
+        memcpy(dest,row,row_size);
     }
 #ifdef PULSE_PET_BROKER
     pet_render_host_summary(render_host,out);

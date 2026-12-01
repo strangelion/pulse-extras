@@ -286,6 +286,8 @@ int main(void) {
     CHECK(render_diag.status==PET_RENDER_UNKNOWN&&render_diag.frames==0);
     CHECK(pet_surface_present(&surface, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
     CHECK(render_diag.status==PET_RENDER_CPU&&render_diag.frames==1);
+    pet_render_failure(&render_diag,PET_GPU_STAGE_IMPORT,0x80070057u);
+    CHECK((uint64_t)render_diag.failure==(((uint64_t)PET_GPU_STAGE_IMPORT<<32)|0x80070057u));
     CHECK(memcmp(surface.pixels, out, PET_FRAME_BYTES) == 0);
     CHECK(!IsWindowVisible(surface.window));
     CHECK(pet_surface_policy(&surface, TRUE, FALSE) == PET_SURFACE_OK);

@@ -164,7 +164,7 @@ pub const Owner = struct {
     pub fn renderReport(self: *Owner, out: *runtime.RenderReport) !void {
         out.available = false;
         if (!self.opened) return error.OwnerUnavailable;
-        const callback: runtime.RenderQuery = @ptrCast(GetProcAddress(self.module, "pulse_companion_render_summary_v1") orelse return error.MissingRenderApi);
+        const callback: runtime.RenderQuery = @ptrCast(GetProcAddress(self.module, "pulse_companion_render_summary_v2") orelse return error.MissingRenderApi);
         try self.group.renderReport(callback, out);
     }
 

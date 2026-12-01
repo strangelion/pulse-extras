@@ -168,6 +168,7 @@ pub const RenderRow = extern struct {
     frames: u64 = 0,
     status: u32 = 0,
     rate_x10: u32 = std.math.maxInt(u32),
+    failure: u64 = 0,
 };
 pub const RenderReport = struct {
     summary: RenderSummary = .{},
@@ -183,7 +184,7 @@ pub const RenderReport = struct {
     }
 };
 comptime {
-    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 24) @compileError("render diagnostic ABI mismatch");
+    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 32) @compileError("render diagnostic ABI mismatch");
 }
 pub const RenderQuery = *const fn (*Native, usize, *RenderSummary, usize, [*]RenderRow, usize, usize) callconv(.c) c_int;
 

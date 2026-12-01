@@ -8,6 +8,8 @@ typedef struct pet_render_host pet_render_host;
 pet_render_host *pet_render_host_open(const wchar_t *image,wchar_t *env,const wchar_t *cwd);
 void pet_render_host_close(pet_render_host **host);
 void pet_render_host_summary(pet_render_host *host,pet_render_summary *out);
+/* -1 dead/invalid, otherwise PET_RENDER_WAIT/IDLE/FAILED. */
+int pet_render_host_availability(pet_render_host *host);
 typedef struct {
     pet_render_host *host;
     HANDLE mapping,inherit[2];

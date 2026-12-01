@@ -104,7 +104,10 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
        !DuplicateHandle(GetCurrentProcess(),child,h->process,&remote_child,PROCESS_DUP_HANDLE|SYNCHRONIZE,FALSE,0)){
         close_remote(h->process,remote_map);close_remote(h->process,remote_child);
         pet_render_mailbox *box=MapViewOfFile(o->mapping,FILE_MAP_WRITE,0,0,sizeof(*box));
-        if(box){InterlockedExchange(&box->state,PET_RENDER_FAILED);UnmapViewOfFile(box);}
+        if(box){
+            InterlockedExchange64(&box->failure,pet_gpu_error(PET_GPU_STAGE_REGISTER,ERROR_GEN_FAILURE));
+            InterlockedExchange(&box->state,PET_RENDER_FAILED);UnmapViewOfFile(box);
+        }
         return 0;
     }
     slot->mapping=(uint64_t)(uintptr_t)remote_map;slot->process=(uint64_t)(uintptr_t)remote_child;
@@ -120,4 +123,9 @@ void pet_render_host_summary(pet_render_host *h,pet_render_summary *out){
     out->sprites=(uint64_t)InterlockedCompareExchange64(&h->control->sprites,0,0);
     out->hits=(uint64_t)InterlockedCompareExchange64(&h->control->hits,0,0);
     out->uploads=(uint64_t)InterlockedCompareExchange64(&h->control->uploads,0,0);
+}
+
+int pet_render_host_availability(pet_render_host *h){
+    if(!h||!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return -1;
+    return (int)pet_render_read(&h->control->availability);
 }

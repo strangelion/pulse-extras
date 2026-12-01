@@ -967,6 +967,36 @@ fn renderBackendText(status: u32) []const u8 {
     };
 }
 
+fn renderFailureText(stage: u32) []const u8 {
+    return switch (stage) {
+        1 => "窗口样式",
+        2 => "远程会话/尺寸",
+        3 => "分配",
+        4 => "驱动加载",
+        5 => "D3D11 设备",
+        6 => "DXGI 查询",
+        7 => "DirectComposition 设备",
+        8 => "窗口绑定",
+        9 => "服务注册",
+        10 => "共享纹理创建",
+        11 => "共享句柄复制",
+        12 => "共享服务准入",
+        13 => "共享初始化等待",
+        14 => "共享句柄缺失",
+        15 => "共享纹理导入/LUID",
+        16 => "提交请求",
+        17 => "等待 GPU 帧",
+        18 => "纹理同步获取",
+        19 => "DirectComposition 呈现",
+        20 => "纹理同步释放",
+        21 => "窗口命中区域",
+        22 => "独立 Vulkan 设备",
+        23 => "独立 Vulkan Scene",
+        24 => "独立 Vulkan 帧",
+        else => "未知阶段",
+    };
+}
+
 fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize) void {
     const report = &instance.render_report;
     const active = instance.session_worker != null;
@@ -1273,6 +1303,12 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                             break :blk std.fmt.bufPrint(row[length..], "\n渲染：{s} · {d}.{d} 帧/秒 · 累计 {d} 帧", .{ backend, r.rate_x10 / 10, r.rate_x10 % 10, r.frames }) catch unreachable;
                         } else std.fmt.bufPrint(row[length..], "\n渲染：{s}", .{backend}) catch unreachable;
                         length += render_tail.len;
+                        if (report) |r| {
+                            if (r.failure != 0) {
+                                const detail = std.fmt.bufPrint(row[length..], "\n最近 GPU 错误：{s} · 0x{x:0>8}", .{ renderFailureText(@intCast(r.failure >> 32)), @as(u32, @truncate(r.failure)) }) catch unreachable;
+                                length += detail.len;
+                            }
+                        }
                         const full_body = row[0..length];
                         const id = std.fmt.bufPrint(&content.row_ids[slot], "instance-{x}-{x}", .{ item.id, std.hash.Wyhash.hash(0, full_body) }) catch unreachable;
                         content.children[count] = label(id, full_body);

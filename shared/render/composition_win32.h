@@ -78,16 +78,20 @@ static inline void pulse_comp_detach(PulseCompPresenter *p) {
     if(p->target)p->target->lpVtbl->Release(p->target);
     *p=(PulseCompPresenter){0};
 }
-static inline int pulse_comp_attach(PulseCompPresenter *p,PulseCompDevice *comp,HWND w) {
-    if(p->target||!comp||!IsWindow(w)||GetWindowThreadProcessId(w,NULL)!=GetCurrentThreadId())return 0;
+static inline HRESULT pulse_comp_attach_result(PulseCompPresenter *p,PulseCompDevice *comp,HWND w) {
+    if(!p||p->target||!comp||!IsWindow(w)||GetWindowThreadProcessId(w,NULL)!=GetCurrentThreadId())return E_INVALIDARG;
     LONG_PTR style=GetWindowLongPtrW(w,GWL_EXSTYLE);
-    if(style&WS_EX_LAYERED)return 0;
+    if(style&WS_EX_LAYERED)return E_INVALIDARG;
     p->window=w;p->comp=comp;
-    if(FAILED(comp->lpVtbl->CreateTargetForHwnd(comp,w,TRUE,(void **)&p->target))||
-       FAILED(comp->lpVtbl->CreateVisual(comp,(void **)&p->visual))){
-        pulse_comp_detach(p);return 0;
+    HRESULT hr=comp->lpVtbl->CreateTargetForHwnd(comp,w,TRUE,(void **)&p->target);
+    if(SUCCEEDED(hr)&&p->target)hr=comp->lpVtbl->CreateVisual(comp,(void **)&p->visual);
+    if(FAILED(hr)||!p->target||!p->visual){
+        pulse_comp_detach(p);return FAILED(hr)?hr:E_FAIL;
     }
-    return 1;
+    return S_OK;
+}
+static inline int pulse_comp_attach(PulseCompPresenter *p,PulseCompDevice *comp,HWND w) {
+    return pulse_comp_attach_result(p,comp,w)==S_OK;
 }
 static inline int pulse_comp_copy(PulseCompSurface *surface,ID3D11DeviceContext *ctx,
                                   ID3D11Texture2D *source,UINT width,UINT height,UINT mip) {

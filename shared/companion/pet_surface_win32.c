@@ -283,7 +283,18 @@ static void gpu_cancel_rebuild(pet_surface *surface){
 }
 static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
     gpu_cancel_rebuild(surface);
-    if(hard&&!surface->gpu_disabled){
+    /* A failed shared peer must not permanently disable an otherwise
+       usable independent Vulkan device. Preserve exactly one latest cell. */
+    BOOL retry=FALSE;
+    if(hard&&!surface->local_retry&&pet_vk_is_shared(surface->gpu)){
+        surface->local_retry=TRUE;
+        surface->render_mailbox=NULL;surface->render_wake=NULL;
+        surface->rebuild_cell=HeapAlloc(GetProcessHeap(),0,PET_FRAME_BYTES);
+        if(surface->rebuild_cell&&pet_vk_copy_cell(surface->gpu,surface->rebuild_cell,PET_FRAME_BYTES)){
+            surface->rebuild_deadline=GetTickCount64()+3000u;retry=TRUE;
+        }else gpu_cancel_rebuild(surface);
+    }
+    if(hard&&!surface->gpu_disabled&&!retry){
         if(surface->render_reason!=PET_RENDER_REASON_INIT)surface->render_reason=PET_RENDER_REASON_RUNTIME;
         fputs("Companion render: Vulkan unavailable/failed; CPU fallback.\n",stderr);
         surface->gpu_disabled=TRUE;
@@ -311,7 +322,8 @@ static pet_surface_result gpu_start(pet_surface *surface,const uint8_t *atlas,
     surface->gpu_active=TRUE;
     surface->render_reason=PET_RENDER_REASON_INIT;
     if(window_style(surface->window,(style&~(LONG_PTR)WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP))
-        surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake);
+        surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake,surface->render_diag);
+    else pet_render_failure(surface->render_diag,PET_GPU_STAGE_WINDOW_STYLE,GetLastError());
     if(!surface->gpu)return gpu_fallback(surface,TRUE);
     if(!SetWindowPos(surface->window,NULL,surface->frame_x,surface->frame_y,0,0,
        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||
@@ -348,7 +360,11 @@ pet_surface_result pet_surface_tick(pet_surface *surface,BOOL *busy){
 #ifdef PULSE_PET_VULKAN
     if(surface->gpu_active){
         int completed=pet_vk_tick(surface->gpu);
-        if(completed<0)return gpu_fallback(surface,TRUE);
+        if(completed<0){
+            r=gpu_fallback(surface,TRUE);
+            *busy=surface->rebuild_cell!=NULL;
+            return r;
+        }
         if(completed){
             if(!surface->primed)fputs("Companion render: Vulkan frame presented.\n",stderr);
             surface->primed=TRUE;

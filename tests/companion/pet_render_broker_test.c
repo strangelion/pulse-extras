@@ -19,7 +19,12 @@ static int peer(HANDLE mapping,HANDLE wake,unsigned index){
     CHECK(m->magic==PET_RENDER_MAGIC&&m->width==PET_FRAME_WIDTH&&m->height==PET_FRAME_HEIGHT);
     ULONGLONG start=GetTickCount64();LONG state;
     while((state=pet_render_read(&m->state))==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)Sleep(5);
-    if(state==PET_RENDER_FAILED){UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);return 77;}
+    if(state==PET_RENDER_FAILED){
+        uint64_t failure=(uint64_t)InterlockedCompareExchange64(&m->failure,0,0);
+        fprintf(stderr,"Broker admission failed: stage=%u code=0x%08x\n",(unsigned)(failure>>32),(unsigned)failure);
+        CHECK((unsigned)(failure>>32)==PET_GPU_STAGE_ADMISSION&&(unsigned)failure==ERROR_NOT_SUPPORTED);
+        UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);return 77;
+    }
     CHECK(state==PET_RENDER_IDLE);
     HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dx);
     D3DCreate create=(D3DCreate)(void *)GetProcAddress(dx,"D3D11CreateDevice");CHECK(create);
@@ -87,7 +92,10 @@ int main(int argc,char **argv){
     unsigned launched=0,skipped=0;
     for(unsigned i=0;i<2;i++){
         pet_render_offer offer={0};
-        if(!pet_render_host_offer(host,&offer,100)){++skipped;continue;}
+        if(!pet_render_host_offer(host,&offer,100)){
+            CHECK(pet_render_host_availability(host)==PET_RENDER_FAILED);
+            ++skipped;continue;
+        }
         SIZE_T bytes=0;InitializeProcThreadAttributeList(NULL,2,0,&bytes);CHECK(bytes&&bytes<=65536u);
         LPPROC_THREAD_ATTRIBUTE_LIST attrs=malloc(bytes);CHECK(attrs);
         CHECK(InitializeProcThreadAttributeList(attrs,2,0,&bytes));
@@ -120,6 +128,6 @@ int main(int argc,char **argv){
     pet_render_host_close(&host);CHECK(!host);
     CHECK(completed+skipped==2u&&launched<=2u);
     if(completed==2)puts("PASS: production broker, two real clients, independent frame pixels and retirement");
-    else printf("SKIP: broker hardware/admission unavailable (completed=%u, skipped=%u)\n",completed,skipped);
+    else printf("SKIP: broker GPU unavailable (completed=%u, skipped=%u)\n",completed,skipped);
     return 0;
 }

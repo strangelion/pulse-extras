@@ -24,7 +24,7 @@ typedef struct {
     volatile LONG state,cancel;
     uint32_t magic,width,height,opacity;
     LUID adapter;
-    volatile LONG64 texture;
+    volatile LONG64 texture,failure;
     uint8_t rgba[PET_FRAME_BYTES];
 } pet_render_mailbox;
 _Static_assert(offsetof(pet_render_mailbox,texture)%8==0,"atomic texture handle");

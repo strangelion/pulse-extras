@@ -7,11 +7,26 @@
 enum { PET_RENDER_UNKNOWN=0,PET_RENDER_CPU=1,PET_RENDER_LOCAL=2,PET_RENDER_SHARED=3 };
 enum { PET_RENDER_REASON_NONE=0,PET_RENDER_REASON_FORCED=1,PET_RENDER_REASON_INIT=2,
     PET_RENDER_REASON_RUNTIME=3,PET_RENDER_REASON_REBUILD=4,PET_RENDER_REASON_INPUT=5 };
+/* Stable error stages; code is the original HRESULT, VkResult or
+ * Win32 error (according to the stage), not an inferred driver failure. */
+enum {
+    PET_GPU_STAGE_WINDOW_STYLE=1,PET_GPU_STAGE_REMOTE=2,PET_GPU_STAGE_ALLOC=3,
+    PET_GPU_STAGE_LOAD=4,PET_GPU_STAGE_D3D=5,PET_GPU_STAGE_DXGI=6,
+    PET_GPU_STAGE_DCOMP=7,PET_GPU_STAGE_ATTACH=8,PET_GPU_STAGE_REGISTER=9,
+    PET_GPU_STAGE_EXPORT=10,PET_GPU_STAGE_DUPLICATE=11,PET_GPU_STAGE_ADMISSION=12,
+    PET_GPU_STAGE_WAIT=13,PET_GPU_STAGE_HANDLE=14,PET_GPU_STAGE_IMPORT=15,
+    PET_GPU_STAGE_QUEUE=16,PET_GPU_STAGE_FRAME_WAIT=17,PET_GPU_STAGE_ACQUIRE=18,
+    PET_GPU_STAGE_PRESENT=19,PET_GPU_STAGE_RELEASE=20,PET_GPU_STAGE_REGION=21,
+    PET_GPU_STAGE_LOCAL_DEVICE=22,PET_GPU_STAGE_LOCAL_SCENE=23,PET_GPU_STAGE_LOCAL_FRAME=24
+};
+static inline LONG64 pet_gpu_error(unsigned stage,uint32_t code){
+    return (LONG64)(((uint64_t)stage<<32)|code);
+}
 #define PET_RENDER_DIAG_MAGIC UINT32_C(0x31445250)
 typedef struct {
     uint32_t magic;
     volatile LONG status; /* mode low 8, reason next 8 */
-    volatile LONG64 frames;
+    volatile LONG64 frames,failure;
 } pet_render_diag;
 typedef struct {
     uint32_t unknown,cpu,local,shared;
@@ -19,13 +34,19 @@ typedef struct {
     uint32_t broker_active,broker_available,rate_samples,rate_x10,reserved;
     uint64_t frames,dispatches,sprites,hits,uploads;
 } pet_render_summary;
-_Static_assert(sizeof(pet_render_diag)==16,"diagnostic map ABI");
+_Static_assert(sizeof(pet_render_diag)==24,"diagnostic map ABI");
 _Static_assert(sizeof(pet_render_summary)==96,"diagnostic summary ABI");
 typedef struct {
     uint64_t native_id,frames;
     uint32_t status,rate_x10; /* UINT32_MAX rate = unsampled */
+    uint64_t failure;
 } pet_render_row;
-_Static_assert(sizeof(pet_render_row)==24,"render row ABI");
+_Static_assert(sizeof(pet_render_row)==32,"render row v2 ABI");
+#define PET_RENDER_ROW_V1_BYTES 24u
+static inline void pet_render_failure(pet_render_diag *d,unsigned stage,uint32_t code){
+    if(d&&d->magic==PET_RENDER_DIAG_MAGIC)
+        InterlockedExchange64(&d->failure,pet_gpu_error(stage,code));
+}
 static inline void pet_render_note(pet_render_diag *d,unsigned mode,unsigned reason){
     if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
     InterlockedIncrement64(&d->frames);

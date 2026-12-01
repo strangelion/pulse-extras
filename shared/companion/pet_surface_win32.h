@@ -58,7 +58,7 @@ typedef struct {
     struct pet_vk *gpu;
     void *render_mailbox; /* borrowed private mapped view */
     HANDLE render_wake;
-    BOOL gpu_active,gpu_disabled;
+    BOOL gpu_active,gpu_disabled,local_retry;
     uint8_t *rebuild_cell;
     ULONGLONG rebuild_deadline;
     LONG frame_x,frame_y;

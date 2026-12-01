@@ -33,7 +33,10 @@ typedef struct {
 } BrokerBatch;
 static void fail_slot(BrokerSlot *s){
     s->failed=1;
-    if(s->box)InterlockedExchange(&s->box->state,PET_RENDER_FAILED);
+    if(s->box){
+        InterlockedCompareExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_ADMISSION,ERROR_GEN_FAILURE),0);
+        InterlockedExchange(&s->box->state,PET_RENDER_FAILED);
+    }
 }
 static int release_slot(BrokerSlot *s,pet_render_registration *reg){
     if(pulse_vk_present_close(&s->output)!=VK_SUCCESS)return 0;
@@ -47,15 +50,25 @@ static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,
     s->process=(HANDLE)(uintptr_t)reg->process;
     HANDLE map=(HANDLE)(uintptr_t)reg->mapping;
     if(map){s->box=MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(*s->box));CloseHandle(map);}
-    if(!s->process||!s->box||s->box->magic!=PET_RENDER_MAGIC||!ready||
+    if(s->box&&!ready){
+        InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_ADMISSION,ERROR_NOT_SUPPORTED));
+        fail_slot(s);return;
+    }
+    if(!s->process||!s->box||s->box->magic!=PET_RENDER_MAGIC||
        WaitForSingleObject(s->process,0)!=WAIT_TIMEOUT||pet_render_read(&s->box->cancel)){
         fail_slot(s);return;
     }
     unsigned w=s->box->width,h=s->box->height;
     if(!pet_render_size(w,h)){fail_slot(s);return;}
     HANDLE remote=NULL;LUID luid={0};
-    if(pulse_vk_present_open_export(&s->output,g,w,h)!=VK_SUCCESS||
-       pulse_vk_dx_duplicate_output(&s->output.bridge,s->process,&remote,&luid)!=S_OK){
+    VkResult result=pulse_vk_present_open_export(&s->output,g,w,h);
+    if(result!=VK_SUCCESS){
+        InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_EXPORT,(uint32_t)result));
+        fail_slot(s);return;
+    }
+    HRESULT hr=pulse_vk_dx_duplicate_output(&s->output.bridge,s->process,&remote,&luid);
+    if(hr!=S_OK){
+        InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_DUPLICATE,(uint32_t)hr));
         fail_slot(s);return;
     }
     s->box->adapter=luid;
