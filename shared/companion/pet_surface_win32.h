@@ -51,6 +51,12 @@ typedef struct {
     POINT menu_cursor;
     BOOL menu_cursor_known, menu_cancelled;
     const pet_resources *resources;
+#ifdef PULSE_PET_VULKAN
+    struct pet_vk *gpu;
+    BOOL gpu_active,gpu_disabled;
+    LONG frame_x,frame_y;
+    BYTE frame_opacity;
+#endif
 } pet_surface;
 
 pet_surface_result pet_surface_open(pet_surface *surface, BOOL topmost, BOOL click_through);
@@ -74,6 +80,9 @@ pet_surface_result pet_surface_present_activity(pet_surface *surface,
 pet_surface_result pet_surface_resize(pet_surface *surface, unsigned percent,
     const uint8_t *atlas, size_t atlas_bytes, unsigned version, unsigned row,
     unsigned column, LONG x, LONG y, BYTE opacity);
+/* Nonblocking GPU poll; busy requests an owner-loop deadline. */
+pet_surface_result pet_surface_tick(pet_surface *surface, BOOL *busy);
+void pet_surface_disable_gpu(pet_surface *surface);
 pet_surface_result pet_surface_show(pet_surface *surface, BOOL visible);
 pet_surface_result pet_surface_policy(pet_surface *surface, BOOL topmost, BOOL click_through);
 /* Scoped guard is public for noninteractive native resource tests.

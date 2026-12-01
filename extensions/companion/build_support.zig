@@ -73,7 +73,28 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, pet_target: std.Buil
     });
     for ([_][]const u8{ "user32", "gdi32", "shell32", "ole32", "windowscodecs", "uuid", "advapi32" }) |lib|
         pet_root.linkSystemLibrary(lib, .{});
-    // Explicit experimental backend. The default WIC build is unchanged.
+    // Optional compilation until release builders stage pinned Vulkan inputs.
+    // A Vulkan-enabled helper attempts GPU by default; no runtime opt-in.
+    const pet_vulkan = b.option(bool, "pet-vulkan", "Build the Vulkan-first Companion renderer (prepared headers and SPIR-V)") orelse false;
+    if (pet_vulkan) {
+        pet_root.addCMacro("PULSE_PET_VULKAN", "1");
+        pet_root.addCMacro("VK_NO_PROTOTYPES", "1");
+        pet_root.addIncludePath(b.path("zig-out/vulkan-headers/include"));
+        pet_root.addIncludePath(b.path("zig-out/vulkan/generated"));
+        pet_root.addCSourceFiles(.{
+            .files = &.{
+                "shared/companion/pet_vulkan_win32.c",
+                "shared/render/vulkan/compute.c",
+                "shared/render/vulkan/batch2d.c",
+                "shared/render/vulkan/lens.c",
+                "shared/render/vulkan/interop_win32.c",
+                "shared/render/vulkan/session_win32.c",
+                "shared/render/vulkan/present_win32.c",
+            },
+            .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
+        });
+    }
+    // Explicit experimental decoder. The default WIC build is unchanged.
     const pet_libwebp = b.option(bool, "pet-libwebp", "Use the pinned static WebP decoder for pulse-pet") orelse false;
     if (pet_libwebp) {
         const source = b.path(".local/deps/libwebp-1.6.0");

@@ -756,6 +756,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     }
     idle.unavailable = unavailable_activities(&package, outfit);
     if (pet_surface_open_scaled(&surface, topmost, FALSE, scale) != PET_SURFACE_OK) goto cleanup;
+    if (smoke || stress_hidden || GetEnvironmentVariableW(L"PULSE_PET_CPU",NULL,0))
+        pet_surface_disable_gpu(&surface);
     if (smoke) {
         /* Synthetic metadata only; do not display a modal menu or save settings. */
         package.meta.outfit_count = 1;
@@ -1184,25 +1186,28 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 ++frames;
             }
         }
-        if (!smoke && !stress_hidden && !shown) {
+        BOOL gpu_busy=FALSE;
+        if(pet_surface_tick(&surface,&gpu_busy)!=PET_SURFACE_OK)goto cleanup;
+        if (!smoke && !stress_hidden && !shown && surface.primed) {
             if (pet_surface_show(&surface, TRUE) != PET_SURFACE_OK) goto cleanup;
             shown = 1;
             /* First presentation must remain default. Immediately revisit
              * a due outfit, even when reduced motion has no frame deadline. */
             if (switch_due) schedule_due = 0;
         }
-        if (ready_event && !ready_sent && frames) {
+        if (ready_event && !ready_sent && frames && surface.primed) {
             /* First successful surface presentation, and show for visible
              * mode, precedes the acknowledgment. No reset or polling loop. */
             if (!SetEvent(ready_event)) goto cleanup;
             ready_sent = 1;
         }
-        if (stress_seconds && !stress_ready && frames) {
+        if (stress_seconds && !stress_ready && frames && surface.primed) {
             fputs("Companion stress: ready\n", stderr);
             fflush(stderr);
             stress_ready = 1;
         }
         DWORD wait = point.wait_ms ? point.wait_ms : INFINITE;
+        if(gpu_busy&&wait>8u)wait=8u;
         if (pet_gaze_eligible(version, gaze_supported && gaze_enabled, shown, reduced,
             pressed, activity != NULL, base_point.row)) {
             uint64_t delay = gaze.next > now ? gaze.next - now : 0;

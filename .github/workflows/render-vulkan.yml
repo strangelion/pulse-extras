@@ -5,6 +5,10 @@ on:
       - 'shared/render/vulkan/**'
       - 'shared/render/policy.h'
       - 'shared/render/liquid_win32.h'
+      - 'shared/companion/pet_vulkan_win32.*'
+      - 'shared/companion/pet_surface_win32.*'
+      - 'shared/companion/pet_demo_win32.c'
+      - 'extensions/companion/build_support.zig'
       - 'extensions/smart-shelf/build_support.zig'
       - 'build.zig'
       - 'scripts/embed_vulkan_shader.py'
@@ -17,6 +21,10 @@ on:
       - 'shared/render/vulkan/**'
       - 'shared/render/policy.h'
       - 'shared/render/liquid_win32.h'
+      - 'shared/companion/pet_vulkan_win32.*'
+      - 'shared/companion/pet_surface_win32.*'
+      - 'shared/companion/pet_demo_win32.c'
+      - 'extensions/companion/build_support.zig'
       - 'extensions/smart-shelf/build_support.zig'
       - 'build.zig'
       - 'scripts/embed_vulkan_shader.py'
@@ -95,6 +103,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu -DVK_NO_PROTOTYPES -Izig-out/vulkan-headers/include -Izig-out/vulkan/generated shared/render/vulkan/compute.c shared/render/vulkan/batch2d.c shared/render/vulkan/lens.c shared/render/vulkan/interop_win32.c shared/render/vulkan/session_win32.c shared/render/vulkan/present_win32.c shared/render/vulkan/live_win32.c tests/shared/vulkan_dx_interop_win32.c -luser32 -o zig-out/vulkan/dx-interop.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Vulkan-first Companion helper
+        shell: pwsh
+        run: |
+          python scripts/embed_vulkan_shader.py zig-out/vulkan/batch2d.spv zig-out/vulkan/generated/pulse_batch_spv.h
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build pet -Doptimize=ReleaseSafe -Dpet-vulkan=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: experimental-companion-vulkan
+          path: zig-out/bin/pulse-pet.exe
+          if-no-files-found: error
+          retention-days: 14
       - name: Build experimental Smart Shelf with embedded Vulkan shader
         shell: pwsh
         run: |
