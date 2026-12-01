@@ -115,7 +115,14 @@ int main(void) {
     CHECK(pet_admission_charge(FALSE,1)==PET_CHILD_COMMIT_LIMIT);
     CHECK(pet_admission_charge(TRUE,0)==PET_CHILD_COMMIT_LIMIT);
     CHECK(pet_admission_charge(TRUE,1)==PET_ADMISSION_MIN);
-    CHECK(pet_admission_charge(TRUE,32u*1024u*1024u)==48u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,16u*1024u*1024u)==24u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,20u*1024u*1024u)==28u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,32u*1024u*1024u)==40u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,48u*1024u*1024u)==60u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,64u*1024u*1024u)==80u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,111u*1024u*1024u)==127u*1024u*1024u);
+    CHECK(pet_admission_charge(TRUE,112u*1024u*1024u)==PET_CHILD_COMMIT_LIMIT);
+    CHECK(pet_admission_charge(TRUE,(SIZE_T)-1)==PET_CHILD_COMMIT_LIMIT);
     CHECK(pet_admission_charge(TRUE,PET_CHILD_COMMIT_LIMIT)==PET_CHILD_COMMIT_LIMIT);
     CHECK(pet_group_open(&group, 16, PET_CHILD_COMMIT_LIMIT*8u)==PET_CHILD_OK);
     uint64_t charged=UINT64_MAX;
