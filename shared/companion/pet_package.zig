@@ -44,10 +44,11 @@ pub const Package = extern struct {
     gaze_y: f32 = 1,
     display_name: [321]u8 = @splat(0),
     description: [2001]u8 = @splat(0),
+    timeline: assets.imported_timeline.Timeline = .{},
 };
 
 comptime {
-    if (@sizeOf(Representation) != 88 or @sizeOf(Item) != 1660 or @sizeOf(Outfit) != 241 or @sizeOf(ScheduleRule) != 28 or @sizeOf(Package) != 34784) @compileError("Classic package ABI mismatch");
+    if (@sizeOf(Representation) != 88 or @sizeOf(Item) != 1660 or @sizeOf(Outfit) != 241 or @sizeOf(ScheduleRule) != 28 or @sizeOf(Package) != 35048) @compileError("Classic package ABI mismatch");
 }
 
 pub fn project(allocator: std.mem.Allocator, input: []const u8, id: []const u8) !Package {
@@ -56,6 +57,7 @@ pub fn project(allocator: std.mem.Allocator, input: []const u8, id: []const u8) 
     @memcpy(result.pet_id[0..id.len], id);
     @memcpy(result.display_name[0..meta.display_name_len], meta.display_name[0..meta.display_name_len]);
     @memcpy(result.description[0..meta.description_len], meta.description[0..meta.description_len]);
+    result.timeline = meta.timeline;
     result.gaze_x = @floatCast(meta.gaze_anchor.x);
     result.gaze_y = @floatCast(meta.gaze_anchor.y);
     for (meta.wardrobe.outfits[0..meta.wardrobe.count], 0..) |*outfit, i| {

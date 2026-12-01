@@ -536,11 +536,14 @@ static int import_animated_webp(const pet_memory *memory,const uint8_t *input,DW
     bytes=w*h*4u;
     pixels=pet_alloc(memory,bytes);if(!pixels)goto done;
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
-    const uint32_t header[4]={0x314d4e41u,w,h,info.frame_count}; /* ANM1 */
+    const uint32_t header[5]={0x324d4e41u,w,h,info.frame_count,info.loop_count}; /* ANM2 */
+    int previous_timestamp=0;
     if(!out||out==INVALID_HANDLE_VALUE||!import_write(out,header,sizeof(header)))goto done;
     for(uint32_t i=0;i<info.frame_count;++i){
         uint8_t *canvas=NULL;int timestamp=0;
-        if(!WebPAnimDecoderGetNext(decoder,&canvas,&timestamp)||!canvas)goto done;
+        if(!WebPAnimDecoderGetNext(decoder,&canvas,&timestamp)||!canvas||timestamp<previous_timestamp)goto done;
+        const uint32_t duration=(uint32_t)(timestamp-previous_timestamp);
+        previous_timestamp=timestamp;
         for(UINT y=0;y<h;++y){
             UINT sy=y*info.canvas_height/h;
             for(UINT x=0;x<w;++x){
@@ -548,7 +551,7 @@ static int import_animated_webp(const pet_memory *memory,const uint8_t *input,DW
                 memcpy(pixels+((size_t)y*w+x)*4u,canvas+((size_t)sy*info.canvas_width+sx)*4u,4u);
             }
         }
-        if(!import_write(out,pixels,bytes))goto done;
+        if(!import_write(out,&duration,sizeof(duration))||!import_write(out,pixels,bytes))goto done;
     }
     if(WebPAnimDecoderHasMoreFrames(decoder))goto done;
     rc=0;

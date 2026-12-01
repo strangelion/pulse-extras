@@ -859,6 +859,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
     LONG press_x = 0, press_y = 0;
     int pressed = 0, dragged = 0;
     uint64_t started = GetTickCount64(), smoke_end = started + 500;
+    const uint64_t imported_started = started;
     uint64_t stress_end = started + (uint64_t)stress_seconds * 1000;
     unsigned last_row = UINT32_MAX, last_column = UINT32_MAX, frames = 0;
     int shown = 0, done = 0, policy_hidden = 0;
@@ -894,7 +895,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                         reaction = PET_STATE_IDLE;
                         started = GetTickCount64();
                         pet_demo_sample base = {0};
-                        if (sample(version, reaction, 0, reduced, &base) ||
+                        if (sample(version, reaction, 0, reduced, &package.meta.timeline, &base) ||
                             pet_surface_present(&surface, atlas, bytes, version,
                                 base.row, base.column, x, y, 255) != PET_SURFACE_OK)
                             goto cleanup;
@@ -1123,7 +1124,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             } else if (status == 1 && result.kind == PET_DECODE_OUTFIT) {
                 pet_demo_sample base = {0};
                 if (result.outfit <= package.meta.outfit_count && result.pixels &&
-                    !sample(version, PET_STATE_IDLE, 0, reduced, &base) &&
+                    !sample(version, PET_STATE_IDLE, 0, reduced, &package.meta.timeline, &base) &&
                     pet_surface_resize(&surface, scale, result.pixels, result.bytes, version,
                         base.row, base.column, x, y, 255) == PET_SURFACE_OK) {
                     pet_free(memory, atlas, bytes);
@@ -1175,7 +1176,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
          * finite reaction code. No new opportunity during capture, reduced
          * motion or an outstanding optional animation. */
         pet_demo_sample base_point = {0};
-        if (sample(version, reaction, now - started, reduced, &base_point)) goto cleanup;
+        if (sample(version, reaction, now - (package.meta.timeline.count ? imported_started : started), reduced, &package.meta.timeline, &base_point)) goto cleanup;
         int switch_due = pet_wardrobe_switch_due(auto_outfit, outfit, schedule_target, rejected_outfits);
         if (switch_due && shown && !pressed && !activity && !activity_displayed &&
             base_point.row == 0 && !async->busy(async->owner)) {
@@ -1221,7 +1222,7 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 ++frames;
             }
         } else {
-            if (sample(version, reaction, now - started, reduced, &point)) goto cleanup;
+            if (sample(version, reaction, now - (package.meta.timeline.count ? imported_started : started), reduced, &package.meta.timeline, &point)) goto cleanup;
             if (pet_gaze_eligible(version, gaze_supported && gaze_enabled, shown, reduced,
                 pressed, activity_displayed, point.row)) {
                 if (now >= gaze.next) {

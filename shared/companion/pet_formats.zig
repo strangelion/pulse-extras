@@ -6,12 +6,13 @@
 const std = @import("std");
 const assets = @import("pet_assets.zig");
 const inventory = @import("pet_inventory.zig");
+const timeline = @import("pet_timeline.zig");
 
 pub const max_source_bytes: usize = 64 * 1024 * 1024;
 pub const max_image_bytes: usize = 16 * 1024 * 1024;
 pub const max_image_dim: u32 = 2048;
 pub const max_gif_dim: u32 = 1024;
-pub const max_frames: usize = 64;
+pub const max_frames: usize = timeline.max_frames;
 // Aggregate retained RGBA frames, independent of compressed source limits.
 pub const max_retained_frame_bytes: usize = 64 * 1024 * 1024;
 pub const max_zip_entries: usize = 512;
@@ -34,6 +35,8 @@ pub const Image = struct {
     width: u32,
     height: u32,
     pixels: []u8, // tightly packed RGBA8
+    duration_ms: u32 = 100,
+    plays: u32 = 0, // total plays on the first animated frame
 
     pub fn deinit(self: *Image, allocator: std.mem.Allocator) void {
         allocator.free(self.pixels);
@@ -539,6 +542,7 @@ fn hasApngControl(bytes: []const u8) bool {
 }
 
 const ApngControl = struct {
+    duration_ms: u32,
     width: u32,
     height: u32,
     x: u32,
@@ -585,7 +589,7 @@ fn finishApngFrame(allocator: std.mem.Allocator, frame_png: *std.ArrayListUnmana
     }
     const pixels = allocator.dupe(u8, canvas.pixels) catch return error.OutOfMemory;
     errdefer allocator.free(pixels);
-    frames.append(allocator, .{ .width = canvas.width, .height = canvas.height, .pixels = pixels }) catch return error.OutOfMemory;
+    frames.append(allocator, .{ .width = canvas.width, .height = canvas.height, .pixels = pixels, .duration_ms = control.duration_ms }) catch return error.OutOfMemory;
     if (control.dispose != 0) {
         for (0..control.height) |y| {
             const ci = ((y + control.y) * canvas.width + control.x) * 4;
@@ -620,6 +624,7 @@ pub fn decodeApngFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![
     var transparency: ?[]const u8 = null;
     var control: ?ApngControl = null;
     var declared: u32 = 0;
+    var plays: u32 = 0;
     var sequence: u32 = 0;
     var retained: usize = 0;
     var saw_idat = false;
@@ -642,6 +647,7 @@ pub fn decodeApngFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![
         } else if (std.mem.eql(u8, tag, "acTL")) {
             if (declared != 0 or saw_idat or len != 8) return error.InvalidFormat;
             declared = readU32Be(data, 0);
+            plays = readU32Be(data, 4);
             if (declared == 0 or declared > max_frames) return error.ResourceLimit;
         } else if (std.mem.eql(u8, tag, "PLTE")) {
             if (saw_idat or control != null or palette != null) return error.InvalidFormat;
@@ -657,7 +663,7 @@ pub fn decodeApngFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![
                 try finishApngFrame(allocator, &frame_png, previous, &canvas, &frames, &retained);
             }
             if (frames.items.len >= declared) return error.InvalidFormat;
-            const next: ApngControl = .{ .width = readU32Be(data, 4), .height = readU32Be(data, 8), .x = readU32Be(data, 12), .y = readU32Be(data, 16), .dispose = data[24], .blend = data[25], .uses_idat = !saw_idat };
+            const next: ApngControl = .{ .duration_ms = apngDelay(data), .width = readU32Be(data, 4), .height = readU32Be(data, 8), .x = readU32Be(data, 12), .y = readU32Be(data, 16), .dispose = data[24], .blend = data[25], .uses_idat = !saw_idat };
             if (next.width == 0 or next.height == 0 or next.width > width or next.height > height or next.x > width - next.width or next.y > height - next.height or next.dispose > 2 or next.blend > 1) return error.InvalidFormat;
             if (next.uses_idat and (next.width != width or next.height != height or next.x != 0 or next.y != 0)) return error.InvalidFormat;
             control = next;
@@ -694,6 +700,7 @@ pub fn decodeApngFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![
         if (frame_png.items.len > max_image_bytes - 12) return error.ResourceLimit;
     }
     if (!ended or frames.items.len != declared) return error.InvalidFormat;
+    frames.items[0].plays = plays;
     return frames.toOwnedSlice(allocator) catch return error.OutOfMemory;
 }
 
@@ -826,11 +833,17 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
 
     var transparent_index: ?u8 = null;
     var disposal: u3 = 0;
+    var duration_ms: u32 = 100;
+    var plays: u32 = 1;
+    var ended = false;
 
-    while (pos < bytes.len and frames.items.len < max_frames) {
+    while (pos < bytes.len) {
         const intro = bytes[pos];
         pos += 1;
-        if (intro == 0x3b) break; // Trailer
+        if (intro == 0x3b) {
+            ended = true;
+            break;
+        }
         if (intro == 0x21) { // Extension
             if (pos >= bytes.len) break;
             const label = bytes[pos];
@@ -839,9 +852,17 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
                 if (pos + 6 > bytes.len or bytes[pos] != 4) return error.InvalidFormat;
                 const gce = bytes[pos + 1];
                 disposal = @intCast((gce >> 2) & 7);
+                duration_ms = clampDelay(@as(u32, readU16Le(bytes, pos + 2)) * 10);
                 transparent_index = if (gce & 1 != 0) bytes[pos + 4] else null;
                 pos += 6;
             } else {
+                if (label == 0xff and bytes.len - pos >= 17 and bytes[pos] == 11 and
+                    (std.mem.eql(u8, bytes[pos + 1 ..][0..11], "NETSCAPE2.0") or std.mem.eql(u8, bytes[pos + 1 ..][0..11], "ANIMEXTS1.0")) and
+                    bytes[pos + 12] == 3 and bytes[pos + 13] == 1 and bytes[pos + 16] == 0)
+                {
+                    const repeat = readU16Le(bytes, pos + 14);
+                    plays = if (repeat == 0) 0 else @as(u32, repeat) + 1;
+                }
                 while (pos < bytes.len) {
                     const blen = bytes[pos];
                     pos += 1;
@@ -853,6 +874,7 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
             continue;
         }
         if (intro != 0x2c) return error.InvalidFormat;
+        if (frames.items.len >= max_frames) return error.ResourceLimit;
         if (pos + 9 > bytes.len) return error.InvalidFormat;
         const fx: u32 = readU16Le(bytes, pos);
         const fy: u32 = readU16Le(bytes, pos + 2);
@@ -939,7 +961,7 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
 
         if (canvas_bytes > max_retained_frame_bytes / (frames.items.len + 1)) return error.ResourceLimit;
         const copy = allocator.dupe(u8, canvas) catch return error.OutOfMemory;
-        frames.append(allocator, .{ .width = canvas_w, .height = canvas_h, .pixels = copy }) catch {
+        frames.append(allocator, .{ .width = canvas_w, .height = canvas_h, .pixels = copy, .duration_ms = duration_ms }) catch {
             allocator.free(copy);
             return error.OutOfMemory;
         };
@@ -958,9 +980,11 @@ pub fn decodeGifFrames(allocator: std.mem.Allocator, bytes: []const u8) Error![]
         }
         transparent_index = null;
         disposal = 0;
+        duration_ms = 100;
     }
 
-    if (frames.items.len == 0) return error.InvalidFormat;
+    if (!ended or frames.items.len == 0) return error.InvalidFormat;
+    frames.items[0].plays = plays;
     return frames.toOwnedSlice(allocator);
 }
 
@@ -1067,6 +1091,43 @@ pub fn buildFrameSequenceAtlas(allocator: std.mem.Allocator, frames: []const Ima
         }
     }
     return atlas;
+}
+
+// Sequential atlas cells preserve the input frames without synthesizing actions.
+fn writeTimedAnimation(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io.Dir, source_id: []const u8, frames: []const Image, description: []const u8) !void {
+    if (frames.len == 0 or frames.len > max_frames) return error.ResourceLimit;
+    const atlas = try allocator.alloc(u8, @as(usize, atlas_w) * atlas_h * 4);
+    defer allocator.free(atlas);
+    @memset(atlas, 0);
+    for (frames, 0..) |*frame, i| {
+        blitCell(atlas, @intCast(i % assets.columns), @intCast(i / assets.columns), frame, 0);
+    }
+    const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
+    defer allocator.free(webp);
+    const meta = try formatClassicMetadata(allocator, source_id, source_id, description);
+    defer allocator.free(meta);
+    var json: std.ArrayListUnmanaged(u8) = .empty;
+    defer json.deinit(allocator);
+    try json.appendSlice(allocator, meta[0 .. meta.len - 1]);
+    var number: [64]u8 = undefined;
+    try json.appendSlice(allocator, try std.fmt.bufPrint(&number, ",\"companionTimeline\":{{\"plays\":{d},\"durationsMs\":[", .{frames[0].plays}));
+    for (frames, 0..) |frame, i| {
+        if (i != 0) try json.append(allocator, ',');
+        try json.appendSlice(allocator, try std.fmt.bufPrint(&number, "{d}", .{clampDelay(frame.duration_ms)}));
+    }
+    try json.appendSlice(allocator, "]}}");
+    try writeClassicStage(io, scratch, json.items, webp);
+}
+
+fn clampDelay(ms: u32) u32 {
+    return std.math.clamp(ms, timeline.min_ms, timeline.max_ms);
+}
+
+fn apngDelay(data: []const u8) u32 {
+    const numerator: u32 = readU16Be(data, 20);
+    const denominator: u32 = readU16Be(data, 22);
+    const den = if (denominator == 0) 100 else denominator;
+    return clampDelay((numerator * 1000 + den / 2) / den);
 }
 
 fn writeJsonString(writer: anytype, s: []const u8) !void {
@@ -1273,16 +1334,16 @@ test "native still packet validates dimensions and exact payload size" {
     try std.testing.expectError(error.InvalidFormat, stillPacketSize(&invalid));
 }
 
-pub const animation_packet_limit: usize = 16 + max_frames * 176 * 192 * 4;
+pub const animation_packet_limit: usize = 20 + max_frames * (4 + 176 * 192 * 4);
 
-fn animationPacketSize(packet: []const u8) Error!struct { width: u32, height: u32, count: usize } {
-    if (packet.len < 16 or packet.len > animation_packet_limit or !std.mem.eql(u8, packet[0..4], "ANM1")) return error.InvalidFormat;
+fn animationPacketSize(packet: []const u8) Error!struct { width: u32, height: u32, count: usize, plays: u32 } {
+    if (packet.len < 20 or packet.len > animation_packet_limit or !std.mem.eql(u8, packet[0..4], "ANM2")) return error.InvalidFormat;
     const width = readU32Le(packet, 4);
     const height = readU32Le(packet, 8);
     const count: usize = readU32Le(packet, 12);
     if (width == 0 or height == 0 or width > 176 or height > 192 or count == 0 or count > max_frames) return error.InvalidFormat;
-    if (packet.len != 16 + count * @as(usize, width) * height * 4) return error.InvalidFormat;
-    return .{ .width = width, .height = height, .count = count };
+    if (packet.len != 20 + count * (4 + @as(usize, width) * height * 4)) return error.InvalidFormat;
+    return .{ .width = width, .height = height, .count = count, .plays = readU32Le(packet, 16) };
 }
 
 // The helper outcome owns the packet; the borrowed frames must never
@@ -1294,15 +1355,10 @@ pub fn convertNativePacketToClassic(io: std.Io, allocator: std.mem.Allocator, pa
     const stride = @as(usize, size.width) * size.height * 4;
     var frames: [max_frames]Image = undefined;
     for (frames[0..size.count], 0..) |*frame, i| {
-        frame.* = .{ .width = size.width, .height = size.height, .pixels = packet[16 + i * stride ..][0..stride] };
+        const offset = 20 + i * (stride + 4);
+        frame.* = .{ .width = size.width, .height = size.height, .pixels = packet[offset + 4 ..][0..stride], .duration_ms = clampDelay(readU32Le(packet, offset)), .plays = size.plays };
     }
-    const atlas = try buildFrameSequenceAtlas(allocator, frames[0..size.count]);
-    defer allocator.free(atlas);
-    const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
-    defer allocator.free(webp);
-    const meta = try formatClassicMetadata(allocator, source_id, source_id, "从动画 WebP 导入转换");
-    defer allocator.free(meta);
-    try writeClassicStage(io, scratch, meta, webp);
+    try writeTimedAnimation(io, allocator, scratch, source_id, frames[0..size.count], "从动画 WebP 导入转换");
 }
 
 test "native image callback validates output and owns only one still frame" {
@@ -1321,10 +1377,11 @@ test "native image callback validates output and owns only one still frame" {
 }
 
 test "native animation packet rejects count and length mismatches" {
-    const packet = [_]u8{ 'A', 'N', 'M', '1', 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255 };
+    const packet = [_]u8{ 'A', 'N', 'M', '2', 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 50, 0, 0, 0, 255, 0, 0, 255, 200, 0, 0, 0, 0, 0, 255, 255 };
     const size = try animationPacketSize(&packet);
     try std.testing.expectEqual(@as(usize, 2), size.count);
-    try std.testing.expectError(error.InvalidFormat, animationPacketSize(packet[0..23]));
+    try std.testing.expectEqual(@as(u32, 3), size.plays);
+    try std.testing.expectError(error.InvalidFormat, animationPacketSize(packet[0 .. packet.len - 1]));
     var invalid = packet;
     invalid[12] = 65;
     try std.testing.expectError(error.InvalidFormat, animationPacketSize(&invalid));
@@ -1340,7 +1397,7 @@ pub fn isImagePath(path: []const u8) bool {
     return isNativeImagePath(path) or std.ascii.endsWithIgnoreCase(path, ".png") or std.ascii.endsWithIgnoreCase(path, ".gif") or std.ascii.endsWithIgnoreCase(path, ".apng");
 }
 
-/// The callback returns allocator-owned IMG1/ANM1 bytes. It is serialized;
+/// The callback returns allocator-owned IMG1/ANM2 bytes. It is serialized;
 /// the platform adapter owns isolation, cancellation and temporary files.
 pub const NativeDecoder = struct {
     context: *anyopaque,
@@ -1400,13 +1457,7 @@ fn convertBlobsToClassic(
                 for (frames) |*frame| frame.deinit(allocator);
                 allocator.free(frames);
             }
-            const atlas = try buildFrameSequenceAtlas(allocator, frames);
-            defer allocator.free(atlas);
-            const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
-            defer allocator.free(webp);
-            const meta = try formatClassicMetadata(allocator, source_id, source_id, "从 APNG 动图导入转换");
-            defer allocator.free(meta);
-            try writeClassicStage(io, scratch, meta, webp);
+            try writeTimedAnimation(io, allocator, scratch, source_id, frames, "从 APNG 动图导入转换");
             return .apng;
         }
     }
@@ -1451,13 +1502,7 @@ fn convertBlobsToClassic(
                 for (frames) |*f| f.deinit(allocator);
                 allocator.free(frames);
             }
-            const atlas = try buildFrameSequenceAtlas(allocator, frames);
-            defer allocator.free(atlas);
-            const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
-            defer allocator.free(webp);
-            const meta = try formatClassicMetadata(allocator, source_id, source_id, "从 GIF 动图导入转换");
-            defer allocator.free(meta);
-            try writeClassicStage(io, scratch, meta, webp);
+            try writeTimedAnimation(io, allocator, scratch, source_id, frames, "从 GIF 动图导入转换");
             return .gif;
         }
     }
@@ -1858,6 +1903,8 @@ test "GIF89a animated decoder extracts multi-frame RGBA and builds valid Classic
         std.testing.allocator.free(frames);
     }
     try std.testing.expectEqual(@as(usize, 2), frames.len);
+    try std.testing.expectEqual(@as(u32, 1), frames[0].plays);
+    try std.testing.expectEqual(@as(u32, 100), frames[0].duration_ms);
     for (0..4) |px| {
         try std.testing.expectEqual(@as(u8, 255), frames[0].pixels[px * 4 + 0]); // red R
         try std.testing.expectEqual(@as(u8, 0), frames[0].pixels[px * 4 + 2]); // red B

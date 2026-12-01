@@ -21,8 +21,9 @@ def main():
         result = subprocess.run([str(exe), "--import-webp", str(image)],
                                 capture_output=True, timeout=30)
         assert result.returncode == 0, result.stderr
-        assert result.stdout[:16] == struct.pack("<4sIII", b"ANM1", 4, 2, 2), result.stdout[:16]
-        assert result.stdout[16:] == bytes([255, 0, 0, 255]) * 8 + bytes([0, 0, 255, 255]) * 8
+        assert result.stdout[:20] == struct.pack("<4sIIII", b"ANM2", 4, 2, 2, 0), result.stdout[:20]
+        assert result.stdout[20:] == (struct.pack("<I", 100) + bytes([255, 0, 0, 255]) * 8
+                                      + struct.pack("<I", 200) + bytes([0, 0, 255, 255]) * 8)
         still = subprocess.run([str(exe), "--import-webp-still", str(image)],
                                capture_output=True, timeout=30)
         assert still.returncode != 0 and not still.stdout

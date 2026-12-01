@@ -16,7 +16,7 @@ const Sample = extern struct {
     wait_ms: u32,
 };
 
-const SampleFn = *const fn (u32, u32, u64, c_int, *Sample) callconv(.c) c_int;
+const SampleFn = *const fn (u32, u32, u64, c_int, *const assets.imported_timeline.Timeline, *Sample) callconv(.c) c_int;
 const ValidateFn = *const fn (u32, [*]const u8, usize) callconv(.c) c_int;
 
 const ActivitySampleFn = *const fn (u32, u32, u64, *Sample) callconv(.c) c_int;
@@ -60,8 +60,14 @@ fn layoutFor(version: u32) ?assets.Layout {
     };
 }
 
-fn sampleFrame(version: u32, reaction: u32, elapsed: u64, reduced: c_int, output: *Sample) callconv(.c) c_int {
+fn sampleFrame(version: u32, reaction: u32, elapsed: u64, reduced: c_int, track: *const assets.imported_timeline.Timeline, output: *Sample) callconv(.c) c_int {
     const layout = layoutFor(version) orelse return 1;
+    if (track.count != 0) {
+        if (layout != .v1 or track.count > assets.imported_timeline.max_frames) return 1;
+        const point = track.sample(elapsed, reduced != 0);
+        output.* = .{ .row = point.index / assets.columns, .column = point.index % assets.columns, .wait_ms = point.wait_ms };
+        return 0;
+    }
     // Explicit C wire codes; never depend on Zig enum ordinal layout.
     const state: animation.State = switch (reaction) {
         0 => .idle,

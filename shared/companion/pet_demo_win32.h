@@ -23,7 +23,9 @@ static inline void pet_free(const pet_memory *memory, uint8_t *ptr, size_t bytes
 typedef struct {
     uint32_t row, column, wait_ms;
 } pet_demo_sample;
-typedef int (*pet_demo_sample_fn)(uint32_t, uint32_t, uint64_t, int, pet_demo_sample *);
+typedef struct { uint32_t count, plays, ends_ms[64]; } pet_import_timeline;
+_Static_assert(sizeof(pet_import_timeline) == 264, "imported timeline ABI");
+typedef int (*pet_demo_sample_fn)(uint32_t, uint32_t, uint64_t, int, const pet_import_timeline *, pet_demo_sample *);
 typedef int (*pet_demo_validate_fn)(uint32_t, const uint8_t *, size_t);
 
 /* Explicit local file only. No automatic codec installation or discovery.
@@ -63,11 +65,12 @@ typedef struct {
     char pet_id[65], outfit_ids[PET_PACKAGE_MAX][33], activity_ids[PET_PACKAGE_MAX][33];
     float gaze_x, gaze_y;
     uint8_t display_name[321], description[2001];
+    pet_import_timeline timeline;
 } pet_package_meta;
 _Static_assert(sizeof(pet_package_rep) == 88, "package representation ABI");
 _Static_assert(sizeof(pet_package_item) == 1660, "package item ABI");
 _Static_assert(sizeof(pet_schedule_rule) == 28, "schedule rule ABI");
-_Static_assert(sizeof(pet_package_meta) == 34784, "package metadata ABI");
+_Static_assert(sizeof(pet_package_meta) == 35048, "package metadata ABI");
 typedef uint32_t (*pet_schedule_fn)(const pet_package_meta *, uint32_t, uint32_t, uint32_t, uint32_t);
 typedef int (*pet_package_parse_fn)(const pet_memory *, const uint8_t *, size_t,
     const uint8_t *, size_t, pet_package_meta *);

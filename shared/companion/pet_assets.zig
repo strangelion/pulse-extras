@@ -32,6 +32,8 @@ pub const Layout = enum {
     }
 };
 
+pub const imported_timeline = @import("pet_timeline.zig");
+
 pub const GazeAnchor = struct { x: f64 = 0.5, y: f64 = 1 };
 
 pub const Metadata = struct {
@@ -43,6 +45,7 @@ pub const Metadata = struct {
     activities: activities.Catalog = .{},
     wardrobe: wardrobe.Wardrobe = .{},
     gaze_anchor: GazeAnchor = .{},
+    timeline: imported_timeline.Timeline = .{},
 };
 
 fn normalized(value: std.json.Value) error{InvalidMetadata}!f64 {
@@ -124,14 +127,19 @@ pub fn parseMetadata(allocator: std.mem.Allocator, input: []const u8, expected_i
             std.mem.eql(u8, key, "description") or std.mem.eql(u8, key, "spritesheetPath") or
             std.mem.eql(u8, key, "spriteVersionNumber") or std.mem.eql(u8, key, "activities") or
             std.mem.eql(u8, key, "wardrobe") or std.mem.eql(u8, key, "gazeAnchor") or
-            std.mem.eql(u8, key, "category") or std.mem.eql(u8, key, "subcategory")) continue;
+            std.mem.eql(u8, key, "category") or std.mem.eql(u8, key, "subcategory") or
+            std.mem.eql(u8, key, "companionTimeline")) continue;
         return error.UnsupportedFormat;
     }
     const clothes = wardrobe.parse(object.get("wardrobe")) catch return error.InvalidMetadata;
     var outfit_ids: [wardrobe.max_outfits]activities.Id = undefined;
     const catalog = activities.parse(object.get("activities"), clothes.copyIds(&outfit_ids)) catch return error.InvalidMetadata;
     const anchor = if (object.get("gazeAnchor")) |value| try parseGazeAnchor(value) else GazeAnchor{};
-    var result: Metadata = .{ .layout = layout, .activities = catalog, .wardrobe = clothes, .gaze_anchor = anchor };
+    const track = if (object.get("companionTimeline")) |value| blk: {
+        if (layout != .v1 or clothes.count != 0 or catalog.count != 0) return error.UnsupportedFormat;
+        break :blk try imported_timeline.Timeline.parse(value);
+    } else imported_timeline.Timeline{};
+    var result: Metadata = .{ .layout = layout, .activities = catalog, .wardrobe = clothes, .gaze_anchor = anchor, .timeline = track };
     if (name.len > result.display_name.len) return error.InvalidMetadata;
     @memcpy(result.display_name[0..name.len], name);
     result.display_name_len = name.len;
@@ -256,6 +264,15 @@ test "market classification metadata is inert for Classic V1 and V2" {
     try t.expectEqual(Layout.v1, v1.layout);
     try t.expectError(error.UnsupportedFormat, parseMetadata(t.allocator, "{\"id\":\"a\",\"displayName\":\"A\",\"description\":\"A\",\"spritesheetPath\":\"spritesheet.svg\",\"category\":\"western\"}", "a"));
     try t.expectError(error.UnsupportedFormat, parseMetadata(t.allocator, "{\"id\":\"a\",\"displayName\":\"A\",\"description\":\"A\",\"spritesheetPath\":\"spritesheet.webp\",\"motion\":{}}", "a"));
+}
+
+test "imported timeline is validated and V1-only" {
+    const prefix = "{\"id\":\"a\",\"displayName\":\"A\",\"description\":\"A\",\"spritesheetPath\":\"spritesheet.webp\",";
+    const meta = try parseMetadata(t.allocator, prefix ++ "\"companionTimeline\":{\"plays\":2,\"durationsMs\":[50,200]}}", "a");
+    try t.expectEqual(@as(u32, 2), meta.timeline.count);
+    try t.expectEqual(@as(u32, 250), meta.timeline.ends_ms[1]);
+    try t.expectError(error.InvalidMetadata, parseMetadata(t.allocator, prefix ++ "\"companionTimeline\":{\"plays\":0,\"durationsMs\":[0]}}", "a"));
+    try t.expectError(error.UnsupportedFormat, parseMetadata(t.allocator, prefix ++ "\"spriteVersionNumber\":2,\"companionTimeline\":{\"plays\":0,\"durationsMs\":[50]}}", "a"));
 }
 
 test "metadata rejects mismatches unsupported formats and duplicate keys" {
