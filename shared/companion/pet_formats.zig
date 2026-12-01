@@ -7,6 +7,7 @@ const std = @import("std");
 const assets = @import("pet_assets.zig");
 const inventory = @import("pet_inventory.zig");
 const timeline = @import("pet_timeline.zig");
+const vpet = @import("pet_vpet.zig");
 
 pub const max_source_bytes: usize = 64 * 1024 * 1024;
 pub const max_image_bytes: usize = 16 * 1024 * 1024;
@@ -46,6 +47,7 @@ pub const Image = struct {
 
 pub const FormatKind = enum {
     shimeji,
+    vpet_sequence,
     gif,
     apng,
     webp_atlas,
@@ -1102,6 +1104,13 @@ fn writeTimedAnimation(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io
     for (frames, 0..) |*frame, i| {
         blitCell(atlas, @intCast(i % assets.columns), @intCast(i / assets.columns), frame, 0);
     }
+    var durations: [max_frames]u32 = undefined;
+    for (frames, 0..) |frame, i| durations[i] = frame.duration_ms;
+    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..frames.len], frames[0].plays, description);
+}
+
+fn writeTimedAtlas(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io.Dir, source_id: []const u8, atlas: []const u8, durations: []const u32, plays: u32, description: []const u8) !void {
+    if (durations.len == 0 or durations.len > max_frames) return error.ResourceLimit;
     const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
     defer allocator.free(webp);
     const meta = try formatClassicMetadata(allocator, source_id, source_id, description);
@@ -1110,10 +1119,10 @@ fn writeTimedAnimation(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io
     defer json.deinit(allocator);
     try json.appendSlice(allocator, meta[0 .. meta.len - 1]);
     var number: [64]u8 = undefined;
-    try json.appendSlice(allocator, try std.fmt.bufPrint(&number, ",\"companionTimeline\":{{\"plays\":{d},\"durationsMs\":[", .{frames[0].plays}));
-    for (frames, 0..) |frame, i| {
+    try json.appendSlice(allocator, try std.fmt.bufPrint(&number, ",\"companionTimeline\":{{\"plays\":{d},\"durationsMs\":[", .{plays}));
+    for (durations, 0..) |duration, i| {
         if (i != 0) try json.append(allocator, ',');
-        try json.appendSlice(allocator, try std.fmt.bufPrint(&number, "{d}", .{clampDelay(frame.duration_ms)}));
+        try json.appendSlice(allocator, try std.fmt.bufPrint(&number, "{d}", .{clampDelay(duration)}));
     }
     try json.appendSlice(allocator, "]}}");
     try writeClassicStage(io, scratch, json.items, webp);
@@ -1418,6 +1427,75 @@ const NamedBlob = struct {
     bytes: []u8,
 };
 
+// Decode one source frame at a time directly into the final atlas.
+// This avoids retaining N full-resolution RGBA images for VPet sequences.
+const VpetEntry = struct {
+    blob: usize,
+    frame: vpet.Frame,
+
+    fn less(_: void, a: VpetEntry, b: VpetEntry) bool {
+        return a.frame.index < b.frame.index;
+    }
+};
+
+fn vpetOrder(blobs: []const NamedBlob, out: []VpetEntry) !bool {
+    if (blobs.len == 0) return false;
+    const first = vpet.parse(blobs[0].name) orelse return false;
+    // Do not mistake generic mixed-image imports for a VPet sequence.
+    for (blobs) |blob| if (vpet.parse(blob.name) == null) return false;
+    if (blobs.len > out.len) return error.ResourceLimit;
+    for (blobs, 0..) |blob, i| {
+        const frame = vpet.parse(blob.name).?;
+        if (!std.mem.eql(u8, first.group, frame.group)) return error.UnsupportedFormat;
+        out[i] = .{ .blob = i, .frame = frame };
+    }
+    std.mem.sort(VpetEntry, out[0..blobs.len], {}, VpetEntry.less);
+    const start = out[0].frame.index;
+    if (start > 1) return error.InvalidFormat;
+    for (out[0..blobs.len], 0..) |entry, i| {
+        if (entry.frame.index != start + @as(u32, @intCast(i))) return error.InvalidFormat;
+    }
+    return true;
+}
+
+fn convertVpetSequence(io: std.Io, allocator: std.mem.Allocator, scratch: std.Io.Dir, source_id: []const u8, blobs: []const NamedBlob) !bool {
+    var order: [max_frames]VpetEntry = undefined;
+    if (!try vpetOrder(blobs, &order)) return false;
+    const atlas = try allocator.alloc(u8, @as(usize, atlas_w) * atlas_h * 4);
+    defer allocator.free(atlas);
+    @memset(atlas, 0);
+    var durations: [max_frames]u32 = undefined;
+    for (order[0..blobs.len], 0..) |entry, i| {
+        const blob = blobs[entry.blob];
+        if (hasApngControl(blob.bytes)) return error.UnsupportedFormat;
+        var frame = try decodePng(allocator, blob.bytes);
+        defer frame.deinit(allocator);
+        blitCell(atlas, @intCast(i % assets.columns), @intCast(i / assets.columns), &frame, 0);
+        durations[i] = entry.frame.duration_ms;
+    }
+    try writeTimedAtlas(io, allocator, scratch, source_id, atlas, durations[0..blobs.len], 0, "从 VPet PNG 动画序列导入");
+    return true;
+}
+
+test "VPet sequence ordering rejects duplicates gaps and mixed groups" {
+    var blobs = [_]NamedBlob{
+        .{ .name = @constCast("Default/Nomal/1/_002_250.png"), .bytes = &.{} },
+        .{ .name = @constCast("Default/Nomal/1/_000_125.png"), .bytes = &.{} },
+        .{ .name = @constCast("Default/Nomal/1/_001_75.png"), .bytes = &.{} },
+    };
+    var order: [max_frames]VpetEntry = undefined;
+    try std.testing.expect(try vpetOrder(&blobs, &order));
+    try std.testing.expectEqual(@as(usize, 1), order[0].blob);
+    try std.testing.expectEqual(@as(u32, 75), order[1].frame.duration_ms);
+    try std.testing.expectEqual(@as(u32, 250), order[2].frame.duration_ms);
+    blobs[0].name = @constCast("Default/Nomal/1/_003_250.png");
+    try std.testing.expectError(error.InvalidFormat, vpetOrder(&blobs, &order));
+    blobs[0].name = @constCast("Default/Nomal/1/_001_250.png");
+    try std.testing.expectError(error.InvalidFormat, vpetOrder(&blobs, &order));
+    blobs[0].name = @constCast("Default/Happy/1/_002_250.png");
+    try std.testing.expectError(error.UnsupportedFormat, vpetOrder(&blobs, &order));
+}
+
 fn convertBlobsToClassic(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -1427,6 +1505,8 @@ fn convertBlobsToClassic(
     native: ?NativeDecoder,
 ) !FormatKind {
     if (!inventory.validSource(source_id) or blobs.len == 0) return error.InvalidFormat;
+
+    if (try convertVpetSequence(io, allocator, scratch, source_id, blobs)) return .vpet_sequence;
 
     // A standalone Classic V1 WebP atlas already is the canonical encoded
     // asset. Preserve its bytes instead of decoding and re-encoding it.
@@ -1765,8 +1845,28 @@ pub fn convertDirectoryWithDecoder(
     }
 
     var total_read: usize = 0;
+    if (try collectDefaultVpet(io, allocator, source_dir, &blobs, &total_read)) {
+        if (!try convertVpetSequence(io, allocator, scratch, source_id, blobs.items)) return error.UnsupportedFormat;
+        return .vpet_sequence;
+    }
     try collectDirImages(io, allocator, source_dir, "", 0, &blobs, &total_read);
     return convertBlobsToClassic(io, allocator, scratch, source_id, blobs.items, native);
+}
+
+// Recognize the common character-root layout without scanning every
+// animation or following a reparse point through intermediate folders.
+fn collectDefaultVpet(io: std.Io, allocator: std.mem.Allocator, source_dir: std.Io.Dir, blobs: *std.ArrayListUnmanaged(NamedBlob), total_read: *usize) !bool {
+    const defaults = source_dir.openDir(io, "Default", .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    defer defaults.close(io);
+    const normal = defaults.openDir(io, "Nomal", .{ .follow_symlinks = false }) catch return error.UnsupportedFormat;
+    defer normal.close(io);
+    const variant = normal.openDir(io, "1", .{ .iterate = true, .follow_symlinks = false }) catch return error.UnsupportedFormat;
+    defer variant.close(io);
+    try collectDirImages(io, allocator, variant, "Default/Nomal/1", 2, blobs, total_read);
+    return true;
 }
 
 fn collectDirImages(

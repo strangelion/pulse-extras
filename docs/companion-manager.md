@@ -52,6 +52,7 @@ separate from the slug.
 | Source | Current implementation boundary |
 | --- | --- |
 | OpenPets Classic V1/V2 directory or supported native ZIP | Existing validated package route; native V2 wardrobe/activity metadata is preserved where supported. |
+| VPet-style timed PNG sequence (selected folder or ZIP) | Recognizes one contiguous `<prefix>_<index:D3>_<milliseconds>.png` sequence, including empty prefix; preserves frame duration and loops it using Companion timeline. Character-root folder containing `Default/Nomal/1` can import that default variant without scanning other actions. Other VPet modes/actions and LPS behavior are not imported. |
 | Shimeji image set (directory or ZIP) | Recognizes numbered shimeji1.png–shimeji46.png / shime1.png–shime46.png; maps available poses onto Classic V1. No Java application, XML action interpreter or original Shimeji behavior engine is executed. |
 | Animated GIF (file, directory or ZIP) | Bounded frame decoding and mapping to Classic V1 animation rows; original GIF timing/behavior is not a guaranteed exact reproduction. |
 | APNG (file, directory or ZIP) | Bounded animation-frame conversion to Classic V1, detected by acTL as well as .apng; supports frame rectangles, SOURCE/OVER blending and NONE/BACKGROUND/PREVIOUS disposal. Frame delays and play counts are retained in Companion-owned timeline metadata, within the documented limits. |
@@ -78,6 +79,8 @@ this is not a total process memory ceiling (encoded inputs, atlas, temporary
 decode buffers and metadata also occupy memory). Deflate windows use bounded
 heap storage and allocation/resource failures propagate instead of silently
 retrying a different format.
+VPet sequence conversion writes one decoded PNG at a time into sequential atlas cells and releases it immediately; encoded inputs and the final atlas remain bounded by the existing budgets. Select a single action folder or ZIP, not the entire game mod/archive. Multiple timed groups, gaps and duplicate frame numbers are rejected; frame numbers start at zero or one. No VPet executables, .NET runtime, LPS scripts or third-party artwork are bundled. Naming/layout references: https://github.com/LorisYounger/VPet/blob/main/VPet-Simulator.Core/Graph/PNGAnimation.cs and https://github.com/LorisYounger/VPet/blob/main/VPet-Simulator.Tool/Program.cs.
+
 PNG inflate now streams into two scanline buffers rather than allocating a full inflated image; the RGBA output and existing dimension limits remain. APNG reuses the PNG decoder, with a bounded canvas and rectangle-only PREVIOUS backup.
 
 A standalone static 1536×1872 Classic V1 WebP atlas (including a single-image directory/ZIP conversion) can be staged byte-for-byte after strict RIFF/header preflight and the normal package admission path. This does not validate every compressed pixel or support arbitrary-sized or animated WebP. GIF PREVIOUS disposal now allocates and restores only the changed rectangle, and other disposal modes allocate no backup.
