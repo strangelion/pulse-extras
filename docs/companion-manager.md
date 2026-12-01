@@ -669,3 +669,7 @@ The service exits normally when the last managed pet is reaped or its group clos
 ### Shared GPU batch and atlas V2
 
 The broker uses one compute-only scene plus seven independently budgeted exported output textures (one scene + seven outputs fits the existing eight-client device limit). Up to four ready sprites are packed into a compact dispatch extent; individual output crops are transferred on the same queue into private textures. The output buffer is not reused until every GPU copy fence retires; remote consumer acknowledgement is independent and never pins the batch atlas/output. An eight-cell bounded exact-byte LRU cache is shared across all pets and pins entries referenced by the current dispatch. Capacity is not a 100-pet performance claim: overflow retains independent Vulkan. The existing 64 MiB group budget and 128 MiB process limit remain unchanged. Shutdown telemetry records actual dispatch/sprite/cache counts; physical GPU performance and packaged-host verification remain required.
+
+### Native group ABI compatibility
+
+Broker ownership is private to the native supervisor's existing single-active-group worker; it must not extend the caller-allocated `pet_supervisor_group` v2 ABI layout. The existing Zig adapter's exact storage-size check remains mandatory in both CPU-only and broker-enabled builds. Closing or reaping the last child closes the private broker and resets its admission latch. The native group integration fixture must still open two approved hidden helpers under its original two-child budget.

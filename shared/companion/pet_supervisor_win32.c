@@ -17,6 +17,13 @@
 /* 0 = none, 1 = legacy singleton, 2 = group. Group identity is worker-owned. */
 static LONG live_owner = 0;
 static pet_supervisor_group *active_group = NULL;
+#ifdef PULSE_PET_BROKER
+/* Exactly one active group is admitted by live_owner. Keep private broker
+ * state with that native owner, not in caller-allocated v2 ABI storage.
+ * The same serialized group worker owns all access and cleanup. */
+static pet_render_host *render_host = NULL;
+static BOOL render_attempted = FALSE;
+#endif
 
 static void release_child(pet_supervisor *owner) {
     if (!owner || !owner->job) return;
@@ -234,11 +241,11 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
 #ifdef PULSE_PET_BROKER
     if(group&&image_sha&&!options->smoke){
         SIZE_T per=group->capture_crashes?2*PET_CHILD_COMMIT_LIMIT:PET_CHILD_COMMIT_LIMIT;
-        if(!group->render_attempted&&group->count<=(group->commit_budget-PET_CHILD_COMMIT_LIMIT)/per){
-            group->render_attempted=TRUE;
-            group->render_host=pet_render_host_open(approved_exe,env,cwd);
+        if(!render_attempted&&group->count<=(group->commit_budget-PET_CHILD_COMMIT_LIMIT)/per){
+            render_attempted=TRUE;
+            render_host=pet_render_host_open(approved_exe,env,cwd);
         }
-        if(pet_render_host_offer(group->render_host,&render_offer,options->scale)){
+        if(pet_render_host_offer(render_host,&render_offer,options->scale)){
             inherited[4]=render_offer.inherit[0];inherited[5]=render_offer.inherit[1];
             inherited_count=6;
         }
@@ -489,7 +496,10 @@ pet_child_result pet_group_admission(const pet_supervisor_group *group,
     if (group->count >= group->limit) return PET_CHILD_COUNT_LIMIT;
     if (group->count >= PET_GROUP_MAX) return PET_CHILD_STORAGE_LIMIT;
     SIZE_T per_instance = group->capture_crashes ? 2 * PET_CHILD_COMMIT_LIMIT : PET_CHILD_COMMIT_LIMIT;
-    SIZE_T available=group->commit_budget-(group->render_host?PET_CHILD_COMMIT_LIMIT:0);
+    SIZE_T available=group->commit_budget;
+#ifdef PULSE_PET_BROKER
+    if(render_host)available-=PET_CHILD_COMMIT_LIMIT;
+#endif
     if (group->count >= available / per_instance) return PET_CHILD_BUDGET_LIMIT;
     /* This is a conservative launch guard, not a reservation or guarantee.
      * Other processes can change available memory immediately afterward. */
@@ -663,9 +673,9 @@ pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD 
     *slot = (pet_group_slot){0};
     --group->count;
 #ifdef PULSE_PET_BROKER
-    if(!group->count&&group->render_host){
-        pet_render_host_close(&group->render_host);
-        group->render_attempted=FALSE;
+    if(!group->count){
+        pet_render_host_close(&render_host);
+        render_attempted=FALSE;
     }
 #endif
     return PET_CHILD_OK;
@@ -675,7 +685,8 @@ pet_child_result pet_group_close(pet_supervisor_group *group) {
     if (!group || group != active_group) return PET_CHILD_INVALID;
     if (group->count) return PET_CHILD_BUSY;
 #ifdef PULSE_PET_BROKER
-    pet_render_host_close(&group->render_host);
+    pet_render_host_close(&render_host);
+    render_attempted=FALSE;
 #endif
     active_group = NULL;
     memset(group, 0, sizeof(*group));

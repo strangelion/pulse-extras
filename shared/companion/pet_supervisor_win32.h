@@ -80,8 +80,6 @@ typedef struct {
     pet_crash_monitor monitors[PET_GROUP_MAX];
     BOOL capture_crashes;
     uint32_t dumps_saved, dumps_failed;
-    struct pet_render_host *render_host;
-    BOOL render_attempted;
 } pet_supervisor_group;
 
 /* Default off. Enable only before any launches; independently bounded
