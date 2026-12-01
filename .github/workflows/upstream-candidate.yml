@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       request:
-        description: 'Test package selection, e.g. share=0.1.0-rc.1 or all=0.0.0-upstream'
+        description: 'Products: companion, share, vcs, smart-shelf, or all. Example: smart-shelf=1.0.0-beta.1'
         type: string
         required: false
         default: all=0.0.0-upstream
@@ -25,8 +25,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: upstream-candidate-${{ github.ref }}
-  cancel-in-progress: true
+  # Manual packages are independent; a new product request must not cancel an older one.
+  # SDK PR checks retain superseded-commit cancellation.
+  group: upstream-candidate-${{ github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   # Parse the same request as the packager; build shaders only when selected.

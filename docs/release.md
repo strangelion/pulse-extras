@@ -425,7 +425,7 @@ release workflow remains main-only and stable promotion still requires
 exact accepted artifact evidence.
 
 The workflow filename remains upstream-candidate.yml for existing links and SDK automation.
-For a manually requested test package, run_regression defaults to false (package-only).
+For a manually requested test package, run_regression defaults to false (package-only). Use `smart-shelf=1.0.0-beta.1` for Smart Shelf alone, or comma-separated product selections such as `smart-shelf=1.0.0-beta.1,companion=1.0.0-beta.1`. Each manual run has its own concurrency group and does not cancel another manual package on the same branch. SDK pull-request validation still cancels superseded runs. These packages are unsigned and never publish.
 Enable it when a full regression is required. SDK update dispatches explicitly enable
 full regression, and SDK pull requests always run full regression. A failed requested
 regression blocks packaging. All packages still undergo official format verification

@@ -296,6 +296,8 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
         ATLAS_W,ATLAS_H,BATCH_LIMIT,pulse_lens_spv,sizeof(pulse_lens_spv))==VK_SUCCESS;
     InterlockedExchange(&control->availability,ready?PET_RENDER_IDLE:PET_RENDER_FAILED);
     unsigned cursor=0;
+    uint64_t metrics_at=0;
+    BOOL metrics_published=FALSE;
     for(;;){
         batch_poll(batch,slots);
         HANDLE waits[PET_RENDER_SLOTS+1]={wake};DWORD nwait=1,delay=batch->phase?8u:INFINITE;
@@ -370,22 +372,26 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 if(pet_render_read(&control->slots[i].state)==PET_RENDER_REGISTERED)++remaining;
             if(!remaining&&!batch->phase)break;
         }
-        unsigned active_slots=0,paused_slots=0,light_slots=0;
-        for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
-            BrokerSlot *s=&slots[i];
-            if(!s->box||s->failed)continue;
-            if(s->output.group){++active_slots;if(s->chain.owner)++light_slots;}
-            else if(pet_render_read(&s->box->state)==PET_RENDER_PAUSED)++paused_slots;
+        uint64_t now=GetTickCount64();
+        if(pet_render_metrics_due(now,metrics_at,metrics_published,delay)){
+            unsigned active_slots=0,paused_slots=0,light_slots=0;
+            for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+                BrokerSlot *s=&slots[i];
+                if(!s->box||s->failed)continue;
+                if(s->output.group){++active_slots;if(s->chain.owner)++light_slots;}
+                else if(pet_render_read(&s->box->state)==PET_RENDER_PAUSED)++paused_slots;
+            }
+            InterlockedExchange64(&control->gpu_reserved_bytes,(LONG64)group.reserved);
+            InterlockedExchange(&control->active_slots,(LONG)active_slots);
+            InterlockedExchange(&control->paused_slots,(LONG)paused_slots);
+            InterlockedExchange(&control->light_slots,(LONG)light_slots);
+            InterlockedExchange(&control->metrics_ready,ready?1:0);
+            InterlockedExchange64(&control->dispatches,(LONG64)batch->dispatches);
+            InterlockedExchange64(&control->sprites,(LONG64)batch->sprites);
+            InterlockedExchange64(&control->hits,(LONG64)batch->hits);
+            InterlockedExchange64(&control->uploads,(LONG64)batch->uploads);
+            metrics_at=now;metrics_published=TRUE;
         }
-        InterlockedExchange64(&control->gpu_reserved_bytes,(LONG64)group.reserved);
-        InterlockedExchange(&control->active_slots,(LONG)active_slots);
-        InterlockedExchange(&control->paused_slots,(LONG)paused_slots);
-        InterlockedExchange(&control->light_slots,(LONG)light_slots);
-        InterlockedExchange(&control->metrics_ready,ready?1:0);
-        InterlockedExchange64(&control->dispatches,(LONG64)batch->dispatches);
-        InterlockedExchange64(&control->sprites,(LONG64)batch->sprites);
-        InterlockedExchange64(&control->hits,(LONG64)batch->hits);
-        InterlockedExchange64(&control->uploads,(LONG64)batch->uploads);
         if(WaitForMultipleObjects(nwait,waits,FALSE,delay)==WAIT_FAILED)ExitProcess(2);
     }
     fprintf(stderr,"Companion broker: dispatches=%llu sprites=%llu cache-hits=%llu uploads=%llu\n",

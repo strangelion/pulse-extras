@@ -53,6 +53,12 @@ static inline BOOL pet_render_size(unsigned w,unsigned h){
 static inline uint64_t pet_render_slot_bit(unsigned slot){
     return slot<PET_RENDER_SLOTS?UINT64_C(1)<<slot:0;
 }
+/* Diagnostics are sampled by the manager, not consumed by the render
+ * protocol. Publish at most once per 100 ms while busy; flush before an
+ * unbounded wait so the final idle snapshot cannot remain stale. */
+static inline BOOL pet_render_metrics_due(uint64_t now,uint64_t last,BOOL published,DWORD wait_ms){
+    return !published||now<last||now-last>=100u||wait_ms==INFINITE;
+}
 /* Advance only on successful submission, past the final selected slot.
  * Wakeups, fence polls and empty batches do not consume a turn. */
 static inline unsigned pet_render_next_cursor(unsigned last){

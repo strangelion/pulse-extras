@@ -135,6 +135,11 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    CHECK(pet_render_metrics_due(0,0,FALSE,8));
+    CHECK(!pet_render_metrics_due(99,0,TRUE,8));
+    CHECK(pet_render_metrics_due(100,0,TRUE,8));
+    CHECK(pet_render_metrics_due(5,0,TRUE,INFINITE));
+    CHECK(pet_render_metrics_due(0,100,TRUE,8));
     CHECK(pet_render_slot_bit(0)==UINT64_C(1));
     CHECK(pet_render_slot_bit(62)==(UINT64_C(1)<<62));
     CHECK(!pet_render_slot_bit(63)&&!pet_render_slot_bit(64));
