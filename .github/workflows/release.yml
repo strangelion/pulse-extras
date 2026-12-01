@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       request:
-        description: 'Build: smart-shelf=1.0.0-beta.1,share=1.0.0-beta.1 | Stable: run=123456,host=1.0.62'
+        description: 'Build: product=version | Stable: run=123456,host=1.0.62 | Market retry/migration: companion=1.0.0'
         required: true
         type: string
       mode:
-        description: 'Signed candidate, preview or stable publication'
+        description: 'Signed candidate, preview, stable publication or market maintenance'
         required: true
         default: dry-run
         type: choice
@@ -18,6 +18,8 @@ on:
           - publish-preview
           - draft-stable
           - publish-stable
+          - market-prepare
+          - market-migrate-legacy
       acceptance_confirmed:
         description: 'Stable only: I verified exact candidate SHA256 and completed applicable installed acceptance checks'
         required: false
@@ -272,6 +274,8 @@ jobs:
 
   publish-stable:
     needs: prepare-stable
+    outputs:
+      market_request: ${{ steps.publish.outputs.market_request }}
     environment: stable-release
     runs-on: windows-latest
     timeout-minutes: 15
@@ -304,6 +308,85 @@ jobs:
           name: stable-signature-sidecars
           path: .local/stable-signatures
       - name: Reverify public signatures and promote without rebuilding
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/stable_release.py publish
+
+  market-prepare:
+    needs: publish-stable
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.mode == 'market-prepare' || (inputs.mode == 'publish-stable' && needs.publish-stable.result == 'success')) }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v6
+        with:
+          repository: jimmgreen/pulse-extensions
+          ref: b99f0ee83eb187930589113df6d5973e0b8fef60
+          path: .local/market-registry
+          persist-credentials: false
+      - name: Checkout current public registry metadata
+        uses: actions/checkout@v6
+        with:
+          repository: jimmgreen/pulse-extensions
+          ref: main
+          path: .local/market-registry-data
+          persist-credentials: false
+      - name: Generate and validate public catalog files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKET_REQUEST: ${{ inputs.mode == 'publish-stable' && needs.publish-stable.outputs.market_request || inputs.request }}
+        run: python scripts/market_submission.py --mode prepare --registry .local/market-registry --registry-data .local/market-registry-data --out .local/market-submission
+      - uses: actions/upload-artifact@v6
+        with:
+          name: market-submission
+          path: .local/market-submission/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  market-migrate-legacy:
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'market-migrate-legacy'
+    environment: stable-release
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v6
+        with:
+          repository: jimmgreen/pulse-extensions
+          ref: b99f0ee83eb187930589113df6d5973e0b8fef60
+          path: .local/market-registry
+          persist-credentials: false
+      - name: Checkout current public registry metadata
+        uses: actions/checkout@v6
+        with:
+          repository: jimmgreen/pulse-extensions
+          ref: main
+          path: .local/market-registry-data
+          persist-credentials: false
+      - name: Preserve exact legacy assets and validate market files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKET_REQUEST: ${{ inputs.request }}
+        run: python scripts/market_submission.py --mode migrate-legacy --registry .local/market-registry --registry-data .local/market-registry-data --out .local/market-submission
+      - uses: actions/upload-artifact@v6
+        with:
+          name: market-submission
+          path: .local/market-submission/
+          include-hidden-files: true
+          if-no-files-found: error

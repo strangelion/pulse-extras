@@ -39,14 +39,12 @@ LABELS = {
 }
 
 
-def selection(request):
+def selections(request):
     items = release.plan(request, "dry-run")
-    if len(items) != 1:
-        raise ValueError("select exactly one stable product")
-    item = items[0]
-    if item["product"] not in LABELS or not re.fullmatch(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})", item["version"]):
-        raise ValueError("market requires a reviewed product and numeric MAJOR.MINOR.PATCH")
-    return item
+    for item in items:
+        if item["product"] not in LABELS or not re.fullmatch(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})", item["version"]):
+            raise ValueError("market requires a reviewed product and numeric MAJOR.MINOR.PATCH")
+    return items
 
 
 def get_release(repo, tag):
@@ -179,7 +177,8 @@ def validate_local(registry, directory, publisher, extension):
     extensions = catalog.load_extensions(publishers)
     registered = next(x for x in extensions if x["id"] == extension["id"])
     version = extension["versions"][0]
-    assert registered["publisher"] == publisher["id"]
+    if registered["publisher"] != publisher["id"]:
+        raise ValueError("registered publisher differs")
     assets = {version[k]["url"]: directory / version[k]["url"].rsplit("/", 1)[-1]
               for k in ("package", "signature")}
     def local_fetch(url, limit):
@@ -190,23 +189,28 @@ def validate_local(registry, directory, publisher, extension):
         catalog.check_download(registered, version, publishers)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", required=True, choices=["prepare", "migrate-legacy"])
-    parser.add_argument("--registry", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
-    release.source_revision()
-    repo = release.repository()
-    if json.loads(release.capture("gh", "api", f"repos/{repo}"))["private"]:
-        raise ValueError("public source repository required")
-    item = selection(os.environ["MARKET_REQUEST"])
+def sync_registry_data(registry, data):
+    # Use reviewed executable tools, but current official JSON history.
+    for name, pattern in (("publishers", "*.json"), ("extensions", "*/extension.json")):
+        target = registry / name
+        source = data / name
+        if not source.is_dir() or source.is_symlink():
+            raise ValueError("missing current registry metadata")
+        shutil.rmtree(target)
+        target.mkdir()
+        for path in sorted(source.glob(pattern)):
+            common.regular_file(path, 1024 * 1024)
+            dest = target / path.relative_to(source)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, dest)
+
+
+def prepare_one(item, repo, registry, out, migrating):
     tag = item["tag"]
     legacy = f"{item['product']}/v{item['version']}"
-    migrating = args.mode == "migrate-legacy"
     entry = get_release(repo, legacy if migrating else tag)
     revision = source_commit(entry["tag_name"])
-    work = ROOT / ".local/market-download"
+    work = ROOT / ".local/market-download" / item["product"]
     assets = download(repo, entry, work)
     publisher, extension = metadata(item, work, entry, repo, revision)
     # Preserve the original publication date for a legacy alias on later runs.
@@ -217,9 +221,7 @@ def main():
                 (assets[name]["size"], assets[name]["digest"]) for name in assets):
             raise ValueError("alias differs from original release")
         extension["versions"][0]["released"] = old["published_at"][:10]
-    registry = args.registry.resolve(strict=True)
-    args.out.mkdir(parents=True, exist_ok=False)
-    stage_catalog(registry, publisher, extension, args.out)
+    stage_catalog(registry, publisher, extension, out)
     validate_local(registry, work, publisher, extension)
     if migrating:
         if any(e["tag_name"] == tag for e in release.gh_pages(f"repos/{repo}/releases?per_page=100")) or any(
@@ -236,9 +238,33 @@ def main():
                     (uploaded[n]["size"], uploaded[n]["digest"]) != (assets[n]["size"], assets[n]["digest"]) for n in assets)):
             raise ValueError("alias draft failed verification; retained for review")
         release.run("gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest=false")
+    return extension["id"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", required=True, choices=["prepare", "migrate-legacy"])
+    parser.add_argument("--registry", type=Path, required=True)
+    parser.add_argument("--registry-data", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    release.source_revision()
+    repo = release.repository()
+    if json.loads(release.capture("gh", "api", f"repos/{repo}"))["private"]:
+        raise ValueError("public source repository required")
+    items = selections(os.environ["MARKET_REQUEST"])
+    migrating = args.mode == "migrate-legacy"
+    if migrating and len(items) != 1:
+        raise ValueError("legacy migration requires exactly one stable product")
+    registry = args.registry.resolve(strict=True)
+    sync_registry_data(registry, args.registry_data.resolve(strict=True))
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    ids = [prepare_one(item, repo, registry, out, migrating) for item in items]
+    only = [arg for extension_id in ids for arg in ("--only", extension_id)]
     release.run(sys.executable, str(registry / "tools/catalog.py"), "validate", "--download",
-                "--only", extension["id"], cwd=registry, timeout=900)
-    print("Verified public market submission files: " + str(args.out))
+                *only, cwd=registry, timeout=1800)
+    print("Verified public market submission files: " + str(out))
 
 
 if __name__ == "__main__":

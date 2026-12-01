@@ -119,6 +119,9 @@ def main() -> int:
             verified = signing.verify_all(candidates, output, signed, candidate_revision)
             release.publish(items, mode, output, stable_receipts=receipts,
                             build_run_id=run_id, signed_assets=verified)
+            if mode == "publish-stable" and (step_output := os.environ.get("GITHUB_OUTPUT")):
+                with open(step_output, "a", encoding="utf-8") as stream:
+                    stream.write("market_request=" + ",".join(f"{item['product']}={item['version']}" for item in items) + "\n")
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, TypeError,
             subprocess.SubprocessError, zipfile.BadZipFile) as exc:
