@@ -922,6 +922,35 @@ const AutoVisibility = struct {
     }
 };
 pub const RunningRow = model.Instance;
+
+// Bounded, worker-owned index into the current immutable snapshot. Store
+// indices rather than copies; rebuild after every snapshot to avoid stale
+// IDs when an instance exits and its physical slot is reused.
+const RunningRowLookup = struct {
+    const table_size = session_limit * 2;
+    slots: [table_size]u16 = @splat(0),
+
+    fn rebuild(self: *RunningRowLookup, rows: []const RunningRow) void {
+        @memset(&self.slots, 0);
+        for (rows, 0..) |row, n| {
+            if (row.state != .running or row.id == 0) continue;
+            var slot: usize = @intCast(row.id % table_size);
+            while (self.slots[slot] != 0) slot = (slot + 1) % table_size;
+            self.slots[slot] = @intCast(n + 1);
+        }
+    }
+
+    fn contains(self: *const RunningRowLookup, rows: []const RunningRow, id: u64) bool {
+        if (id == 0) return false;
+        var slot: usize = @intCast(id % table_size);
+        while (self.slots[slot] != 0) : (slot = (slot + 1) % table_size) {
+            const row = rows[self.slots[slot] - 1];
+            if (row.id == id) return true;
+        }
+        return false;
+    }
+};
+
 pub const RenderReport = group.RenderReport;
 pub const RenderRow = group.RenderRow;
 pub const RunningSource = struct {
@@ -1322,6 +1351,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
     const Buffers = struct {
         sources: [session_limit]RunningSource = @splat(.{}),
         items: [session_limit]model.Instance = undefined,
+        running_lookup: RunningRowLookup = .{},
     };
     const buffers = try std.heap.page_allocator.create(Buffers);
     defer std.heap.page_allocator.destroy(buffers);
@@ -1470,6 +1500,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
             }
         }
         all_ready = starting == 0 and ready != 0;
+        buffers.running_lookup.rebuild(items[0..owned]);
         const visibility = session.visibility_id.load(.acquire);
         const show = session.visibility_show.load(.acquire);
         const input = session.visibility_input.load(.acquire);
@@ -1508,14 +1539,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
             }
             if (source.visibility_failed) continue;
             // Only a first-frame-confirmed row can reuse its ready event.
-            var running = false;
-            for (items[0..owned]) |item| {
-                if (item.id == source.id) {
-                    running = item.state == .running;
-                    break;
-                }
-            }
-            if (!running) continue;
+            if (!buffers.running_lookup.contains(items[0..owned], source.id)) continue;
             if (manual and input) {
                 owner.group.requestInput(source.id, show) catch {
                     session.reject(.unknown_instance);
@@ -1879,6 +1903,33 @@ test "managed crash capture is opt-in and charges the monitor budget" {
     var encoded: [512]u8 = undefined;
     try std.testing.expectEqualStrings("0:4:500:2000:10000:0:0:1", try policy.encode(&encoded));
     try std.testing.expectError(error.InvalidPolicy, RuntimePolicy.decode("0:4:500:2000:10000:0:0:2"));
+}
+
+test "running lookup handles collisions, state transitions and reused slots" {
+    var lookup: RunningRowLookup = .{};
+    const collision: u64 = RunningRowLookup.table_size + 1;
+    var rows = [_]RunningRow{
+        .{ .id = 1, .asset_id = 1, .state = .running },
+        .{ .id = collision, .asset_id = 1, .state = .running },
+        .{ .id = 2, .asset_id = 1, .state = .starting },
+        .{ .id = 3, .asset_id = 1, .state = .stopping },
+    };
+    lookup.rebuild(&rows);
+    try std.testing.expect(lookup.contains(&rows, 1));
+    try std.testing.expect(lookup.contains(&rows, collision));
+    try std.testing.expect(!lookup.contains(&rows, 2));
+    try std.testing.expect(!lookup.contains(&rows, 3));
+    try std.testing.expect(!lookup.contains(&rows, 0));
+    rows[0].id = 4;
+    rows[1].state = .stopping;
+    rows[2].state = .running;
+    lookup.rebuild(&rows);
+    try std.testing.expect(!lookup.contains(&rows, 1));
+    try std.testing.expect(!lookup.contains(&rows, collision));
+    try std.testing.expect(lookup.contains(&rows, 2));
+    try std.testing.expect(lookup.contains(&rows, 4));
+    lookup.rebuild(rows[0..0]);
+    try std.testing.expect(!lookup.contains(rows[0..0], 4));
 }
 
 test "adaptive UI admission preserves startup allowance and instance limit" {
