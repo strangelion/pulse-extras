@@ -53,6 +53,13 @@ static inline BOOL pet_render_size(unsigned w,unsigned h){
 static inline uint64_t pet_render_slot_bit(unsigned slot){
     return slot<PET_RENDER_SLOTS?UINT64_C(1)<<slot:0;
 }
+/* Keep first-frame, local GPU and small-group waits unchanged.
+ * Stable shared-light consumers need only sample completion; messages
+ * and stop/state events continue to wake immediately. */
+static inline DWORD pet_render_peer_poll_ms(BOOL stable_light,unsigned population){
+    if(!stable_light||population<=32u)return 8u;
+    return population<=64u?16u:24u;
+}
 /* Diagnostics are sampled by the manager, not consumed by the render
  * protocol. Publish at most once per 100 ms while busy; flush before an
  * unbounded wait so the final idle snapshot cannot remain stale. */

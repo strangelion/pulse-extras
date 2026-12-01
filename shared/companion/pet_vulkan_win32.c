@@ -3,6 +3,7 @@
 #include "../render/composition_shared_win32.h"
 #include "pulse_batch_spv.h"
 #include "../render/sprite.h"
+#include "../render/hit_mask.h"
 #include <string.h>
 
 #define PET_VK_REGION_LIMIT 8192u
@@ -25,13 +26,17 @@ struct pet_vk {
     int peer_pending,presented,peer_bound,light;
     pet_render_diag *diag;
     HRGN queued_region,pending_region;
+    /* Three compact exact coverage masks, rotated at submit/present. */
+    uint8_t *shape_storage,*queued_shape,*pending_shape,*applied_shape;
+    size_t shape_bytes;
+    BOOL pending_shape_valid,applied_shape_valid;
     BYTE opacity;
     int queued,retiring,cached,has_cell;
     uint8_t *uploaded_cell; /* allocated only for independent Vulkan */
     ULONGLONG submitted_at;
     uint8_t cell[PET_FRAME_BYTES];
 };
-static HRGN hit_region(const uint8_t *bgra,unsigned w,unsigned h,BYTE opacity){
+static HRGN hit_region(const uint8_t *mask,unsigned w,unsigned h){
     size_t bytes=sizeof(RGNDATAHEADER)+PET_VK_REGION_LIMIT*sizeof(RECT);
     RGNDATA *data=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,bytes);
     if(!data)return NULL;
@@ -42,9 +47,9 @@ static HRGN hit_region(const uint8_t *bgra,unsigned w,unsigned h,BYTE opacity){
     for(unsigned y=0;y<h;y++){
         unsigned x=0;
         while(x<w){
-            while(x<w&&((unsigned)bgra[((size_t)y*w+x)*4u+3]*opacity+127u)/255u==0)++x;
+            while(x<w&&!pulse_hit_mask_test(mask,(size_t)y*w+x))++x;
             unsigned left=x;
-            while(x<w&&((unsigned)bgra[((size_t)y*w+x)*4u+3]*opacity+127u)/255u!=0)++x;
+            while(x<w&&pulse_hit_mask_test(mask,(size_t)y*w+x))++x;
             if(left==x)break;
             if(count==PET_VK_REGION_LIMIT)goto done;
             rects[count++]=(RECT){(LONG)left,(LONG)y,(LONG)x,(LONG)y+1};
@@ -91,6 +96,12 @@ pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbo
     pet_vk *v=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*v));
     if(!v){pet_render_failure(diag,PET_GPU_STAGE_ALLOC,ERROR_NOT_ENOUGH_MEMORY);return NULL;}
     v->diag=diag;v->window=window;v->width=width;v->height=height;
+    v->shape_bytes=pulse_hit_mask_bytes((size_t)width*height);
+    v->shape_storage=HeapAlloc(GetProcessHeap(),0,3u*v->shape_bytes);
+    if(!v->shape_storage){pet_render_failure(diag,PET_GPU_STAGE_ALLOC,ERROR_NOT_ENOUGH_MEMORY);HeapFree(GetProcessHeap(),0,v);return NULL;}
+    v->queued_shape=v->shape_storage;
+    v->pending_shape=v->queued_shape+v->shape_bytes;
+    v->applied_shape=v->pending_shape+v->shape_bytes;
     if(mailbox&&wake&&mailbox->magic==PET_RENDER_MAGIC&&
        pet_render_read(&mailbox->state)!=PET_RENDER_FAILED&&
        (pet_render_read(&mailbox->cancel)==PET_RENDER_RECYCLE||
@@ -132,8 +143,15 @@ int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsi
         memcpy(v->cell+(size_t)y*PET_FRAME_WIDTH*4u,
             atlas+((size_t)(sy+y)*stride+sx)*4u,PET_FRAME_WIDTH*4u);
     v->has_cell=1;
-    HRGN region=hit_region(bgra,v->width,v->height,opacity);
-    if(!region){pet_render_failure(v->diag,PET_GPU_STAGE_REGION,GetLastError());return 0;}
+    pulse_hit_mask_build(v->queued_shape,bgra,(size_t)v->width*v->height,opacity);
+    /* Compare with the preceding submitted shape, or the applied shape
+     * if no frame is pending. The queued frame may be replaced freely. */
+    const uint8_t *previous=v->pending_shape_valid?v->pending_shape:(v->applied_shape_valid?v->applied_shape:NULL);
+    HRGN region=NULL;
+    if(!previous||memcmp(previous,v->queued_shape,v->shape_bytes)){
+        region=hit_region(v->queued_shape,v->width,v->height);
+        if(!region){pet_render_failure(v->diag,PET_GPU_STAGE_REGION,GetLastError());return 0;}
+    }
     if(v->queued_region)DeleteObject(v->queued_region);
     v->queued_region=region;v->opacity=opacity;v->queued=1;
     return 1;
@@ -145,6 +163,25 @@ int pet_vk_restore_cpu(const pet_vk *v,uint8_t *bgra,size_t bytes){
 }
 static int gpu_error(pet_vk *v,unsigned stage,uint32_t code){
     pet_render_failure(v->diag,stage,code);return -1;
+}
+/* A NULL pending HRGN is intentional only for an exactly equal shape.
+ * The OS owns a successfully installed HRGN; masks remain caller-owned. */
+static void submit_shape(pet_vk *v){
+    uint8_t *old=v->pending_shape;v->pending_shape=v->queued_shape;v->queued_shape=old;
+    v->pending_shape_valid=TRUE;
+    v->pending_region=v->queued_region;v->queued_region=NULL;v->queued=0;
+}
+static int present_shape(pet_vk *v){
+    if(!v->pending_shape_valid)return gpu_error(v,PET_GPU_STAGE_REGION,ERROR_INVALID_DATA);
+    if(v->pending_region){
+        if(!SetWindowRgn(v->window,v->pending_region,TRUE))
+            return gpu_error(v,PET_GPU_STAGE_REGION,GetLastError());
+        v->pending_region=NULL;
+    }else if(!v->applied_shape_valid||memcmp(v->applied_shape,v->pending_shape,v->shape_bytes))
+        return gpu_error(v,PET_GPU_STAGE_REGION,ERROR_INVALID_DATA);
+    uint8_t *old=v->applied_shape;v->applied_shape=v->pending_shape;v->pending_shape=old;
+    v->applied_shape_valid=TRUE;v->pending_shape_valid=FALSE;
+    return 0;
 }
 static int peer_tick(pet_vk *v){
     pet_render_mailbox *m=v->mailbox;
@@ -205,15 +242,15 @@ static int peer_tick(pet_vk *v){
         if(!drawn)return gpu_error(v,PET_GPU_STAGE_PRESENT,0);
         }
         InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME);SetEvent(v->wake);
-        if(!v->pending_region||!SetWindowRgn(v->window,v->pending_region,TRUE))return gpu_error(v,PET_GPU_STAGE_REGION,GetLastError());
-        v->pending_region=NULL;v->peer_pending=0;v->presented=1;completed=1;
+        if(present_shape(v)<0)return -1;
+        v->peer_pending=0;v->presented=1;completed=1;
         state=pet_render_read(&m->state);
     }
     if(v->queued&&state==PET_RENDER_IDLE){
         memcpy(m->rgba,v->cell,sizeof(v->cell));m->opacity=v->opacity;
         if(InterlockedCompareExchange(&m->state,PET_RENDER_REQUEST,PET_RENDER_IDLE)!=PET_RENDER_IDLE)return gpu_error(v,PET_GPU_STAGE_QUEUE,ERROR_BUSY);
         SetEvent(v->wake);v->submitted_at=GetTickCount64();
-        v->pending_region=v->queued_region;v->queued_region=NULL;v->queued=0;v->peer_pending=1;
+        submit_shape(v);v->peer_pending=1;
     }else if(v->queued&&!completed&&GetTickCount64()-v->submitted_at>=(v->presented?500u:1500u))return gpu_error(v,PET_GPU_STAGE_QUEUE,WAIT_TIMEOUT);
     return completed;
 }
@@ -225,8 +262,8 @@ int pet_vk_tick(pet_vk *v){
         VkResult r=pulse_vk_scene_poll(&v->scene);
         if(r==VK_NOT_READY)return GetTickCount64()-v->submitted_at>=(v->presented?500u:1500u)?gpu_error(v,PET_GPU_STAGE_LOCAL_FRAME,WAIT_TIMEOUT):0;
         if(r!=VK_SUCCESS)return gpu_error(v,PET_GPU_STAGE_LOCAL_FRAME,(uint32_t)r);
-        if(!v->pending_region||!SetWindowRgn(v->window,v->pending_region,TRUE))return gpu_error(v,PET_GPU_STAGE_REGION,GetLastError());
-        v->pending_region=NULL;v->presented=1;
+        if(present_shape(v)<0)return -1;
+        v->presented=1;
         completed=1;
     }
     if(v->queued){
@@ -246,7 +283,7 @@ int pet_vk_tick(pet_vk *v){
         r=pulse_vk_scene_submit(&v->scene,&item,1,0);
         if(r!=VK_SUCCESS)return gpu_error(v,PET_GPU_STAGE_LOCAL_FRAME,(uint32_t)r);
         v->submitted_at=GetTickCount64();
-        v->pending_region=v->queued_region;v->queued_region=NULL;v->queued=0;
+        submit_shape(v);
     }
     return completed;
 }
@@ -257,6 +294,7 @@ int pet_vk_copy_cell(const pet_vk *v,uint8_t *cell,size_t bytes){
     memcpy(cell,v->cell,sizeof(v->cell));return 1;
 }
 int pet_vk_busy(const pet_vk *v){return v&&(v->scene.phase||v->queued||v->peer_pending);}
+DWORD pet_vk_poll_ms(const pet_vk *v,unsigned population){return pet_render_peer_poll_ms(v&&v->presented&&v->light,population);}
 static void retire(pet_vk *v,BOOL recycle){
     if(!v||v->retiring)return;
     v->retiring=1;
@@ -294,5 +332,6 @@ int pet_vk_close(pet_vk **ptr){
     if(v->dcomp)FreeLibrary(v->dcomp);
     if(v->dx)FreeLibrary(v->dx);
     if(v->uploaded_cell)HeapFree(GetProcessHeap(),0,v->uploaded_cell);
+    if(v->shape_storage)HeapFree(GetProcessHeap(),0,v->shape_storage);
     HeapFree(GetProcessHeap(),0,v);*ptr=NULL;return 1;
 }

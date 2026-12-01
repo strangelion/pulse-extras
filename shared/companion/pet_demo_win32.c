@@ -1162,7 +1162,9 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
              * while hidden. Existing bounded decode may finish; consume on
              * resume. Stop/state/message events remain responsive. */
             HANDLE hidden_waits[2] = {stop, state_event};
-            DWORD hidden_result = MsgWaitForMultipleObjectsEx(2, hidden_waits, hidden_gpu_busy?8u:INFINITE,
+            unsigned population=(state_policy_v2||state_policy_v3)?pet_state_read(state_slot+1):1u;
+            DWORD hidden_result = MsgWaitForMultipleObjectsEx(2, hidden_waits,
+                hidden_gpu_busy?pet_surface_gpu_poll_ms(&surface,population):INFINITE,
                 QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (hidden_result == WAIT_OBJECT_0) { stopped = 1; break; }
             if (hidden_result == WAIT_FAILED || (hidden_result >= WAIT_ABANDONED_0 &&
@@ -1363,7 +1365,11 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
          * Subtract work already spent; expired boundaries wake immediately. */
         const uint64_t wait_now=GetTickCount64();
         DWORD wait = point.wait_ms ? pet_deadline_wait(wait_now,pet_frame_deadline(now,point.wait_ms)) : INFINITE;
-        if(gpu_busy&&wait>8u)wait=8u;
+        if(gpu_busy){
+            unsigned population=(state_policy_v2||state_policy_v3)?pet_state_read(state_slot+1):1u;
+            DWORD poll=pet_surface_gpu_poll_ms(&surface,population);
+            if(wait>poll)wait=poll;
+        }
         if (pet_gaze_eligible(version, gaze_supported && gaze_enabled, shown, reduced,
             pressed, activity != NULL, base_point.row)) {
             DWORD delay = pet_deadline_wait(wait_now,gaze.next);

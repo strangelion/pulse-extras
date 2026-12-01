@@ -472,6 +472,14 @@ pet_surface_result pet_surface_tick(pet_surface *surface,BOOL *busy){
 #endif
     return PET_SURFACE_OK;
 }
+DWORD pet_surface_gpu_poll_ms(const pet_surface *surface,unsigned population){
+#ifdef PULSE_PET_VULKAN
+    if(surface&&surface->gpu_active&&surface->gpu)return pet_vk_poll_ms(surface->gpu,population);
+#else
+    (void)surface;(void)population;
+#endif
+    return 8u;
+}
 pet_surface_result pet_surface_close(pet_surface *surface) {
     if (!surface) return PET_SURFACE_INVALID;
     if (!surface->owner_thread) return PET_SURFACE_OK;

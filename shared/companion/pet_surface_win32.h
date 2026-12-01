@@ -100,6 +100,7 @@ pet_surface_result pet_surface_resize(pet_surface *surface, unsigned percent,
     unsigned column, LONG x, LONG y, BYTE opacity);
 /* Nonblocking GPU poll; busy requests an owner-loop deadline. */
 pet_surface_result pet_surface_tick(pet_surface *surface, BOOL *busy);
+DWORD pet_surface_gpu_poll_ms(const pet_surface *surface,unsigned population);
 void pet_surface_disable_gpu(pet_surface *surface);
 pet_surface_result pet_surface_show(pet_surface *surface, BOOL visible);
 pet_surface_result pet_surface_policy(pet_surface *surface, BOOL topmost, BOOL click_through);

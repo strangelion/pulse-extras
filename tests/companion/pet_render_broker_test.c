@@ -135,6 +135,12 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    CHECK(pet_render_peer_poll_ms(FALSE,100)==8);
+    CHECK(pet_render_peer_poll_ms(TRUE,32)==8);
+    CHECK(pet_render_peer_poll_ms(TRUE,33)==16);
+    CHECK(pet_render_peer_poll_ms(TRUE,64)==16);
+    CHECK(pet_render_peer_poll_ms(TRUE,65)==24);
+    CHECK(pet_render_peer_poll_ms(TRUE,100)==24);
     CHECK(pet_render_metrics_due(0,0,FALSE,8));
     CHECK(!pet_render_metrics_due(99,0,TRUE,8));
     CHECK(pet_render_metrics_due(100,0,TRUE,8));

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include "../../shared/render/policy.h"
 #include "../../shared/render/sprite.h"
+#include "../../shared/render/hit_mask.h"
 #include <string.h>
 #ifdef _WIN32
 #include "../../shared/render/probe_win32.h"
@@ -9,6 +10,22 @@
 #endif
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void) {
+    uint8_t hit_pixels[259u*4u]={0},mask[33],other_mask[33];
+    for(unsigned i=0;i<259u;i++)hit_pixels[i*4u+3]=(uint8_t)i;
+    CHECK(pulse_hit_mask_bytes(0)==0&&pulse_hit_mask_bytes(259)==33);
+    for(unsigned opacity=0;opacity<256u;opacity++){
+        memset(mask,0xff,sizeof(mask));
+        pulse_hit_mask_build(mask,hit_pixels,259,(uint8_t)opacity);
+        for(unsigned i=0;i<259u;i++)CHECK(pulse_hit_mask_test(mask,i)==(((unsigned)hit_pixels[i*4u+3]*opacity+127u)/255u!=0));
+        CHECK((mask[32]&0xf8u)==0);
+    }
+    pulse_hit_mask_build(mask,hit_pixels,259,255);
+    hit_pixels[4]=99;hit_pixels[7]=254;
+    pulse_hit_mask_build(other_mask,hit_pixels,259,255);
+    CHECK(!memcmp(mask,other_mask,sizeof(mask)));
+    hit_pixels[7]=0;
+    pulse_hit_mask_build(other_mask,hit_pixels,259,255);
+    CHECK(memcmp(mask,other_mask,sizeof(mask))!=0);
     /* Odd-width, unaligned region: alpha SIMD must not change RGB or
      * adjacent output, and premultiplication must match the scalar path. */
     uint8_t source[8*3*4],dest[7*2*4+2],reference[sizeof(dest)];
