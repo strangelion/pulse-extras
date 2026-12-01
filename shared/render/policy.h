@@ -35,6 +35,31 @@ static inline PulseRenderBackend pulse_render_select(PulseRenderRequest r) {
     if(!r.transparent&&(r.ready&PULSE_RENDER_READY_D2D))return PULSE_RENDER_D2D;
     return PULSE_RENDER_GDI;
 }
+/* Vulkan-first sprite policy is independent of the effect-driven shelf
+ * policy above. Ready bits must describe actual sprite presentation and
+ * input compatibility, not just a loader, device, or interop probe.
+ * A zero-initialized policy prefers Vulkan; CPU is always the last resort.
+ * Failed backends remain disabled for this renderer generation. Only an
+ * explicit recovery/recreation with retired GPU work may reset the latch.
+ * VK_NOT_READY and ordinary backpressure are not backend failures. */
+typedef struct {uint32_t failed;} PulseSpriteBackendPolicy;
+enum {
+    PULSE_SPRITE_READY_VULKAN=1u,
+    PULSE_SPRITE_READY_DCOMP=2u
+};
+static inline PulseRenderBackend pulse_sprite_backend_select(PulseSpriteBackendPolicy p,
+    uint32_t ready,int remote_session){
+    if(remote_session)return PULSE_RENDER_GDI;
+    uint32_t available=ready&~p.failed;
+    if(available&PULSE_SPRITE_READY_VULKAN)return PULSE_RENDER_VULKAN;
+    if(available&PULSE_SPRITE_READY_DCOMP)return PULSE_RENDER_DCOMP;
+    return PULSE_RENDER_GDI;
+}
+static inline void pulse_sprite_backend_fail(PulseSpriteBackendPolicy *p,PulseRenderBackend backend){
+    if(!p)return;
+    if(backend==PULSE_RENDER_VULKAN)p->failed|=PULSE_SPRITE_READY_VULKAN;
+    else if(backend==PULSE_RENDER_DCOMP)p->failed|=PULSE_SPRITE_READY_DCOMP;
+}
 static inline int pulse_render_bitmap_fits(uint32_t w,uint32_t h,uint32_t scale) {
     if(!w||!h||w>PULSE_RENDER_MAX_DIMENSION||h>PULSE_RENDER_MAX_DIMENSION||
        (scale<1||scale>3))return 0;

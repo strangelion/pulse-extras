@@ -24,6 +24,24 @@ int main(void) {
     r.high_contrast=1;CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
     r.high_contrast=0;r.remote_session=1;CHECK(pulse_render_select(r)==PULSE_RENDER_GDI);
     r.remote_session=0;r.advanced_effects=0;CHECK(pulse_render_select(r)==PULSE_RENDER_DCOMP);
+    /* Sprite rendering defaults to Vulkan even without advanced effects.
+       Probing is not readiness. No failed backend retry storm. */
+    PulseSpriteBackendPolicy sprite={0};
+    const uint32_t both=PULSE_SPRITE_READY_VULKAN|PULSE_SPRITE_READY_DCOMP;
+    CHECK(pulse_sprite_backend_select(sprite,0,0)==PULSE_RENDER_GDI);
+    CHECK(pulse_sprite_backend_select(sprite,PULSE_SPRITE_READY_DCOMP,0)==PULSE_RENDER_DCOMP);
+    CHECK(pulse_sprite_backend_select(sprite,PULSE_SPRITE_READY_VULKAN,0)==PULSE_RENDER_VULKAN);
+    CHECK(pulse_sprite_backend_select(sprite,both,0)==PULSE_RENDER_VULKAN);
+    CHECK(pulse_sprite_backend_select(sprite,both,1)==PULSE_RENDER_GDI);
+    pulse_sprite_backend_fail(&sprite,PULSE_RENDER_VULKAN);
+    CHECK(pulse_sprite_backend_select(sprite,both,0)==PULSE_RENDER_DCOMP);
+    CHECK(pulse_sprite_backend_select(sprite,PULSE_SPRITE_READY_VULKAN,0)==PULSE_RENDER_GDI);
+    pulse_sprite_backend_fail(&sprite,PULSE_RENDER_DCOMP);
+    CHECK(pulse_sprite_backend_select(sprite,both,0)==PULSE_RENDER_GDI);
+    pulse_sprite_backend_fail(&sprite,PULSE_RENDER_GDI);
+    CHECK(sprite.failed==both);
+    sprite=(PulseSpriteBackendPolicy){0};
+    CHECK(pulse_sprite_backend_select(sprite,both,0)==PULSE_RENDER_VULKAN);
     CHECK(pulse_render_bitmap_fits(1024,1024,2));
     CHECK(!pulse_render_bitmap_fits(1025,1024,2));
     CHECK(!pulse_render_bitmap_fits(4096,4096,1));
