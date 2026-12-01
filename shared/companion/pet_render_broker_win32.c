@@ -10,8 +10,7 @@ _Static_assert(PET_RENDER_SLOTS+1u<=PULSE_VK_SESSION_LIMIT,"one compute scene pl
 #define CACHE_LIMIT 8u
 #define ATLAS_W ((PET_FRAME_WIDTH+1u)*4u)
 #define ATLAS_H ((PET_FRAME_HEIGHT+1u)*2u)
-#define OUTPUT_W (PET_FRAME_WIDTH*4u)
-#define OUTPUT_H (PET_FRAME_HEIGHT*4u)
+#define OUTPUT_DEFAULT_FACTOR 2u
 typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
     ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef struct {
@@ -167,6 +166,25 @@ static int batch_collect(BrokerBatch *b,BrokerSlot *slots){
     }
     b->collecting=0;return 0;
 }
+/* No compute or crop transfer may still reference the scene. Drop the
+ * cache metadata whenever the underlying atlas buffer is replaced. */
+static void batch_expand(BrokerBatch *b,BrokerSlot *slots,PulseVkDxDevice *g){
+    if(b->phase||!b->scene.group||b->scene.width>=PET_FRAME_WIDTH*4u)return;
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+        BrokerSlot *s=&slots[i];
+        if(!s->box||s->failed||!s->output.group||pet_render_read(&s->box->cancel)||
+           pet_render_read(&s->box->state)!=PET_RENDER_REQUEST)continue;
+        unsigned factor=pet_render_batch_factor(OUTPUT_DEFAULT_FACTOR,s->output.bridge.width,s->output.bridge.height);
+        if(factor==OUTPUT_DEFAULT_FACTOR)continue;
+        if(pulse_vk_scene_close(&b->scene)!=VK_SUCCESS)ExitProcess(2);
+        for(unsigned j=0;j<CACHE_LIMIT;j++)b->cache[j].last=0;
+        b->clock=0;
+        if(pulse_vk_scene_open_compute(&b->scene,g,PET_FRAME_WIDTH*factor,PET_FRAME_HEIGHT*factor,
+            ATLAS_W,ATLAS_H,BATCH_LIMIT,pulse_lens_spv,sizeof(pulse_lens_spv))!=VK_SUCCESS)ExitProcess(2);
+        return;
+    }
+}
+
 static void batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
     PulseBatchItem items[BATCH_LIMIT];uint32_t pinned=0;
     b->count=0;b->width=0;b->height=0;b->transfers=0;
@@ -182,8 +200,8 @@ static void batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
         if(opacity>255u){fail_slot(s);continue;}
         /* Two cells per row at maximum scale; compact rows at other
            sizes so the shader dispatch never covers unused capacity. */
-        if(row_x+w>OUTPUT_W){row_y+=row_h;row_x=0;row_h=0;}
-        if(row_y+h>OUTPUT_H)break;
+        if(row_x+w>b->scene.width){row_y+=row_h;row_x=0;row_h=0;}
+        if(row_y+h>b->scene.height)break;
         if(InterlockedCompareExchange(&box->state,PET_RENDER_BUSY,PET_RENDER_REQUEST)!=PET_RENDER_REQUEST)continue;
         PulseBatchRegion region={0};
         if(!cache_region(b,box->rgba,&pinned,&region))ExitProcess(2);
@@ -242,7 +260,7 @@ static void present_chain(BrokerSlot *s,PulseVkDxDevice *g,DWORD *delay){
     if(!s->copy_ready){
         ID3D11Texture2D *image=NULL;
         hr=pulse_vk_dx_acquire(&s->output.bridge,&image);
-        if(hr==WAIT_TIMEOUT){*delay=8;return;}
+        if(hr==WAIT_TIMEOUT){if(*delay>8u)*delay=8u;return;}
         if(hr!=S_OK||!image)goto failed;
         hr=pulse_comp_chain_copy(&s->chain,g->d3d,g->context,image);
         HRESULT release=pulse_vk_dx_release(&s->output.bridge);
@@ -251,7 +269,7 @@ static void present_chain(BrokerSlot *s,PulseVkDxDevice *g,DWORD *delay){
         s->copy_ready=1;
     }
     hr=pulse_comp_chain_present(&s->chain);
-    if(hr==DXGI_ERROR_WAS_STILL_DRAWING){*delay=8;return;}
+    if(hr==DXGI_ERROR_WAS_STILL_DRAWING){if(*delay>8u)*delay=8u;return;}
     if(hr!=S_OK)goto failed;
     s->copy_ready=0;s->present_since=0;
     InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
@@ -279,7 +297,8 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
     }
     if(ctx)ctx->lpVtbl->Release(ctx);
     if(device)device->lpVtbl->Release(device);
-    int ready=group.device&&pulse_vk_scene_open_compute(&batch->scene,&group,OUTPUT_W,OUTPUT_H,
+    int ready=group.device&&pulse_vk_scene_open_compute(&batch->scene,&group,
+        PET_FRAME_WIDTH*OUTPUT_DEFAULT_FACTOR,PET_FRAME_HEIGHT*OUTPUT_DEFAULT_FACTOR,
         ATLAS_W,ATLAS_H,BATCH_LIMIT,pulse_lens_spv,sizeof(pulse_lens_spv))==VK_SUCCESS;
     InterlockedExchange(&control->availability,ready?PET_RENDER_IDLE:PET_RENDER_FAILED);
     unsigned cursor=0;
@@ -335,6 +354,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
             if(batch_collect(batch,slots)){
                 if(delay>2u)delay=2u;
             }else{
+                batch_expand(batch,slots,&group);
                 batch_submit(batch,slots,cursor);
                 if(batch->phase&&delay>8u)delay=8u;
             }

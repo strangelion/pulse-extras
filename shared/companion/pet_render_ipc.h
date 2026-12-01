@@ -41,6 +41,13 @@ static inline BOOL pet_render_size(unsigned w,unsigned h){
     return w>=PET_FRAME_WIDTH/2&&w<=PET_FRAME_WIDTH*2&&
         h>=PET_FRAME_HEIGHT/2&&h<=PET_FRAME_HEIGHT*2;
 }
+/* Four ordinary cells fit the compact 2x2 scene. Larger requested
+ * surfaces use the original maximum 2x2 arrangement of 200% cells.
+ * Once expanded, keep capacity until broker exit to avoid resize churn. */
+static inline unsigned pet_render_batch_factor(unsigned current,unsigned w,unsigned h){
+    if(current>=4u)return 4u;
+    return w>PET_FRAME_WIDTH||h>PET_FRAME_HEIGHT?4u:2u;
+}
 /* Only the authenticated child changes dimensions, and only after the
  * broker has drained and acknowledged release of the prior generation. */
 static inline BOOL pet_render_resume(pet_render_mailbox *box,unsigned w,unsigned h){

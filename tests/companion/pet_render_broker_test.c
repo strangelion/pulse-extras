@@ -135,6 +135,11 @@ int main(int argc,char **argv){
     if(argc==5&&!strcmp(argv[1],"--peer"))
         return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
     CHECK(argc==1);
+    CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH,PET_FRAME_HEIGHT)==2);
+    CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH/2,PET_FRAME_HEIGHT/2)==2);
+    CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH+1,PET_FRAME_HEIGHT)==4);
+    CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH,PET_FRAME_HEIGHT+1)==4);
+    CHECK(pet_render_batch_factor(4,PET_FRAME_WIDTH,PET_FRAME_HEIGHT)==4);
     /* Driver-independent IPC transition checks, even when GPU is absent. */
     pet_render_mailbox *transition=calloc(1,sizeof(*transition));CHECK(transition);
     transition->magic=PET_RENDER_MAGIC;transition->state=PET_RENDER_IDLE;
