@@ -1430,7 +1430,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
                 if (err != error.UnknownInstance) failure = err;
             };
         }
-        const count = try owner.group.tick(&rows);
+        const count = try owner.group.tickAt(&rows, GetTickCount64());
         var child_failed = false;
         for (rows[0..count]) |row| {
             if (row.failure) |err| failure = err;

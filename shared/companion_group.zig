@@ -468,19 +468,34 @@ pub const Group = struct {
         return ready != 0;
     }
 
+    // Metrics are diagnostic, not admission evidence. Kernel job peaks are
+    // independently checked by the native admission gate on every launch.
+    pub const metrics_interval_ms: u64 = 1000;
+
+    pub fn metricsDue(metrics: ?model.Metrics, now_ms: u64) bool {
+        const previous = metrics orelse return true;
+        return now_ms < previous.sampled_ms or now_ms - previous.sampled_ms >= metrics_interval_ms;
+    }
+
     // Worker tick for one owned instance. Exit is checked before sampling.
     // A sample racing an exit gets one more reap check; other errors stay
     // visible and do not release ownership or claim readiness.
     pub fn refresh(self: *Group, id: u64) !?u32 {
+        return self.refreshWithSample(id, true);
+    }
+
+    fn refreshWithSample(self: *Group, id: u64, sample_due: bool) !?u32 {
         if (try self.reap(id)) |code| return code;
         _ = self.pollReady(id) catch |err| {
             if (err == error.Busy) return self.reap(id);
             return err;
         };
-        self.sample(id) catch |err| {
-            if (err == error.Busy) return self.reap(id);
-            return err;
-        };
+        if (sample_due) {
+            self.sample(id) catch |err| {
+                if (err == error.Busy) return self.reap(id);
+                return err;
+            };
+        }
         return null;
     }
 
@@ -506,6 +521,12 @@ pub const Group = struct {
     // Callers must retain/report failures and keep pumping until remaining
     // reaches zero. A zero-result tick can simply have scanned empty slots.
     pub fn tick(self: *Group, out: []TickResult) !usize {
+        return self.tickAt(out, null);
+    }
+
+    // The session supplies the same monotonic Windows clock as native metrics.
+    // Null preserves the unthrottled behavior for explicit callers and tests.
+    pub fn tickAt(self: *Group, out: []TickResult, now_ms: ?u64) !usize {
         const manager = try self.active();
         const capacity = @min(manager.limit, model.max_instances);
         const budget = @min(@min(out.len, max_tick_slots), capacity);
@@ -517,7 +538,8 @@ pub const Group = struct {
             const item = manager.slots[slot] orelse continue;
             var result: TickResult = .{ .id = item.id };
             if (self.drain == .normal) {
-                result.exit_code = self.refresh(item.id) catch |err| blk: {
+                const sample_due = if (now_ms) |now| metricsDue(item.metrics, now) else true;
+                result.exit_code = self.refreshWithSample(item.id, sample_due) catch |err| blk: {
                     result.failure = err;
                     break :blk null;
                 };

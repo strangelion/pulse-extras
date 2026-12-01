@@ -108,6 +108,15 @@ test "group adapter binds two approved demo children and recovers reservations" 
     try std.testing.expectEqual(Drain.force, group.drain);
 }
 
+test "metrics cadence preserves first sample and monotonic clock boundaries" {
+    const measured: model.Metrics = .{ .private_bytes = 16, .working_set = 32, .handles = 1, .sampled_ms = 5000 };
+    try std.testing.expect(Group.metricsDue(null, 0));
+    try std.testing.expect(!Group.metricsDue(measured, 5000));
+    try std.testing.expect(!Group.metricsDue(measured, 5999));
+    try std.testing.expect(Group.metricsDue(measured, 6000));
+    try std.testing.expect(Group.metricsDue(measured, 4999));
+}
+
 test "render report never aliases missing or reused native instance IDs" {
     const report = try std.testing.allocator.create(adapter.RenderReport);
     defer std.testing.allocator.destroy(report);
