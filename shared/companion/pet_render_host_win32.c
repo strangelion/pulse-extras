@@ -6,6 +6,8 @@
 struct pet_render_host {
     HANDLE job,process,mapping,wake;
     pet_render_control *control;
+    uint64_t idle_since,shutdown_since;
+    BOOL idle_armed,closing,forced;
 };
 void pet_render_host_close(pet_render_host **ptr){
     if(!ptr||!*ptr)return;
@@ -71,7 +73,7 @@ void pet_render_offer_close(pet_render_offer *o){
     *o=(pet_render_offer){0};
 }
 int pet_render_host_offer_mode(pet_render_host *h,pet_render_offer *o,unsigned scale,unsigned preference){
-    if(!h||!o||o->mapping||preference>PET_RENDER_COMPOSITION||scale<PET_MIN_SCALE||scale>PET_MAX_SCALE||
+    if(!h||h->closing||!o||o->mapping||preference>PET_RENDER_COMPOSITION||scale<PET_MIN_SCALE||scale>PET_MAX_SCALE||
        WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT||
        pet_render_read(&h->control->availability)==PET_RENDER_FAILED)return 0;
     unsigned slot=pet_render_free_slot(h->control);
@@ -101,7 +103,7 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
     pet_render_host *h=o->host;
     pet_render_registration *slot=&h->control->slots[o->slot];
     HANDLE remote_map=NULL,remote_child=NULL;
-    if(pet_render_read(&slot->state)!=PET_RENDER_FREE||
+    if(h->closing||pet_render_read(&slot->state)!=PET_RENDER_FREE||
        WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT||
        !DuplicateHandle(GetCurrentProcess(),o->mapping,h->process,&remote_map,SECTION_MAP_READ|SECTION_MAP_WRITE,FALSE,0)||
        !DuplicateHandle(GetCurrentProcess(),child,h->process,&remote_child,PROCESS_DUP_HANDLE|SYNCHRONIZE,FALSE,0)){
@@ -115,6 +117,7 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
     }
     slot->mapping=(uint64_t)(uintptr_t)remote_map;slot->process=(uint64_t)(uintptr_t)remote_child;
     slot->present_preference=o->present_preference;
+    h->idle_armed=FALSE; /* even if a short-lived client retires before next sample */
     InterlockedExchange(&slot->state,PET_RENDER_REGISTERED);
     SetEvent(h->wake);return 1;
 }
@@ -139,8 +142,43 @@ int pet_render_host_availability(pet_render_host *h){
 }
 
 BOOL pet_render_host_full(pet_render_host *h){
-    return pet_render_host_availability(h)==PET_RENDER_IDLE&&
+    return h&&!h->closing&&pet_render_host_availability(h)==PET_RENDER_IDLE&&
         pet_render_free_slot(h->control)==PET_RENDER_SLOTS;
+}
+
+pet_render_reap pet_render_host_reap_idle(pet_render_host **ptr,uint64_t now,uint64_t idle_ms){
+    if(!ptr||!*ptr)return PET_RENDER_REAP_NONE;
+    pet_render_host *h=*ptr;
+    DWORD state=WaitForSingleObject(h->process,0);
+    if(state==WAIT_OBJECT_0){
+        DWORD code=1;
+        BOOL clean=h->closing&&!h->forced&&GetExitCodeProcess(h->process,&code)&&code==0;
+        pet_render_host_close(ptr); /* already signaled; no blocking wait */
+        return clean?PET_RENDER_REAP_CLEAN:PET_RENDER_REAP_FAILED;
+    }
+    if(state!=WAIT_TIMEOUT)return PET_RENDER_REAP_NONE;
+    if(h->closing){
+        /* Keep the reservation until a later poll confirms actual exit.
+         * Retry a failed termination request, never recreate prematurely. */
+        if(!h->forced&&now>=h->shutdown_since&&now-h->shutdown_since>=5000u){
+            if(TerminateJobObject(h->job,2))h->forced=TRUE;
+        }
+        return PET_RENDER_REAP_NONE;
+    }
+    if(pet_render_host_availability(h)!=PET_RENDER_IDLE||
+       !pet_render_registrations_empty(h->control)){
+        h->idle_armed=FALSE;
+        return PET_RENDER_REAP_NONE;
+    }
+    if(!h->idle_armed||now<h->idle_since){
+        h->idle_since=now;h->idle_armed=TRUE;
+    }
+    if(now-h->idle_since<idle_ms)return PET_RENDER_REAP_NONE;
+    /* No concurrent producer: the supervisor owns all offers and polls.
+     * Once closing, reject all new offers and registrations. */
+    h->closing=TRUE;h->shutdown_since=now;
+    InterlockedExchange(&h->control->shutdown,1);SetEvent(h->wake);
+    return PET_RENDER_REAP_NONE;
 }
 
 void pet_render_host_metrics(pet_render_host *h,pet_render_metrics *out){

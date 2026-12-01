@@ -13,6 +13,13 @@ void pet_render_host_metrics(pet_render_host *host,pet_render_metrics *out);
 int pet_render_host_availability(pet_render_host *host);
 /* True only for a healthy, ready broker with every registration occupied. */
 BOOL pet_render_host_full(pet_render_host *host);
+/* Owner-thread, nonblocking retirement for an overflow service.
+ * NONE retains ownership and reservation; CLEAN permits future recreation;
+ * FAILED has confirmed exit but must not restart during this session. */
+typedef enum {
+    PET_RENDER_REAP_NONE=0,PET_RENDER_REAP_CLEAN=1,PET_RENDER_REAP_FAILED=2
+} pet_render_reap;
+pet_render_reap pet_render_host_reap_idle(pet_render_host **host,uint64_t now,uint64_t idle_ms);
 typedef struct {
     pet_render_host *host;
     HANDLE mapping,inherit[2];

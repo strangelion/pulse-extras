@@ -137,13 +137,18 @@ int main(int argc,char **argv){
     CHECK(argc==1);
     pet_render_control *registrations=calloc(1,sizeof(*registrations));CHECK(registrations);
     CHECK(pet_render_free_slot(registrations)==0);
+    CHECK(pet_render_registrations_empty(registrations));
     for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
         CHECK(pet_render_free_slot(registrations)==i);
         registrations->slots[i].state=PET_RENDER_REGISTERED;
     }
     CHECK(pet_render_free_slot(registrations)==PET_RENDER_SLOTS);
+    CHECK(!pet_render_registrations_empty(registrations));
     registrations->slots[32].state=PET_RENDER_FREE;
     CHECK(pet_render_free_slot(registrations)==32);
+    CHECK(!pet_render_registrations_empty(registrations));
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++)registrations->slots[i].state=PET_RENDER_FREE;
+    CHECK(pet_render_registrations_empty(registrations));
     free(registrations);
     _Static_assert(PET_RENDER_SLOTS==63u,"broker registration capacity");
     _Static_assert(PET_RENDER_SLOTS+1u==MAXIMUM_WAIT_OBJECTS,"wake plus all client handles");
@@ -225,7 +230,20 @@ int main(int argc,char **argv){
         if(exit_code==0)++completed;else ++skipped;
         CloseHandle(children[i].hProcess);CloseHandle(jobs[i]);
     }
-    pet_render_host_close(&host);CHECK(!host);
+    if(completed==2){
+        /* Exercise the actual overflow retirement API after both peers exit.
+         * Zero grace here only; production keeps a 15-second linger. */
+        uint64_t start=GetTickCount64();
+        pet_render_reap retired=PET_RENDER_REAP_NONE;
+        while(retired==PET_RENDER_REAP_NONE&&GetTickCount64()-start<10000u){
+            retired=pet_render_host_reap_idle(&host,GetTickCount64(),0);
+            if(retired==PET_RENDER_REAP_NONE)Sleep(10);
+        }
+        CHECK(retired==PET_RENDER_REAP_CLEAN&&!host);
+        puts("PASS: drained broker retired and process exit confirmed");
+    }else{
+        pet_render_host_close(&host);CHECK(!host);
+    }
     CHECK(completed+skipped==2u&&launched<=2u);
     if(completed==2)puts("PASS: production broker, two real clients, texture pixel check and negotiated presentation");
     else printf("SKIP: broker GPU unavailable (completed=%u, skipped=%u)\n",completed,skipped);

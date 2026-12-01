@@ -43,6 +43,12 @@ static void close_render_pool(void){
         render_attempted[i]=FALSE;
     }
 }
+static void retire_idle_overflow(uint64_t now){
+    /* Keep the primary warm; reclaim only an empty secondary. A failed
+     * service is never retried within the same session. */
+    pet_render_reap result=pet_render_host_reap_idle(&render_hosts[1],now,15000u);
+    if(result==PET_RENDER_REAP_CLEAN)render_attempted[1]=FALSE;
+}
 static BOOL broker_budget(const pet_supervisor_group *group,SIZE_T per){
     uint64_t charged=group_charge(group); /* includes pending child */
     if(charged>group->commit_budget||PET_CHILD_COMMIT_LIMIT>group->commit_budget-charged)return FALSE;
@@ -616,6 +622,9 @@ static uint64_t group_charge(const pet_supervisor_group *group){
 }
 pet_child_result pet_group_budget_usage(const pet_supervisor_group *group,uint64_t *used){
     if(!group||group!=active_group||!used||!adaptive_admission)return PET_CHILD_INVALID;
+#ifdef PULSE_PET_BROKER
+    retire_idle_overflow(GetTickCount64());
+#endif
     *used=group_charge(group);return PET_CHILD_OK;
 }
 pet_child_result pet_group_admission(const pet_supervisor_group *group,

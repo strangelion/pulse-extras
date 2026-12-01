@@ -62,6 +62,14 @@ static inline unsigned pet_render_free_slot(pet_render_control *control){
     while(slot<PET_RENDER_SLOTS&&pet_render_read(&control->slots[slot].state)!=PET_RENDER_FREE)++slot;
     return slot;
 }
+/* A free slot is not proof of an empty broker. Check every registration,
+ * including paused clients and registrations not yet admitted by the GPU. */
+static inline BOOL pet_render_registrations_empty(pet_render_control *control){
+    if(!control)return FALSE;
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++)
+        if(pet_render_read(&control->slots[i].state)!=PET_RENDER_FREE)return FALSE;
+    return TRUE;
+}
 /* Only the authenticated child changes dimensions, and only after the
  * broker has drained and acknowledged release of the prior generation. */
 static inline BOOL pet_render_resume(pet_render_mailbox *box,unsigned w,unsigned h){
