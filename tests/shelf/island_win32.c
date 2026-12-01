@@ -33,8 +33,8 @@ typedef struct {
     uint32_t selected_index,hover_btn,press_btn,fullscreen_hidden,clock_minute;
     uint32_t volume_valid,volume_percent,volume_muted;
     uint32_t timer_running,timer_mode,timer_seconds;
-    uint32_t hover_pinned,hover_intent,lua_active;
-    uint64_t last_move_ms;
+    uint32_t hover_pinned,hover_intent,lua_active,raw_mouse_registered;
+    uint64_t last_move_ms,last_raw_trigger_ms;
     HWND menu_window;
     WCHAR selected_name[64];
     WCHAR weather_text[32];
@@ -381,6 +381,15 @@ int main(void) {
     CHECK(!input_event);
     SendMessageW(input.window,WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON2),0);
     CHECK(input_event==1);
+    /* Custom unified right-click menu: must be HTCLIENT (never click-through) and dispatch click */
+    input_event=0;
+    SendMessageW(input.window,WM_RBUTTONUP,0,MAKELPARAM(16,16));
+    CHECK(input.menu_window&&IsWindow(input.menu_window));
+    RECT mrc={0};CHECK(GetWindowRect(input.menu_window,&mrc));
+    CHECK(SendMessageW(input.menu_window,WM_NCHITTEST,0,MAKELPARAM((mrc.left+mrc.right)/2,mrc.top+20))==HTCLIENT);
+    SendMessageW(input.menu_window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(24,20));
+    SendMessageW(input.menu_window,WM_LBUTTONUP,0,MAKELPARAM(24,20));
+    CHECK(input.menu_window==NULL&&input_event==1);
     data=shelf_drag_data(source_path,sizeof(source_path)-1);CHECK(data);
     POINTL drop_point={0};DWORD effect=DROPEFFECT_COPY;
     CHECK(IDropTarget_Drop((IDropTarget *)input.target,&data->iface,0,drop_point,&effect)==S_OK);

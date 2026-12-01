@@ -81,6 +81,8 @@ static void shelf_menu_paint(ShelfMenu *m,HWND w){
 static LRESULT CALLBACK shelf_menu_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     ShelfMenu *m=(ShelfMenu *)data;
     switch(msg){
+        case WM_NCHITTEST:return HTCLIENT;
+        case WM_MOUSEACTIVATE:return MA_ACTIVATE;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:shelf_menu_paint(m,w);return 0;
         case WM_MOUSEMOVE:{
@@ -95,11 +97,13 @@ static LRESULT CALLBACK shelf_menu_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT
             return 0;
         case WM_LBUTTONDOWN:
             m->pressed=shelf_menu_hit(m,(short)HIWORD(lp));
+            SetCapture(w);
             InvalidateRect(w,NULL,FALSE);
             return 0;
         case WM_LBUTTONUP:{
+            if(GetCapture()==w)ReleaseCapture();
             int hit=shelf_menu_hit(m,(short)HIWORD(lp));
-            int ok=(hit>=0&&hit==m->pressed);
+            int ok=(hit>=0&&(m->pressed<0||hit==m->pressed));
             m->pressed=-1;
             LONG action=ok?m->items[hit].action:-1;
             ShelfMenuCallback cb=ok?m->callback:NULL;
@@ -108,6 +112,9 @@ static LRESULT CALLBACK shelf_menu_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT
             if(cb&&action>=0)cb(ctx,action);
             return 0;
         }
+        case WM_RBUTTONUP:
+            DestroyWindow(w);
+            return 0;
         case WM_KEYDOWN:
             if(wp==VK_ESCAPE){DestroyWindow(w);return 0;}
             if(wp==VK_UP){m->hover=(m->hover<=0?m->count-1:m->hover-1);InvalidateRect(w,NULL,FALSE);return 0;}
@@ -126,6 +133,7 @@ static LRESULT CALLBACK shelf_menu_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT
         case WM_KILLFOCUS:
             DestroyWindow(w);return 0;
         case WM_NCDESTROY:
+            if(GetCapture()==w)ReleaseCapture();
             if(m->owner_slot&&*m->owner_slot==w)*m->owner_slot=NULL;
             if(m->font){DeleteObject(m->font);m->font=NULL;}
             RemoveWindowSubclass(w,shelf_menu_proc,id);
@@ -156,7 +164,7 @@ static int shelf_menu_open(HWND *owner_slot,HWND parent,POINT screen_pt,PulseMat
         pos=pulse_window_clamp_origin(mi.rcWork,w,h,screen_pt);
     }
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",L"Smart Shelf Menu",
-        WS_POPUP,pos.x,pos.y,w,h,parent,NULL,NULL,NULL);
+        WS_POPUP|SS_NOTIFY,pos.x,pos.y,w,h,parent,NULL,NULL,NULL);
     if(!hwnd){HeapFree(GetProcessHeap(),0,m);return 0;}
     m->window=hwnd;
     m->font=pulse_window_font(hwnd,13);

@@ -43,8 +43,8 @@ typedef struct {
     uint32_t selected_index,hover_btn,press_btn,fullscreen_hidden,clock_minute;
     uint32_t volume_valid,volume_percent,volume_muted;
     uint32_t timer_running,timer_mode,timer_seconds;
-    uint32_t hover_pinned,hover_intent,lua_active;
-    uint64_t last_move_ms;
+    uint32_t hover_pinned,hover_intent,lua_active,raw_mouse_registered;
+    uint64_t last_move_ms,last_raw_trigger_ms;
     HWND menu_window;
     WCHAR selected_name[64];
     WCHAR weather_text[32];
@@ -350,7 +350,7 @@ static void resize(Island *s,HWND w) {
     if(s->resizing||s->moving||!GetWindowRect(w,&r)||!GetMonitorInfoW(pulse_window_monitor(s->visual.island_monitor,w),&mi)) return;
     // Window geometry follows the bounded spring; controls admit actions only at rest.
     float p=s->expansion.current<0?0:s->expansion.current;
-    float drop=shelf_unit(s->drop_track.current),hover=shelf_unit(s->hover_track.current);
+    float drop=shelf_unit(s->drop_track.current),hover=pulse_liquid_enabled(w)?0.0f:shelf_unit(s->hover_track.current);
     int cw=island_compact_width_dip(s);
     int ew=396;
     if(ew<cw+40)ew=cw+40;
@@ -788,6 +788,18 @@ static void signal_feedback(Island *s,uint32_t kind) {
     shelf_retarget(&s->feedback_track,0.0f,now,1800,1);
     schedule(s,s->window);
 }
+static void raw_mouse_sync(Island *s,HWND w) {
+    int want=(!s->closing&&!s->recording&&(s->visual.trigger==4||s->visual.trigger==1||s->visual.trigger==2));
+    if(s->raw_mouse_registered&&!want){
+        RAWINPUTDEVICE rid={0x01,0x02,RIDEV_REMOVE,NULL};
+        (void)RegisterRawInputDevices(&rid,1,sizeof(rid));
+        s->raw_mouse_registered=0;
+    }
+    if(want&&!s->raw_mouse_registered){
+        RAWINPUTDEVICE rid={0x01,0x02,RIDEV_INPUTSINK,w};
+        s->raw_mouse_registered=RegisterRawInputDevices(&rid,1,sizeof(rid))!=0;
+    }
+}
 static void hotkey(Island *s,HWND w) {
     if(s->hotkey_registered&&(s->visual.trigger!=2||s->recording||s->closing||
        s->registered_key!=s->visual.hotkey_key||s->registered_mods!=s->visual.hotkey_mods)) {
@@ -798,6 +810,7 @@ static void hotkey(Island *s,HWND w) {
         s->hotkey_registered=RegisterHotKey(w,hotkey_id,s->visual.hotkey_mods|MOD_NOREPEAT,s->visual.hotkey_key)!=0;
         if(s->hotkey_registered) {s->registered_key=s->visual.hotkey_key;s->registered_mods=s->visual.hotkey_mods;}
     }
+    raw_mouse_sync(s,w);
 }
 static void invoke_wheel_from(Island *s,uint32_t reason) {
     if(s->closing||s->recording) return;
@@ -981,7 +994,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(wp==liquid_timer){
                 if(!s->closing&&pulse_liquid_admitted(w)){
                     uint64_t now=shelf_now_ms();
-                    int active=(s->hovered||s->hover_track.active||s->expansion.active||s->moving||pulse_render_material_active(&s->material,now));
+                    int active=(s->hover_track.active||s->expansion.active||s->moving||pulse_render_material_active(&s->material,now));
                     ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
                     uint32_t ms=c&&c->gpu&&c->gpu->liquid.poll_interval?c->gpu->liquid.poll_interval:
                         pulse_render_lens_interval_active(s->visual.lens_refresh,s->visual.render_quality,0,0,active);
@@ -1101,7 +1114,6 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(!s->hovered){
                 TRACKMOUSEEVENT tracking={sizeof(tracking),TME_LEAVE,w,0};TrackMouseEvent(&tracking);
                 s->hovered=1;shelf_retarget_mode(&s->hover_track,1.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);schedule(s,w);
-                if(pulse_liquid_enabled(w)&&pulse_liquid_admitted(w))arm_liquid_timer(w,pulse_render_lens_interval_active(s->visual.lens_refresh,s->visual.render_quality,0,0,1));
                 if(s->visual.hover_expand&&!s->expanded&&!s->recording&&!s->moving){
                     s->hover_intent=1;(void)SetTimer(w,hover_timer,220u,NULL);
                 }
@@ -1198,6 +1210,26 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             }
             return 0;
         }
+        case WM_INPUT: {
+            if(!s->raw_mouse_registered||s->closing||s->recording||s->moving||s->dragging||s->fullscreen_hidden)break;
+            RAWINPUT ri={0};
+            UINT sz=sizeof(ri);
+            UINT got=GetRawInputData((HRAWINPUT)lp,RID_INPUT,&ri,&sz,sizeof(RAWINPUTHEADER));
+            if(got!=(UINT)-1&&got>=sizeof(RAWINPUTHEADER)+sizeof(RAWMOUSE)&&ri.header.dwType==RIM_TYPEMOUSE){
+                USHORT flags=ri.data.mouse.usButtonFlags;
+                uint64_t now=shelf_now_ms();
+                if(s->visual.trigger==4){
+                    int down=(s->visual.hotkey_key==VK_XBUTTON1)?((flags&RI_MOUSE_BUTTON_4_DOWN)!=0):((flags&RI_MOUSE_BUTTON_5_DOWN)!=0);
+                    int up=(s->visual.hotkey_key==VK_XBUTTON1)?((flags&RI_MOUSE_BUTTON_4_UP)!=0):((flags&RI_MOUSE_BUTTON_5_UP)!=0);
+                    if(down&&s->visual.confirm==1){s->last_raw_trigger_ms=now;invoke_wheel_from(s,6);}
+                    else if(up&&s->visual.confirm!=1){s->last_raw_trigger_ms=now;invoke_wheel(s);}
+                }else if(s->visual.trigger==1||s->visual.trigger==2){
+                    if((flags&RI_MOUSE_MIDDLE_BUTTON_DOWN)&&s->visual.confirm==1){s->last_raw_trigger_ms=now;invoke_wheel_from(s,6);}
+                    else if((flags&RI_MOUSE_MIDDLE_BUTTON_UP)&&s->visual.confirm!=1){s->last_raw_trigger_ms=now;invoke_wheel(s);}
+                }
+            }
+            break;
+        }
         case WM_XBUTTONDOWN:case WM_XBUTTONUP: {
             UINT button=HIWORD(wp);if(button!=XBUTTON1&&button!=XBUTTON2)return 0;
             uint32_t key=button==XBUTTON1?VK_XBUTTON1:VK_XBUTTON2;
@@ -1207,19 +1239,23 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                     s->visual.trigger=4;s->visual.hotkey_key=key;s->visual.hotkey_mods=0;
                     s->recording=0;
                     SetWindowTextW(w,L"Smart Shelf Island");
+                    hotkey(s,w);
                     if(s->event)s->event(s->user,3);
                 }
                 return TRUE;
             }
             if(s->visual.trigger!=4||s->visual.hotkey_key!=key)return 0;
+            if(s->last_raw_trigger_ms&&shelf_now_ms()-s->last_raw_trigger_ms<80u)return TRUE;
             if(msg==WM_XBUTTONDOWN&&s->visual.confirm==1)invoke_wheel_from(s,6);
             if(msg==WM_XBUTTONUP&&s->visual.confirm!=1)invoke_wheel(s);
             return TRUE;
         }
         case WM_MBUTTONDOWN:
+            if(s->last_raw_trigger_ms&&shelf_now_ms()-s->last_raw_trigger_ms<80u)return 0;
             if(s->visual.trigger!=0&&s->visual.trigger!=4&&s->visual.confirm==1)invoke_wheel_from(s,6);
             return 0;
         case WM_MBUTTONUP:
+            if(s->last_raw_trigger_ms&&shelf_now_ms()-s->last_raw_trigger_ms<80u)return 0;
             if(s->visual.trigger!=0&&s->visual.trigger!=4&&s->visual.confirm!=1)invoke_wheel(s);
             return 0;
         case WM_HOTKEY:
@@ -1289,6 +1325,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(s->dragging)retain_module();
             shelf_access_close(&s->access);
             if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
+            if(s->raw_mouse_registered) {RAWINPUTDEVICE rid={0x01,0x02,RIDEV_REMOVE,NULL};(void)RegisterRawInputDevices(&rid,1,sizeof(rid));s->raw_mouse_registered=0;}
             s->window=NULL;
             RemoveWindowSubclass(w,proc,id);
             detach(s,w);
@@ -1385,6 +1422,7 @@ int shelf_island_close(Island *s) {
     RemovePropW(w,shelf_drag_prop);
     shelf_access_close(&s->access);
     if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
+    if(s->raw_mouse_registered) {RAWINPUTDEVICE rid={0x01,0x02,RIDEV_REMOVE,NULL};(void)RegisterRawInputDevices(&rid,1,sizeof(rid));s->raw_mouse_registered=0;}
     detach(s,w);
     if(DestroyWindow(w)||!IsWindow(w)) {s->window=NULL;return !s->dragging;}
     retain_module();ShowWindow(w,SW_HIDE);return 0;
@@ -1404,7 +1442,7 @@ int shelf_island_open(Island *s) {
     s->window=w;s->expanded=0;s->feedback=0;s->drag_active=0;s->focus_part=0;s->closing=0;s->recording=0;
     s->layer_mode=0;s->layer_alpha=0;s->moving=0;s->region_diameter=0;s->resizing=0;
     s->hovered=0;s->hover_btn=IBTN_NONE;s->press_btn=IBTN_NONE;s->fullscreen_hidden=0;s->clock_minute=0xFFFFu;
-    s->hover_pinned=0;s->hover_intent=0;s->last_move_ms=0;s->menu_window=NULL;
+    s->hover_pinned=0;s->hover_intent=0;s->raw_mouse_registered=0;s->last_move_ms=0;s->last_raw_trigger_ms=0;s->menu_window=NULL;
     if(s->timer_seconds==0&&!s->timer_running)s->timer_seconds=s->timer_mode?300u:1500u;
     (void)island_refresh_audio(s);
     s->shown_count=s->count;s->shown_selected=s->selected;s->previous_count=s->count;s->previous_selected=s->selected;

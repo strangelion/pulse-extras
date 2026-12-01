@@ -301,10 +301,10 @@ const PanelFrame = struct {
             else => "不透明度：100%",
         }, action_opacity);
         self.nodes[28] = ui_model.button(switch (inst.visual.trigger) {
-            1 => "触发：灵动架中键",
-            2 => "触发：中键与自定义全局快捷键",
+            1 => "触发：全局鼠标中键",
+            2 => "触发：全局中键与自定义全局快捷键",
             3 => "触发：Pulse 宿主内快捷键",
-            4 => "触发：灵动岛鼠标侧键",
+            4 => "触发：全局鼠标侧键",
             else => "触发：仅显式按钮",
         }, action_trigger);
         self.nodes[29] = ui_model.button(if (inst.visual.icons != 0) "图标：开启" else "图标：关闭", action_icons);

@@ -458,9 +458,9 @@ static void settings_draw_shortcut_card(Settings *s,HWND w,HDC dc,RECT box,COLOR
         SetTextColor(dc,fg);
         DrawTextW(dc,L"呼出快捷轮盘 · 快捷键 / 侧键",-1,&title_rc,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
         const WCHAR *hint=recording?L"● 正在录制：请按组合键、鼠标侧键(X1/X2)或中键（Esc 取消）":
-            s->cached_visual.trigger==4?L"点击重新录入 · 当前绑定鼠标侧键":
-            s->cached_visual.trigger==1?L"点击重新录入 · 当前绑定鼠标中键":
-            s->cached_visual.trigger==2?(s->hotkey_registered?L"点击重新录入 · 全局热键已生效":L"点击重新录入 · 打开灵动岛后生效"):
+            s->cached_visual.trigger==4?L"点击重新录入 · 全局鼠标侧键（灵动岛开启后全局生效）":
+            s->cached_visual.trigger==1?L"点击重新录入 · 全局鼠标中键（灵动岛开启后全局生效）":
+            s->cached_visual.trigger==2?(s->hotkey_registered?L"点击重新录入 · 全局热键已生效":L"点击重新录入 · 打开灵动岛后全局生效"):
             L"点击此处直接录入键盘组合键、鼠标侧键或中键";
         SetTextColor(dc,sub);
         DrawTextW(dc,hint,-1,&sub_rc,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);

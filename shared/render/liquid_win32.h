@@ -5,6 +5,7 @@
 #define PULSE_RENDER_LIQUID_WIN32_H
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <d3dcommon.h>
 #include <string.h>
@@ -55,11 +56,13 @@ typedef struct {
     ID3D11PixelShader *ps;
     ID3D11SamplerState *sampler;
     ID3D11Buffer *constants;
+    ID3D11DeviceContext1 *ctx1;
+    ID3DDeviceContextState *state;
     ID2D1Bitmap *bitmap;
     ID2D1RenderTarget *bitmap_target;
     UINT iw,ih,ow,oh;
     ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start,last_change;
-    uint32_t valid,ready,failed,idle_polls,poll_interval,masked_input;
+    uint32_t valid,ready,failed,idle_polls,poll_interval,masked_input,state_checked;
     PulseLiquidParams last_params;
 #ifdef PULSE_ENABLE_VULKAN
     PulseVkLive *vk_live;
@@ -114,6 +117,8 @@ static inline void pulse_liquid_capture_release(PulseLiquid *l) {
 }
 static inline void pulse_liquid_dispose(PulseLiquid *l) {
     pulse_liquid_capture_release(l);
+    if(l->state)l->state->lpVtbl->Release(l->state);
+    if(l->ctx1)l->ctx1->lpVtbl->Release(l->ctx1);
     if(l->vs)l->vs->lpVtbl->Release(l->vs);
     if(l->ps)l->ps->lpVtbl->Release(l->ps);
     if(l->sampler)l->sampler->lpVtbl->Release(l->sampler);
@@ -202,17 +207,34 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
 failed:
     pulse_liquid_images_release(l);return 0;
 }
+static inline void pulse_liquid_ensure_state(PulseLiquid *l,ID3D11Device *device,ID3D11DeviceContext *ctx) {
+    if(l->state_checked)return;
+    l->state_checked=1;
+    static const GUID dev1_iid={0xa04bfb29,0x08ef,0x43d6,{0xa4,0x9c,0xa9,0xbd,0xbd,0xcb,0xe6,0x86}};
+    static const GUID ctx1_iid={0xbb2c6faa,0xb5fb,0x4082,{0x8e,0x6b,0x38,0x8b,0x8c,0xfa,0x90,0xe1}};
+    static const GUID dev_iid={0xdb6f6ddb,0xac77,0x4e88,{0x82,0x53,0x81,0x9d,0xf9,0xbb,0xf1,0x40}};
+    ID3D11Device1 *d1=NULL;
+    if(FAILED(device->lpVtbl->QueryInterface(device,&dev1_iid,(void **)&d1))||!d1)return;
+    if(SUCCEEDED(ctx->lpVtbl->QueryInterface(ctx,&ctx1_iid,(void **)&l->ctx1))&&l->ctx1){
+        D3D_FEATURE_LEVEL fl=device->lpVtbl->GetFeatureLevel(device);
+        if(FAILED(d1->lpVtbl->CreateDeviceContextState(d1,0,&fl,1,D3D11_SDK_VERSION,&dev_iid,NULL,&l->state))||!l->state){
+            l->ctx1->lpVtbl->Release(l->ctx1);
+            l->ctx1=NULL;
+        }
+    }
+    d1->lpVtbl->Release(d1);
+}
 static inline int pulse_liquid_render(PulseLiquid *l,ID3D11Device *device,ID3D11DeviceContext *ctx,const PulseLiquidParams *params) {
     if(!l->srv||!l->rtv||!pulse_liquid_shaders(l,device))return 0;
     if(params->shape[0]<=0||params->shape[1]<=0||params->shape[0]>l->ow||params->shape[1]>l->oh)return 0;
+    pulse_liquid_ensure_state(l,device,ctx);
+    ID3DDeviceContextState *prev_state=NULL;
+    int isolated=(l->ctx1!=NULL&&l->state!=NULL);
+    if(isolated)l->ctx1->lpVtbl->SwapDeviceContextState(l->ctx1,l->state,&prev_state);
+    else ctx->lpVtbl->ClearState(ctx);
     D3D11_VIEWPORT viewport={0,0,params->shape[0],params->shape[1],0,1};
     ID3D11ShaderResourceView *null_srv=NULL;
     ID3D11RenderTargetView *null_rtv=NULL;
-    /* Avoid ClearState(), which invalidates Direct2D's cached D3D11 state
-     * and causes pipeline rebuild stutters on rapid motion. Bind only our
-     * lens stage and cleanly unbind SRV/RTV afterward before D2D resumes. */
-    ctx->lpVtbl->OMSetRenderTargets(ctx,1,&null_rtv,NULL);
-    ctx->lpVtbl->PSSetShaderResources(ctx,0,1,&null_srv);
     ctx->lpVtbl->UpdateSubresource(ctx,(ID3D11Resource *)l->constants,0,NULL,params,0,0);
     ctx->lpVtbl->IASetInputLayout(ctx,NULL);
     ctx->lpVtbl->IASetPrimitiveTopology(ctx,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -229,6 +251,12 @@ static inline int pulse_liquid_render(PulseLiquid *l,ID3D11Device *device,ID3D11
     ctx->lpVtbl->Draw(ctx,3,0);
     ctx->lpVtbl->PSSetShaderResources(ctx,0,1,&null_srv);
     ctx->lpVtbl->OMSetRenderTargets(ctx,1,&null_rtv,NULL);
+    if(isolated){
+        l->ctx1->lpVtbl->SwapDeviceContextState(l->ctx1,prev_state,NULL);
+        if(prev_state)prev_state->lpVtbl->Release(prev_state);
+    }else{
+        ctx->lpVtbl->ClearState(ctx);
+    }
     return SUCCEEDED(device->lpVtbl->GetDeviceRemovedReason(device));
 }
 static inline HRESULT pulse_liquid_connect(PulseLiquid *l,ID3D11Device *device,HMONITOR monitor) {
@@ -268,6 +296,8 @@ done:
 static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *device,ID3D11DeviceContext *ctx,
                                        int width,int height,int diameter,uint32_t quality,PulseLensOptions optics,int pressured) {
     int was_ready=l->ready!=0;
+    int can_keep=(was_ready&&l->output&&!l->masked_input&&(UINT)width<=l->ow&&(UINT)height<=l->oh&&
+                  l->last_params.shape[0]==(float)width&&l->last_params.shape[1]==(float)height);
     l->ready=0;
     if(!pulse_liquid_admitted(w)||width<=0||height<=0||width>2048||height>2048){
         pulse_liquid_note(w,pulse_liquid_enabled(w)?DXGI_ERROR_UNSUPPORTED:S_OK);
@@ -279,17 +309,20 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     HMONITOR monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
     RECT r={0};
     if(!GetWindowRect(w,&r)){pulse_liquid_note(w,E_HANDLE);return 0;}
-    if(l->dup&&monitor!=l->monitor)pulse_liquid_capture_release(l);
+    if(l->dup&&monitor!=l->monitor){pulse_liquid_capture_release(l);can_keep=0;}
     if(!pulse_liquid_shaders(l,device)){pulse_liquid_note(w,E_FAIL);return 0;}
     if(!l->dup){
         HRESULT hr=pulse_liquid_connect(l,device,monitor);
         if(FAILED(hr)){pulse_liquid_note(w,hr);l->retry_at=now+2000;l->poll_interval=66;return 0;}
     }
-    /* Single-output, unrotated capture only. Do not use partially valid
-     * pixels when a window crosses an output or is beyond its desktop. */
-    if(r.left<l->desktop.left||r.top<l->desktop.top||r.right>l->desktop.right||r.bottom>l->desktop.bottom||
-       r.right-r.left!=width||r.bottom-r.top!=height){
+    /* Single-output, unrotated capture only. Do not drop capture on a transient
+     * 1-frame client/window size mismatch while resizing on the same monitor. */
+    if(r.left<l->desktop.left||r.top<l->desktop.top||r.right>l->desktop.right||r.bottom>l->desktop.bottom){
         pulse_liquid_note(w,DXGI_ERROR_UNSUPPORTED);pulse_liquid_capture_release(l);return 0;
+    }
+    if(r.right-r.left!=width||r.bottom-r.top!=height){
+        if(can_keep){l->ready=1;return 1;}
+        return 0;
     }
     PulseRenderRect display={l->desktop.left,l->desktop.top,l->desktop.right,l->desktop.bottom};
     PulseRenderRect window={r.left,r.top,r.right,r.bottom};
@@ -321,8 +354,9 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                 /* A static desktop can produce no new frame after a crop
                  * miss. Reconnect at a bounded rate to request fresh input. */
                 if(now-l->miss_since>=120&&(!l->last_reconnect||now-l->last_reconnect>=500)){
-                    pulse_liquid_capture_release(l);l->last_reconnect=now;
+                    pulse_liquid_capture_release(l);l->last_reconnect=now;can_keep=0;
                 }
+                if(can_keep){l->ready=1;return 1;}
                 pulse_liquid_note(w,hr);return 0;
             }
         }else if(FAILED(hr)){
@@ -334,10 +368,9 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             const int desktop_changed=info.LastPresentTime.QuadPart!=0;
             const int fresh=pulse_render_lens_copy(l->masked_input,masked,desktop_changed);
             const int reuse=pulse_render_lens_reuse(covered,masked,desktop_changed);
-            if(!reuse)l->valid=0;
+            if(masked){l->valid=0;l->masked_input=1;can_keep=0;pulse_liquid_note_mask(w,1);}
             if(desktop_changed){l->idle_polls=0;l->last_change=now;}
             else if(l->idle_polls<32u)++l->idle_polls;
-            if(masked){l->masked_input=1;pulse_liquid_note_mask(w,1);}
 #ifdef PULSE_ENABLE_VULKAN
             if(masked){
                 /* An older result may predate the OS mask. Only D3D can
@@ -358,6 +391,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
 #ifdef PULSE_ENABLE_VULKAN
                     ++l->vk_generation;l->vk_sampled_at=now;
 #endif
+                    was_ready=0;
                 }
                 desktop->lpVtbl->Release(desktop);
             }
@@ -376,10 +410,10 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                 }
                 return 0;
             }
-            if(!reuse)was_ready=0;
         }
     }
     if(!covered||!l->valid){
+        if(can_keep){l->ready=1;return 1;}
 #ifdef PULSE_ENABLE_VULKAN
         pulse_vk_live_release(&l->vk_live);l->vk_ready=0;l->vk_stable_since=0;
 #endif

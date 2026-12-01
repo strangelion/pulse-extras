@@ -311,18 +311,23 @@ quality, five material preview cards (`纯色`, `亚克力`, `Mica`, `Mica Alt`,
 `液态玻璃`), liquid consent, and optics controls with conditional enablement and
 system dark-mode scroll/combo theming (`DarkMode_Explorer`). Portable style
 configuration and presets live in `shared/render/style_config.{h,zig}` for reuse
-by other applications. Tab 1 provides a full-width Pulse-style keycap shortcut
-viewer & direct in-place recorder supporting keyboard chords, mouse side buttons
-(`XBUTTON1`/`XBUTTON2`), and middle-click without needing the Island open.
+by other applications. Tab 1 provides a full-width Pulse-style keycap shortcut viewer & direct
+in-place recorder supporting keyboard chords, mouse side buttons
+(`XBUTTON1`/`XBUTTON2`), and middle-click without needing the Island open; when
+the Island is active, global mouse side/middle-button modes register event-driven
+Win32 Raw Input (`RIDEV_INPUTSINK`, removed on mode change/close) so the radial
+wheel triggers globally outside the Island as well.
 
 Shared renderers (`shared/render/`) and Island chrome address latency, frame
 pacing, and GPU compatibility: Desktop Acrylic omits `WS_SYSMENU`/caption box
 flags so Windows 11 never draws a phantom top-right `×`; animations use QPC
 millisecond clocks (`pulse_window_now_ms`) with C2 quintic easing
 (`pulse_motion_smoother`), frame-paced free-drag throttling, and `SWP_NOREDRAW`
-morph resizing; Liquid Glass raises capture padding to 64 px, avoids full D3D11
-`ClearState` stalls, and keeps active 16 ms refraction for 350 ms on motion or
-desktop changes; DirectWrite applies `NATURAL_SYMMETRIC` grayscale rendering;
-Vulkan and D3D11 adapt across discrete, UMA/ReBAR iGPU, multi-GPU, and software
-fallback environments. Installed-host acceptance remains deferred and tracked in
-the [final host acceptance record](final-host-acceptance.md).
+morph resizing; Liquid Glass raises capture padding to 64 px, isolates its D3D11
+lens pipeline via `ID3D11DeviceContext1::SwapDeviceContextState`, retains the
+last valid refracted frame across transient DXGI/resize waits, avoids hover
+width wobble, and keeps active 16 ms refraction for 350 ms on motion or desktop
+changes; DirectWrite applies `NATURAL_SYMMETRIC` grayscale rendering; Vulkan and
+D3D11 adapt across discrete, UMA/ReBAR iGPU, multi-GPU, and software fallback
+environments. Installed-host acceptance remains deferred and tracked in the
+[final host acceptance record](final-host-acceptance.md).
