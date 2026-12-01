@@ -1035,6 +1035,16 @@ fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize)
         const used_mib = (used +| (1024 * 1024 - 1)) / (1024 * 1024);
         stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\n动态准入计费 {d}/{d} MiB（含 Broker，非实际占用）· 新实例需 128 MiB；可用预算 {d} MiB", .{ used_mib, instance.runtime_limits.commit_mib, @as(u64, instance.runtime_limits.commit_mib) -| used_mib }) catch unreachable).len;
     }
+    const block_reason: []const u8 = if (instance.stop_requested) "正在停止会话" else switch (instance.session.startBlock()) {
+        .none => "可提交新增请求（实际启动由原生准入复核）",
+        .phase => "会话尚未就绪",
+        .instance_limit => "达到配置实例上限；停止会话后可在全局设置修改",
+        .budget => "启动预算不足或保守准入限制",
+        .plan => "启动计划执行中",
+        .starting => "已有新增请求",
+        .stopping => "正在停止实例",
+    };
+    stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\n实例上限 {d}/{d} · 新增：{s}", .{ instance.session.owned.load(.acquire), instance.session.limits.instances, block_reason }) catch unreachable).len;
     content.children[first + 2] = changingCaption(&content.render_ids[2], "render.broker", content.render_text[2][0..stats_len]);
 }
 
@@ -1389,7 +1399,7 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
             const limits_text = if (instance.runtime_policy.capture_crashes)
                 std.fmt.bufPrint(&content.limits_text, "保守准入：无共享服务最多 {d} / 共享服务最多 {d}；每实例含转储监控预留 256 MiB。保存后下次启动生效。", .{ plain_limit, shared_limit }) catch unreachable
             else
-                std.fmt.bufPrint(&content.limits_text, "动态准入估算上限：无共享服务 {d} / 共享服务 {d}。新实例预留 128 MiB，已就绪实例按内核内存峰值 + 16 MiB（32–128 MiB）计费；Broker 预留 128 MiB。每进程硬上限仍为 128 MiB。实际数量取决于采样及系统资源；保存后下次启动生效。", .{ plain_limit, shared_limit }) catch unreachable;
+                std.fmt.bufPrint(&content.limits_text, "动态准入理论上限：无 Broker {d} / 含 Broker {d}。新实例需 128 MiB；就绪实例按峰值加 8–16 MiB 余量计费，普通最低 24 MiB，符合条件的共享内置实例最低 16 MiB。Broker 预留 128 MiB，另计共享图集。每进程硬上限 128 MiB；实际数量以原生准入为准。保存后下次启动生效。", .{ plain_limit, shared_limit }) catch unreachable;
             content.children[5] = changingCaption(&content.limits_id, "settings.limits", limits_text);
             const editable = instance.loaded and instance.pending == 0 and !runtimeBusy(instance);
             content.limits_inputs[0] = numberField(&content.limits_pairs[0], "settings.instances", "实例上限（1–1024）", editable);

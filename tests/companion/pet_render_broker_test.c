@@ -145,6 +145,17 @@ int main(int argc,char **argv){
     CHECK(SetEvent(full_wait[PET_RENDER_SLOTS]));
     CHECK(WaitForMultipleObjects(PET_RENDER_SLOTS+1u,full_wait,FALSE,0)==WAIT_OBJECT_0+PET_RENDER_SLOTS);
     for(unsigned i=0;i<PET_RENDER_SLOTS+1u;i++)CHECK(CloseHandle(full_wait[i]));
+    CHECK(pet_render_next_cursor(0)==1);
+    CHECK(pet_render_next_cursor(PET_RENDER_SLOTS-1)==0);
+    /* Under a continuously full queue, each slot receives one turn per
+     * round even when batches contain four adjacent requests. */
+    unsigned cursor=0,visited[PET_RENDER_SLOTS]={0};
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++){
+        ++visited[cursor];
+        cursor=pet_render_next_cursor(cursor);
+    }
+    CHECK(cursor==0);
+    for(unsigned i=0;i<PET_RENDER_SLOTS;i++)CHECK(visited[i]==1);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH,PET_FRAME_HEIGHT)==2);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH/2,PET_FRAME_HEIGHT/2)==2);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH+1,PET_FRAME_HEIGHT)==4);

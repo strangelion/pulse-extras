@@ -185,7 +185,7 @@ static void batch_expand(BrokerBatch *b,BrokerSlot *slots,PulseVkDxDevice *g){
     }
 }
 
-static void batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
+static unsigned batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
     PulseBatchItem items[BATCH_LIMIT];uint32_t pinned=0;
     b->count=0;b->width=0;b->height=0;b->transfers=0;
     uint32_t row_x=0,row_y=0,row_h=0;
@@ -216,9 +216,10 @@ static void batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor){
         if(row_x>b->width)b->width=row_x;
         if(row_y+row_h>b->height)b->height=row_y+row_h;
     }
-    if(!b->count)return;
+    if(!b->count)return cursor;
     if(pulse_vk_scene_submit_extent(&b->scene,b->width,b->height,items,b->count,0)!=VK_SUCCESS)ExitProcess(2);
     b->phase=1;b->since=GetTickCount64();pulse_render_inc(&b->dispatches);b->sprites+=b->count;
+    return pet_render_next_cursor(b->slots[b->count-1]);
 }
 static void batch_poll(BrokerBatch *b,BrokerSlot *slots){
     if(!b->phase)return;
@@ -356,7 +357,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 if(delay>2u)delay=2u;
             }else{
                 batch_expand(batch,slots,&group);
-                batch_submit(batch,slots,cursor);
+                cursor=batch_submit(batch,slots,cursor);
                 if(batch->phase&&delay>8u)delay=8u;
             }
         }
@@ -382,7 +383,6 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
         InterlockedExchange64(&control->sprites,(LONG64)batch->sprites);
         InterlockedExchange64(&control->hits,(LONG64)batch->hits);
         InterlockedExchange64(&control->uploads,(LONG64)batch->uploads);
-        cursor=(cursor+1)%PET_RENDER_SLOTS;
         if(WaitForMultipleObjects(nwait,waits,FALSE,delay)==WAIT_FAILED)ExitProcess(2);
     }
     fprintf(stderr,"Companion broker: dispatches=%llu sprites=%llu cache-hits=%llu uploads=%llu\n",

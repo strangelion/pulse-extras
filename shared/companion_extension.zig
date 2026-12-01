@@ -1037,18 +1037,28 @@ pub const Session = struct {
         self.phase.store(@backingInt(phase), .release);
     }
 
-    pub fn canStart(self: *const Session) bool {
+    pub const StartBlock = enum { none, phase, instance_limit, budget, plan, starting, stopping };
+
+    // One gate for both action enablement and its explanation. The worker
+    // still revalidates native admission, including system memory headroom.
+    pub fn startBlock(self: *const Session) StartBlock {
+        if (self.phase.load(.acquire) != @backingInt(Phase.running)) return .phase;
+        if (self.plan_active.load(.acquire)) return .plan;
+        if (self.pending_start.load(.acquire)) return .starting;
+        if (self.pending_stop.load(.acquire) != 0 or self.stopping_id.load(.acquire) != 0) return .stopping;
         const owned = self.owned.load(.acquire);
+        if (owned >= self.limits.instances) return .instance_limit;
         const used = self.admission_used.load(.acquire);
         const adaptive = self.adaptive_admission.load(.acquire) and used != admission_unknown;
         const budget: u64 = @as(u64, self.limits.commit_mib) * 1024 * 1024;
-        const enough = if (adaptive)
-            owned < self.limits.instances and used <= budget and model.child_commit_ceiling <= budget - used
-        else
-            owned < self.policy.conservativeWithBroker(self.limits, self.render_reserved_mib.load(.acquire));
-        return self.phase.load(.acquire) == @backingInt(Phase.running) and enough and
-            !self.plan_active.load(.acquire) and !self.pending_start.load(.acquire) and
-            self.pending_stop.load(.acquire) == 0 and self.stopping_id.load(.acquire) == 0;
+        if (adaptive) {
+            if (used > budget or model.child_commit_ceiling > budget - used) return .budget;
+        } else if (owned >= self.policy.conservativeWithBroker(self.limits, self.render_reserved_mib.load(.acquire))) return .budget;
+        return .none;
+    }
+
+    pub fn canStart(self: *const Session) bool {
+        return self.startBlock() == .none;
     }
 
     // Called only by the UI producer. A duplicate request is not queued.
@@ -1958,4 +1968,19 @@ test "adaptive UI admission preserves startup allowance and instance limit" {
     try std.testing.expect(session.canStart());
     session.owned.store(16, .release);
     try std.testing.expect(!session.canStart());
+    try std.testing.expectEqual(Session.StartBlock.instance_limit, session.startBlock());
+    session.owned.store(15, .release);
+    session.admission_used.store(897 * 1024 * 1024, .release);
+    try std.testing.expectEqual(Session.StartBlock.budget, session.startBlock());
+    session.admission_used.store(896 * 1024 * 1024, .release);
+    session.plan_active.store(true, .release);
+    try std.testing.expectEqual(Session.StartBlock.plan, session.startBlock());
+    session.plan_active.store(false, .release);
+    session.pending_start.store(true, .release);
+    try std.testing.expectEqual(Session.StartBlock.starting, session.startBlock());
+    session.pending_start.store(false, .release);
+    session.pending_stop.store(1, .release);
+    try std.testing.expectEqual(Session.StartBlock.stopping, session.startBlock());
+    session.pending_stop.store(0, .release);
+    try std.testing.expectEqual(Session.StartBlock.none, session.startBlock());
 }

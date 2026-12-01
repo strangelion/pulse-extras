@@ -42,6 +42,11 @@ static inline BOOL pet_render_size(unsigned w,unsigned h){
     return w>=PET_FRAME_WIDTH/2&&w<=PET_FRAME_WIDTH*2&&
         h>=PET_FRAME_HEIGHT/2&&h<=PET_FRAME_HEIGHT*2;
 }
+/* Advance only on successful submission, past the final selected slot.
+ * Wakeups, fence polls and empty batches do not consume a turn. */
+static inline unsigned pet_render_next_cursor(unsigned last){
+    return (last+1u)%PET_RENDER_SLOTS;
+}
 /* Four ordinary cells fit the compact 2x2 scene. Larger requested
  * surfaces use the original maximum 2x2 arrangement of 200% cells.
  * Once expanded, keep capacity until broker exit to avoid resize churn. */
