@@ -77,14 +77,32 @@ pub const Visual = extern struct {
     motion: u32 = 1, // 0 off, 1 normal, 2 fast, 3 relaxed
     theme: u32 = 0, // 0 slate, 1 indigo, 2 jade
     opacity: u32 = 255,
-    trigger: u32 = 0, // 0 explicit only, 1 middle button on island, 2 + Ctrl Alt Space
+    trigger: u32 = 0, // 0 explicit, 1 middle, 2 global chord, 3 Pulse chord, 4 island side button
     icons: u32 = 1,
     hotkey_key: u32 = 0x20,
     hotkey_mods: u32 = 3, // Win32 ALT=1 CTRL=2 SHIFT=4
     effect: u32 = 1, // 0 cubic, 1 bounded spring
+    confirm: u32 = 1, // 0 click, 1 release, 2 dwell, 3 gesture
+    dwell_ms: u32 = 300,
+    gesture_dip: u32 = 24,
+    island_position: u32 = 0, // 0 top center, 1..8 fixed, 9 free
+    island_monitor: u32 = 0,
+    island_x: u32 = 500,
+    island_y: u32 = 0,
+    island_palette: u32 = 0,
+    island_style: u32 = 0,
+    island_width: u32 = 100,
+    island_height: u32 = 100,
+    island_radius: u32 = 18,
+    render_quality: u32 = 0,
+    lens_refraction: u32 = 11,
+    lens_blur: u32 = 3,
+    lens_dispersion: u32 = 2,
+    lens_highlight: u32 = 100,
+    lens_refresh: u32 = 0,
 
     pub fn valid(self: Visual) bool {
-        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 3 and self.icons <= 1 and self.effect <= 1 and validChord(self.hotkey_key, self.hotkey_mods);
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 4 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= 257 and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and (self.island_style == 0 or (self.island_style >= 6 and self.island_style <= 9)) and self.render_quality <= 4 and self.lens_refraction <= 20 and self.lens_blur <= 12 and self.lens_dispersion <= 4 and self.lens_highlight <= 200 and self.lens_refresh <= 3 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and (if (self.trigger == 4) self.hotkey_mods == 0 and (self.hotkey_key == 5 or self.hotkey_key == 6) else validChord(self.hotkey_key, self.hotkey_mods));
     }
 
     pub fn validChord(key: u32, mods: u32) bool {
@@ -105,17 +123,24 @@ pub const Full = struct { wheel: dual.Config, visual: Visual = .{} };
 
 pub fn encodeFull(cfg: *const dual.Config, visual: Visual, out: []u8) ![]const u8 {
     if (!visual.valid()) return error.InvalidProfile;
-    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/3\n{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect });
+    const prefix = try std.fmt.bufPrint(out, "PULSE-SHELF/{d}\n{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ @as(u32, if (visual.island_style == 9) 10 else if (visual.trigger == 4) 9 else 8), visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect, visual.confirm, visual.dwell_ms, visual.gesture_dip, visual.island_position, visual.island_monitor, visual.island_x, visual.island_y, visual.island_palette, visual.island_style, visual.island_width, visual.island_height, visual.island_radius, visual.render_quality, visual.lens_refraction, visual.lens_blur, visual.lens_dispersion, visual.lens_highlight, visual.lens_refresh });
     const body = try encode(cfg, out[prefix.len..]);
     return out[0 .. prefix.len + body.len];
 }
 
 pub fn decodeFull(bytes: []const u8) !Full {
     if (bytes.len > capacity) return error.InvalidProfile;
-    if (std.mem.startsWith(u8, bytes, "PULSE-SHELF/1")) return .{ .wheel = try decode(bytes) };
+    if (std.mem.startsWith(u8, bytes, "PULSE-SHELF/1\n") or std.mem.startsWith(u8, bytes, "PULSE-SHELF/1\r\n")) return .{ .wheel = try decode(bytes) };
     const first = std.mem.indexOfScalar(u8, bytes, '\n') orelse return error.InvalidProfile;
     const version3 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/3");
-    if (!version3 and !std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
+    const version4 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/4");
+    const version5 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/5");
+    const version6 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/6");
+    const version7 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/7");
+    const version10 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/10");
+    const version9 = version10 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/9");
+    const version8 = version9 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/8");
+    if (!version3 and !version4 and !version5 and !version6 and !version7 and !version8 and !std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/2")) return error.InvalidProfile;
     const rest = bytes[first + 1 ..];
     const next = std.mem.indexOfScalar(u8, rest, '\n') orelse return error.InvalidProfile;
     var values = std.mem.splitScalar(u8, trim(rest[0..next]), ',');
@@ -125,12 +150,38 @@ pub fn decodeFull(bytes: []const u8) !Full {
     v.opacity = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     v.trigger = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     v.icons = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
-    if (version3) {
+    if (version3 or version4 or version5 or version6 or version7 or version8) {
         v.hotkey_key = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.hotkey_mods = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.effect = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     } else if (v.trigger > 2) return error.InvalidProfile;
-    if (values.next() != null or !v.valid()) return error.InvalidProfile;
+    if (version4 or version5 or version6 or version7 or version8) {
+        v.confirm = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.dwell_ms = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.gesture_dip = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    }
+    if (version5 or version6 or version7 or version8) v.island_position = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    if (version6 or version7 or version8) {
+        v.island_monitor = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_x = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_y = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_palette = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_style = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_width = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_height = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.island_radius = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    }
+    if (version7 or version8) v.render_quality = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    if (version8) {
+        v.lens_refraction = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.lens_blur = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.lens_dispersion = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.lens_highlight = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+        v.lens_refresh = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    }
+    if (!version10 and v.island_style == 9) return error.InvalidProfile;
+    if (v.island_style >= 1 and v.island_style <= 5) v.island_style = 0;
+    if (values.next() != null or (v.trigger == 4 and !version9) or !v.valid()) return error.InvalidProfile;
     return .{ .wheel = try decode(rest[next + 1 ..]), .visual = v };
 }
 
@@ -161,4 +212,103 @@ test "missing custom binding remains an inert ID even in hidden slot" {
     var bytes: [capacity]u8 = undefined;
     const restored = try decode(try encode(&cfg, &bytes));
     try std.testing.expectEqualStrings("user.copy-name", restored.inner[15]);
+}
+
+test "V4 confirmation controls roundtrip and reject unsafe bounds" {
+    var cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    const visual: Visual = .{ .confirm = 3, .dwell_ms = 500, .gesture_dip = 48 };
+    const restored = try decodeFull(try encodeFull(&cfg, visual, &bytes));
+    try std.testing.expectEqualDeep(visual, restored.visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .confirm = 4 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .dwell_ms = 0 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .gesture_dip = 65 }, &bytes));
+    const old = "PULSE-SHELF/3\n1,0,255,0,1,32,3,1\n";
+    @memcpy(bytes[0..old.len], old);
+    const body = try encode(&cfg, bytes[old.len..]);
+    const legacy = try decodeFull(bytes[0 .. old.len + body.len]);
+    try std.testing.expectEqual(@as(u32, 1), legacy.visual.confirm);
+}
+
+test "V5 island anchor roundtrip and legacy default" {
+    const cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    for (0..10) |anchor| {
+        const visual: Visual = .{ .island_position = @intCast(anchor) };
+        const restored = try decodeFull(try encodeFull(&cfg, visual, &bytes));
+        try std.testing.expectEqualDeep(visual, restored.visual);
+    }
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_position = 10 }, &bytes));
+    const old = "PULSE-SHELF/4\n1,0,255,0,1,32,3,1,1,300,24\n";
+    @memcpy(bytes[0..old.len], old);
+    const body = try encode(&cfg, bytes[old.len..]);
+    const legacy = try decodeFull(bytes[0 .. old.len + body.len]);
+    try std.testing.expectEqual(@as(u32, 0), legacy.visual.island_position);
+}
+
+test "V6 island appearance and placement roundtrip" {
+    const cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    const v: Visual = .{ .island_position = 9, .island_monitor = 3, .island_x = 740, .island_y = 840, .island_palette = 7, .island_style = 6, .island_width = 135, .island_height = 85, .island_radius = 0 };
+    try std.testing.expectEqualDeep(v, (try decodeFull(try encodeFull(&cfg, v, &bytes))).visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_x = 1001 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_width = 0 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_radius = 81 }, &bytes));
+    const old = "PULSE-SHELF/5\n1,0,255,0,1,32,3,1,1,300,24,8\n";
+    @memcpy(bytes[0..old.len], old);
+    const body = try encode(&cfg, bytes[old.len..]);
+    const legacy = try decodeFull(bytes[0 .. old.len + body.len]);
+    try std.testing.expectEqual(@as(u32, 8), legacy.visual.island_position);
+    try std.testing.expectEqual(@as(u32, 100), legacy.visual.island_height);
+    try std.testing.expectEqual(@as(u32, 18), legacy.visual.island_radius);
+}
+
+test "V7 rendering quality and system materials" {
+    const cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    const v: Visual = .{ .island_style = 7, .render_quality = 4 };
+    try std.testing.expectEqualDeep(v, (try decodeFull(try encodeFull(&cfg, v, &bytes))).visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .render_quality = 5 }, &bytes));
+}
+
+test "V8 optical options persist and remain bounded" {
+    const cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    const v: Visual = .{ .island_style = 8, .lens_refraction = 20, .lens_blur = 12, .lens_dispersion = 4, .lens_highlight = 200, .lens_refresh = 3 };
+    try std.testing.expectEqualDeep(v, (try decodeFull(try encodeFull(&cfg, v, &bytes))).visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .lens_refraction = 21 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .lens_refresh = 4 }, &bytes));
+    const old = "PULSE-SHELF/7\n1,0,255,0,1,32,3,1,1,300,24,0,0,500,0,0,8,100,100,18,0\n";
+    @memcpy(bytes[0..old.len], old);
+    const body = try encode(&cfg, bytes[old.len..]);
+    const legacy = try decodeFull(bytes[0 .. old.len + body.len]);
+    try std.testing.expectEqual(@as(u32, 11), legacy.visual.lens_refraction);
+    try std.testing.expectEqual(@as(u32, 0), legacy.visual.lens_refresh);
+}
+
+test "V9 side buttons roundtrip only as window-local triggers" {
+    const cfg: dual.Config = .{};
+    var bytes: [capacity]u8 = undefined;
+    const side: Visual = .{ .trigger = 4, .hotkey_key = 6, .hotkey_mods = 0 };
+    const encoded = try encodeFull(&cfg, side, &bytes);
+    try std.testing.expect(std.mem.startsWith(u8, encoded, "PULSE-SHELF/9\n"));
+    try std.testing.expectEqualDeep(side, (try decodeFull(encoded)).visual);
+    bytes["PULSE-SHELF/".len] = '8';
+    try std.testing.expectError(error.InvalidProfile, decodeFull(encoded));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .trigger = 2, .hotkey_key = 6 }, &bytes));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .trigger = 4, .hotkey_key = 6 }, &bytes));
+}
+
+test "retired simulated materials migrate to solid and Mica Alt roundtrips" {
+    const cfg: dual.Config = .{};
+    var buf: [capacity]u8 = undefined;
+    const legacy = "PULSE-SHELF/7\n1,0,255,0,1,32,3,1,1,300,24,0,0,500,0,0,4,100,100,18,0\n";
+    @memcpy(buf[0..legacy.len], legacy);
+    const body = try encode(&cfg, buf[legacy.len..]);
+    try std.testing.expectEqual(@as(u32, 0), (try decodeFull(buf[0 .. legacy.len + body.len])).visual.island_style);
+    const style: Visual = .{ .island_style = 9 };
+    const encoded = try encodeFull(&cfg, style, &buf);
+    try std.testing.expect(std.mem.startsWith(u8, encoded, "PULSE-SHELF/10\n"));
+    try std.testing.expectEqualDeep(style, (try decodeFull(encoded)).visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_style = 4 }, &buf));
 }

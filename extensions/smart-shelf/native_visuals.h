@@ -6,80 +6,37 @@
 #include <stdint.h>
 #include <math.h>
 #include <stddef.h>
+#include "../../shared/render/policy.h"
+#include "../../shared/render/d2d_win32.h"
+#include "../../shared/render/gpu_win32.h"
+#include "../../shared/render/window_win32.h"
+#include "../../shared/render/backdrop_win32.h"
+#include "../../shared/render/motion.h"
+#define shelf_motion_enabled pulse_window_motion_enabled
+#define shelf_frame_interval pulse_window_frame_interval
+#define shelf_start_animation_timer pulse_window_start_animation_timer
+#define shelf_stop_animation_timer pulse_window_stop_animation_timer
+#define shelf_dpi_scale pulse_window_dpi_scale
+#define shelf_font_scaled pulse_window_font_scaled
+#define shelf_font pulse_window_font
+#define shelf_island_anchor pulse_window_anchor
 
-typedef struct {
-    uint64_t start_ms;
-    float from,current,target;
-    uint32_t active;
-    float velocity,initial_velocity; /* progress per millisecond */
-    uint32_t spring,duration_ms;
-} ShelfTrack;
-_Static_assert(sizeof(ShelfTrack)==40 && offsetof(ShelfTrack,velocity)==24,"motion ABI");
-
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect; } ShelfVisual;
+typedef PulseMotionTrack ShelfTrack;
+#define shelf_unit pulse_motion_unit
+#define shelf_smooth pulse_motion_smooth
+#define shelf_pulse pulse_motion_pulse
+#define shelf_snap pulse_motion_snap
+#define shelf_advance pulse_motion_advance
+#define shelf_spring_glow pulse_motion_spring_glow
+#define shelf_retarget_mode pulse_motion_retarget_mode
+#define shelf_retarget pulse_motion_retarget
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==104,"visual ABI");
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
 }
 static inline int shelf_valid_chord(uint32_t key,uint32_t mods) {
     return mods<=7&&(mods&3)!=0&&(key==VK_SPACE||(key>='A'&&key<='Z')||(key>='0'&&key<='9')||(key>=VK_F1&&key<=VK_F24));
-}
-static inline float shelf_unit(float x) { return x<0?0:x>1?1:x; }
-static inline void shelf_snap(ShelfTrack *t,float value) {
-    t->from=value;t->current=value;t->target=value;t->active=0;
-    t->velocity=0;t->initial_velocity=0;t->spring=0;t->duration_ms=0;
-}
-/* Solve x'' + 2*zeta*omega*x' + omega^2*(x-target)=0.
- * Closed form uses monotonic wall time, not accumulated frame integration.
- * zeta=.66, omega*duration=10: underdamped, ~6.3% nominal overshoot.
- * Clamp visual travel to [-.08,1.08], with a hard deadline and exact settle.
- * The derivative is retained on interruption, including rapid reversal. */
-static inline int shelf_advance(ShelfTrack *t,uint64_t now,uint32_t duration) {
-    if(!t->active) return 0;
-    uint32_t ms=t->duration_ms?t->duration_ms:duration;
-    uint64_t elapsed=now>=t->start_ms?now-t->start_ms:0;
-    if(!ms||elapsed>=ms) {shelf_snap(t,t->target);return 1;}
-    float dt=(float)elapsed;
-    if(t->spring) {
-        const float omega=10.0f/(float)ms, damping=.66f*omega;
-        const float wd=.7512656f*omega;
-        float a=t->from-t->target;
-        float b=(t->initial_velocity+damping*a)/wd;
-        float sinv=sinf(wd*dt),cosv=cosf(wd*dt),decay=expf(-damping*dt);
-        float x=a*cosv+b*sinv;
-        float value=t->target+decay*x;
-        t->velocity=decay*(-damping*x+wd*(-a*sinv+b*cosv));
-        if(value>1.08f||value<-.08f) {
-            value=value>1.08f?1.08f:-.08f;
-            t->velocity=0;
-        }
-        t->current=value;
-    } else {
-        float p=dt/(float)ms, inv=1.0f-p;
-        t->current=t->from+(t->target-t->from)*(1.0f-inv*inv*inv);
-        t->velocity=(t->target-t->from)*3.0f*inv*inv/(float)ms;
-    }
-    return 1;
-}
-static inline float shelf_spring_glow(float p) {
-    return shelf_unit(fabsf(p-shelf_unit(p))*12.5f);
-}
-static inline void shelf_retarget_mode(ShelfTrack *t,float target,uint64_t now,uint32_t duration,int enabled,int spring) {
-    (void)shelf_advance(t,now,duration);
-    if(!enabled||!duration||(t->current==target&&fabsf(t->velocity)<.00001f)) {shelf_snap(t,target);return;}
-    float v=t->velocity;
-    if(v>.02f)v=.02f;
-    if(v<-.02f)v=-.02f;
-    t->from=t->current;t->target=target;t->start_ms=now;t->active=1;
-    t->initial_velocity=v;t->spring=spring!=0;t->duration_ms=duration;
-}
-static inline void shelf_retarget(ShelfTrack *t,float target,uint64_t now,uint32_t duration,int enabled) {
-    shelf_retarget_mode(t,target,now,duration,enabled,0);
-}
-static inline int shelf_motion_enabled(void) {
-    BOOL enabled=FALSE;
-    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
-    if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)) return 0;
-    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
 }
 static inline int shelf_visual_motion(ShelfVisual v) { return v.motion!=0&&shelf_motion_enabled(); }
 static inline BYTE shelf_alpha(ShelfVisual v,float opacity) {
@@ -88,17 +45,15 @@ static inline BYTE shelf_alpha(ShelfVisual v,float opacity) {
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)) return 255;
     return (BYTE)((float)limit*shelf_unit(opacity));
 }
+static inline float shelf_opacity_progress(ShelfVisual v,uint32_t alpha) {
+    BYTE full=shelf_alpha(v,1.0f);
+    return full?shelf_unit((float)alpha/(float)full):0.0f;
+}
+static inline float shelf_reveal_offset(float p,float distance) {
+    return (1.0f-shelf_smooth(p))*distance;
+}
 static inline COLORREF shelf_accent(ShelfVisual v) {
     return v.theme==1?RGB(132,113,210):v.theme==2?RGB(51,166,137):RGB(92,140,186);
-}
-static inline int shelf_dpi_scale(HWND w,int dip) {
-    UINT dpi=GetDpiForWindow(w);
-    return MulDiv(dip,(int)(dpi?dpi:96),96);
-}
-static inline HFONT shelf_font(HWND w,int dip) {
-    return CreateFontW(-shelf_dpi_scale(w,dip),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
-                       DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
-                       CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
 }
 static inline COLORREF shelf_blend(COLORREF a,COLORREF b,float factor) {
     float p=shelf_unit(factor);
@@ -106,23 +61,30 @@ static inline COLORREF shelf_blend(COLORREF a,COLORREF b,float factor) {
                (BYTE)(GetGValue(a)+(GetGValue(b)-GetGValue(a))*p),
                (BYTE)(GetBValue(a)+(GetBValue(b)-GetBValue(a))*p));
 }
-typedef struct { HDC target,dc; HBITMAP bitmap; HGDIOBJ old; int width,height; } ShelfPaint;
-static inline ShelfPaint shelf_begin_buffer(HDC target,int width,int height) {
-    ShelfPaint b={.target=target,.dc=target,.width=width,.height=height};
-    /* <= 16 MiB at 32bpp. If unavailable, paint directly rather than fail. */
-    if(width<=0||height<=0||(uint64_t)width*(uint64_t)height>4194304u) return b;
-    HDC mem=CreateCompatibleDC(target);
-    if(!mem) return b;
-    HBITMAP bitmap=CreateCompatibleBitmap(target,width,height);
-    if(!bitmap) {DeleteDC(mem);return b;}
-    HGDIOBJ old=SelectObject(mem,bitmap);
-    if(!old||old==HGDI_ERROR) {DeleteObject(bitmap);DeleteDC(mem);return b;}
-    b.dc=mem;b.bitmap=bitmap;b.old=old;
-    return b;
-}
-static inline void shelf_end_buffer(ShelfPaint *b) {
-    if(b->dc==b->target) return;
-    BitBlt(b->target,0,0,b->width,b->height,b->dc,0,0,SRCCOPY);
-    SelectObject(b->dc,b->old);DeleteObject(b->bitmap);DeleteDC(b->dc);
-}
+#include "../../shared/render/surface_win32.h"
+#define SHELF_CACHE_PROP PULSE_SURFACE_CACHE_PROP
+typedef PulseSurfaceBitmap ShelfBitmap;
+typedef PulseSurfaceCache ShelfCache;
+typedef PulseSurfacePaint ShelfPaint;
+#define shelf_bitmap_dispose pulse_surface_bitmap_dispose
+#define shelf_cache_reset pulse_surface_cache_reset
+#define shelf_cache_free pulse_surface_cache_free
+#define shelf_cache_destroy pulse_surface_cache_destroy
+#define shelf_bitmap_allocate pulse_surface_bitmap_allocate
+#define shelf_cache_fits pulse_surface_cache_fits
+#define shelf_cache_get pulse_surface_cache_get
+#define shelf_begin_gpu pulse_surface_begin_gpu
+#define shelf_end_gpu pulse_surface_end_gpu
+#define shelf_create_cpu_replacement pulse_surface_create_cpu_replacement
+#define shelf_begin_buffer_quality pulse_surface_begin_buffer_quality
+#define shelf_begin_buffer pulse_surface_begin_buffer
+#define shelf_paint_font pulse_surface_paint_font
+#define shelf_edge_left pulse_surface_edge_left
+#define shelf_apply_mask_stride pulse_surface_apply_mask_stride
+#define shelf_apply_mask pulse_surface_apply_mask
+#define shelf_layered_present pulse_surface_layered_present
+#define shelf_represent_alpha pulse_surface_represent_alpha
+#define shelf_release_buffer pulse_surface_release_buffer
+#define shelf_end_buffer pulse_surface_end_buffer
+#define shelf_present pulse_surface_present
 #endif

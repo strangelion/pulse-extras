@@ -18,6 +18,7 @@ pub const MotionTrack = extern struct {
 };
 
 comptime {
+    if (@sizeOf(Visual) != 104) @compileError("native visual ABI mismatch");
     if (@sizeOf(MotionTrack) != 40 or @offsetOf(MotionTrack, "velocity") != 24) @compileError("native motion ABI mismatch");
 }
 
@@ -68,6 +69,16 @@ pub const Frame = extern struct {
 
 pub const Callback = *const fn (?*anyopaque, u32, i32, i32) callconv(.c) i32;
 
+pub const AutoState = extern struct {
+    started: u64 = 0,
+    hover_since: u64 = 0,
+    origin: [2]i32 = @splat(0),
+    candidate: i32 = -1,
+    armed: u32 = 0,
+    moved: u32 = 0,
+    committed: u32 = 0,
+};
+
 pub const Surface = extern struct {
     window: ?*anyopaque = null,
     user: ?*anyopaque = null,
@@ -83,6 +94,11 @@ pub const Surface = extern struct {
     closing: u32 = 0,
     exit_track: MotionTrack = .{},
     access: ?*anyopaque = null,
+    invocation: u32 = 0, // explicit, hotkey, middle button
+    auto_state: AutoState = .{},
+    layer_mode: u32 = 0,
+    layer_alpha: u32 = 0,
+    gpu_peer: ?*anyopaque = null,
 
     pub fn metrics() ?Metrics {
         if (comptime builtin.os.tag != .windows) return null;

@@ -23,14 +23,23 @@ static int matches_reference(const pet_surface *surface, const uint8_t *atlas,
     unsigned row, unsigned col) {
     for (unsigned y = 0; y < surface->height; ++y)
         for (unsigned x = 0; x < surface->width; ++x) {
-            size_t off = pixel_offset(row, col, x * PET_FRAME_WIDTH / surface->width,
-                y * PET_FRAME_HEIGHT / surface->height);
-            const uint8_t *src = atlas + off;
-            const uint8_t *dst = surface->pixels + ((size_t)y * surface->width + x) * 4;
-            unsigned a = src[3];
-            if (dst[0] != (src[2] * a + 127u) / 255u ||
-                dst[1] != (src[1] * a + 127u) / 255u ||
-                dst[2] != (src[0] * a + 127u) / 255u || dst[3] != a) return 0;
+            double fx = ((double)x + .5) * PET_FRAME_WIDTH / surface->width - .5;
+            double fy = ((double)y + .5) * PET_FRAME_HEIGHT / surface->height - .5;
+            fx = fmax(0, fmin(fx, PET_FRAME_WIDTH - 1));
+            fy = fmax(0, fmin(fy, PET_FRAME_HEIGHT - 1));
+            unsigned x0=(unsigned)fx,y0=(unsigned)fy;
+            unsigned x1=x0+1<PET_FRAME_WIDTH?x0+1:x0,y1=y0+1<PET_FRAME_HEIGHT?y0+1:y0;
+            double u=fx-x0,v=fy-y0;
+            double weights[4]={(1-u)*(1-v),u*(1-v),(1-u)*v,u*v};
+            const uint8_t *p[4]={atlas+pixel_offset(row,col,x0,y0),atlas+pixel_offset(row,col,x1,y0),
+                atlas+pixel_offset(row,col,x0,y1),atlas+pixel_offset(row,col,x1,y1)};
+            const uint8_t *dst=surface->pixels+((size_t)y*surface->width+x)*4;
+            for(unsigned k=0;k<4;k++){
+                double value=0;
+                for(unsigned j=0;j<4;j++)value+=weights[j]*p[j][3]*(k==3?1.0:p[j][2-k]/255.0);
+                if(fabs(dst[k]-value)>1.6)return 0;
+                if(k<3&&dst[k]>dst[3])return 0;
+            }
         }
     return 1;
 }
@@ -277,7 +286,7 @@ int main(void) {
     CHECK(surface.width == 384 && surface.height == 416);
     CHECK(pet_surface_present(&surface, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
     CHECK(surface.pixels[0] == 25 && surface.pixels[3] == 128);
-    CHECK(surface.pixels[4] == 25 && surface.pixels[7] == 128);
+    CHECK(surface.pixels[4] == 19 && surface.pixels[7] == 96);
     HBITMAP old_bitmap = surface.bitmap;
     CHECK(pet_surface_resize(&surface, 75, atlas, bytes, 2, 11, 7, 20, 20, 255) == PET_SURFACE_INVALID);
     CHECK(surface.bitmap == old_bitmap && surface.width == 384 && surface.height == 416);
@@ -285,7 +294,7 @@ int main(void) {
     CHECK(surface.bitmap == old_bitmap);
     CHECK(pet_surface_resize(&surface, 75, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
     CHECK(surface.width == 144 && surface.height == 156 && surface.bitmap != old_bitmap);
-    CHECK(surface.pixels[0] == 25 && surface.pixels[3] == 128);
+    CHECK(matches_reference(&surface, atlas, 10, 7));
     CHECK(pet_surface_resize(&surface, 200, atlas, bytes, 2, 10, 7, 20, 20, 255) == PET_SURFACE_OK);
     CHECK(surface.width == 384 && surface.height == 416);
     old_bitmap = surface.bitmap;

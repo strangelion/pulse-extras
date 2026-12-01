@@ -89,3 +89,97 @@ Companion or Share acceptance.
 ### Smart Shelf first signed preview
 
 HOST DEFERRED. Apply the [Smart Shelf acceptance matrix](../extensions/smart-shelf/ACCEPTANCE.md) and the Share/VCS peer coexistence cases to the exact installed candidate. Confirm actual Pulse version, candidate SHA-256, worker digest and explicit action approval, consent recovery, Lua isolation, native UI, VFS and uninstall. Do not infer installed acceptance from official archive verification or signature checks.
+
+### Smart Shelf rendering and native-window retest
+
+Windows build 26300, Intel Iris Xe (32.0.101.7092), one active physical
+display at 144 DPI, installed Pulse 1.0.62 build
+`20261128T024817Z-622E8FF2`. Tested in an isolated extension store with
+the unsigned development archive
+`68847fdc758f06f440098124bfe7e6f267d693c6d06689f1f9110c164640b3fd`.
+The installed process loaded the DLL with SHA-256
+`193247e9528a4fe3f9454bf3c28c03afc4a407ac7cb275a47d43d3d3a3ef234d`.
+
+| Case | Result |
+| --- | --- |
+| GPU lens and interop on Intel Iris Xe | Hardware fixture PASS. Same-adapter BGRA8 copy, keyed mutex transfer, distortion, shared session budget, advancing capture generation, expired or displaced frame rejection, and close with pending work. Hidden DirectComposition present succeeded. |
+| Native Acrylic, Mica and Mica Alt corners | HOST PASS. The compositor used the requested native window types. All four corners for each material followed a controlled red/blue background. The popup Acrylic foreground stayed flat in this candidate. The follow-up below retests Desktop Acrylic with an overlapped frame. |
+| Liquid Glass consent and fallback | HOST PASS for explicit consent, safe fallback, and revocation. In this initial candidate, live refraction was blocked by the whole-frame rejection for `ProtectedContentMaskedOut` (`0x80070510`). See the DXGI follow-up for the result with sanitized fresh frames. A metadata-only DXGI probe opened the same display successfully and reported protected frames. |
+| Native island and settings | Targeted Win32 cases passed. The earlier installed manager build opened one movable window from the directory menu and reopened it in the same directory after close. The final installed renderer did not rerun unrelated UI cases. Physical drag, side-button hardware, multi-monitor, multi-DPI, device-loss, and installed performance and resource budgets remain open. |
+
+The system corner test covers the 150% display used in this run. The GPU
+fixture does not establish live Vulkan refraction in Pulse. Signed package
+lifecycle and the remaining mandatory installed checks are required before
+merging this branch.
+
+#### Desktop Acrylic frame follow-up
+
+On the same Pulse 1.0.62 and Windows build 26300 setup, an active bare
+`WS_POPUP` stayed at RGB `#545454` over both matte colors in the Win32
+probe. The Acrylic island now uses an overlapped window with a full
+client area. Windows still owns its four outer corners. In the installed
+native-window test all four corners tracked the red/blue matte and both
+interior points changed. A split dark/light matte produced six
+intermediate samples across the edge, confirming visible background blur
+while the Acrylic island was active.
+
+This test loaded DLL SHA-256
+`421df62332fc7b5a5c0c1b806d99436fd091edb43b289c77f75496433affa9e1`
+from unsigned development archive
+`edd0983489068811525202743f64da05aead912b40eb1ed2401cb0004ae5f794`.
+The targeted Win32 fixture checks the overlapped style, full client area,
+and native corner ownership. The inactive island showed the system's solid
+fallback in the controlled comparison.
+
+#### DXGI masked-frame follow-up
+
+The previously rejected DXGI frame already had its protected pixels blacked
+out. The controlled DXGI fixture kept an unrelated protected tile black
+and returned the background pixels underneath an excluded window. The
+renderer can now use the sanitized crop from a fresh desktop present in
+D3D11. It discards earlier cached and in-flight results whenever DXGI reports
+a mask. A pointer-only event cannot admit a masked frame.
+
+Pulse 1.0.62 loaded DLL SHA-256
+`a5af04dc68b7b5599cd34959f711189f453a9910b2db8b3f136aa5f7cd4093b4`
+from unsigned development archive
+`2973a700f51dfc9f853fbc907fcfb2ec0a6240b11e453ff78301125f822e3e23`.
+The moving test backdrop produced D3D11 lens presentations (code 5), with
+`LiquidMasked.v1=1`, no render error, and display affinity `0x11`.
+When no fresh frame was available, the island showed Solid
+(`DXGI_ERROR_WAIT_TIMEOUT`). Revocation cleared the consent and mask and
+returned to Solid. Monitor capture via `CreateForMonitor` was denied on this
+machine. The installed fix uses DXGI and does not require a system picker.
+
+The masked live path intentionally uses D3D11. This run does not establish
+installed Vulkan presentation on an unmasked desktop, physical multi-monitor
+coverage, or installed performance and resource budgets.
+
+#### D3D11 drag motion and installed Vulkan retest
+
+On the same isolated Pulse 1.0.62 and Intel Iris Xe host, the physical
+Vulkan fixture passed compute and same-adapter BGRA8 interop, including
+advancing frame generations and a hidden DirectComposition commit.
+Installed Vulkan remains blocked on this desktop. Sampling with a full
+controlled matte produced only D3D11 lens output while consent was active.
+The separate DXGI metadata probe saw zero masked frames before and after
+consent, and 66 masked frames during the capture interval.
+
+The installed motion candidate uses client hit testing for the island,
+keeps the initial fade across missed samples, and accelerates adaptive
+capture on moving crop misses. An attempted update without a fresh desktop
+frame keeps the image invalid. The native test exercises capture and move
+after a successful client hit.
+
+In a 72-step native input replay at 144 DPI, the liquid island reached all
+72 requested positions within the 28 ms deadline. The position P95 was
+15.2 ms. The prepared D3D11 crop matched 44 positions within the deadline,
+with a P95 of 19.5 ms among those matched samples. This records matching
+crop and presenter state, with monitor scanout timing outside the sample.
+The solid control reached all 72 positions with a P95 of 17.2 ms. The
+liquid lens used a single fade epoch throughout the replay.
+
+The installed unsigned development archive had SHA-256
+`7ce5eefdb8b13fb98d9c7f80b3134affec964daa3a9ca98add7a1cf6a2751f14`
+and the loaded extension DLL had SHA-256
+`6f30c4cadd3ce3803b159218a055550a4314a416c24eb9b80aedc94d112e130e`.

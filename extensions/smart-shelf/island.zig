@@ -8,6 +8,30 @@ const MotionTrack = @import("win32_surface.zig").MotionTrack;
 pub const Event = *const fn (?*anyopaque, u32) callconv(.c) void;
 pub const Drop = *const fn (?*anyopaque, [*]const abi.StringView, usize) callconv(.c) c_int;
 
+const MaterialVisual = extern struct {
+    base: u32 = 0,
+    accent: u32 = 0,
+    ink: u32 = 0,
+    top: f32 = 0,
+    bottom: f32 = 0,
+    edge: f32 = 0,
+    highlight: f32 = 0,
+    opacity: f32 = 0,
+    glow: f32 = 0,
+};
+
+const MaterialTransition = extern struct {
+    from: MaterialVisual = .{},
+    to: MaterialVisual = .{},
+    start: u64 = 0,
+    duration: u32 = 0,
+    initialized: u32 = 0,
+};
+
+comptime {
+    if (@sizeOf(MaterialVisual) != 36 or @sizeOf(MaterialTransition) != 88) @compileError("native material ABI mismatch");
+}
+
 pub const Island = extern struct {
     window: ?*anyopaque = null,
     target: ?*anyopaque = null,
@@ -37,6 +61,25 @@ pub const Island = extern struct {
     dragging: u32 = 0,
     drag_start: [2]i32 = @splat(0),
     access: ?*anyopaque = null,
+    hover_track: MotionTrack = .{},
+    drop_track: MotionTrack = .{},
+    count_track: MotionTrack = .{},
+    wheel_track: MotionTrack = .{},
+    hovered: u32 = 0,
+    shown_count: u32 = 0,
+    shown_selected: u32 = 0,
+    previous_count: u32 = 0,
+    previous_selected: u32 = 0,
+    layer_mode: u32 = 0,
+    layer_alpha: u32 = 0,
+    moving: u32 = 0,
+    region_diameter: u32 = 0,
+    resizing: u32 = 0,
+    backdrop_requested: u32 = 0,
+    liquid_allowed: u32 = 0, // session-only, never serialized
+    move_start: [2]i32 = @splat(0),
+    gpu_peer: ?*anyopaque = null,
+    material: MaterialTransition = .{},
 
     pub fn open(self: *Island) bool {
         if (comptime builtin.os.tag != .windows or builtin.is_test) return false;

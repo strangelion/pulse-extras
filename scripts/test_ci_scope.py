@@ -21,6 +21,19 @@ class ScopeTests(unittest.TestCase):
                      ".github/workflows/zig.yml", "extensions/share/main.zig"):
             self.assertEqual(classify(paths + [path]), "full")
 
+    def test_render_scope_current_consumers(self):
+        for path in ("shared/render/policy.h", "shared/render/probe_win32.h",
+                     "shared/render/motion.h", "shared/render/surface_win32.h", "shared/render/timing_win32.h",
+                     "shared/render/d2d_win32.h", "shared/render/gpu_smoke_win32.h",
+                     "shared/render/window_win32.h", "shared/render/backdrop_win32.h", "shared/render/liquid_win32.h", "shared/render/gpu_win32.h", "shared/render/composition_win32.h",
+                     "tests/shared/render_policy_test.c"):
+            self.assertEqual(classify([path]), "shelf")
+            self.assertEqual(classify([path, "extensions/smart-shelf/island_win32.c"]), "shelf")
+            self.assertEqual(classify([path, "shared/companion/pet_surface_win32.c"]), "full")
+        self.assertEqual(classify(["shared/render/future_backend.h"]), "full")
+        self.assertEqual(classify(["shared/render/sprite.h"]), "full")
+        self.assertEqual(classify(["shared/render/policy.h", ".github/workflows/zig.yml"]), "full")
+
     def test_share_only(self):
         for path in (
             "extensions/share/main.zig", "extensions/share/manifest.dev.json",

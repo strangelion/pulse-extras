@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "native_visuals.h"
+#include "native_confirm.h"
 #include "native_accessible.h"
 #include "native_uia.h"
 
@@ -28,6 +29,10 @@ typedef struct {
     float hover_from[33],hover_weights[33];
     ShelfVisual visual;uint32_t edit_mode,closing;ShelfTrack exit_track;
     ShelfAccess *access;
+    uint32_t invocation;
+    ShelfConfirm auto_state;
+    uint32_t layer_mode,layer_alpha;
+    HWND gpu_peer;
 } Surface;
 
 int shelf_native_metrics(Metrics *out) {
@@ -50,7 +55,8 @@ static POINT point_at(float c,float r,float deg) {
     const double rad=(double)deg*0.017453292519943295;
     return (POINT){(LONG)lround(c+r*cos(rad)),(LONG)lround(c+r*sin(rad))};
 }
-static void disk(HDC dc,float c,float r,COLORREF color) {
+static void disk(PulseD2D *d,HDC dc,float c,float r,COLORREF color) {
+    if(d){pulse_d2d_disk(d,c,r,color,0);return;}
     HBRUSH brush=CreateSolidBrush(color);
     if (!brush) return;
     HGDIOBJ old=SelectObject(dc,brush);
@@ -58,10 +64,11 @@ static void disk(HDC dc,float c,float r,COLORREF color) {
     Ellipse(dc,(int)(c-r),(int)(c-r),(int)ceilf(c+r),(int)ceilf(c+r));
     SelectObject(dc,pen); SelectObject(dc,old); DeleteObject(brush);
 }
-static void sector(HDC dc,float c,float r0,float r1,const Slot *s,COLORREF color) {
-    POINT pts[130];
-    unsigned n=(unsigned)ceilf(s->sweep_deg/3.0f);
-    if (n<1 || n>64) return;
+static void sector(PulseD2D *d,HDC dc,float c,float r0,float r1,const Slot *s,COLORREF color) {
+    if(d){pulse_d2d_sector(d,c,r0,r1,s->start_deg,s->sweep_deg,color);return;}
+    POINT pts[258];
+    unsigned n=(unsigned)ceilf(s->sweep_deg/1.5f);
+    if (n<1 || n>128) return;
     for(unsigned i=0;i<=n;i++) pts[i]=point_at(c,r1,s->start_deg+s->sweep_deg*(float)i/(float)n);
     for(unsigned i=0;i<=n;i++) pts[n+1+i]=point_at(c,r0,s->start_deg+s->sweep_deg*(float)(n-i)/(float)n);
     HBRUSH brush=CreateSolidBrush(color);
@@ -74,9 +81,10 @@ static int valid_slot(const Frame *f,int i) {
     return i==CENTER || (i>=0 && (uint32_t)i<f->inner_count) ||
         (i>=N && (uint32_t)(i-N)<f->outer_count);
 }
-static void label(HDC dc,float c,float radius,const Slot *s,int active,int half_width,int half_height,COLORREF color) {
+static void label(PulseD2D *d,HDC dc,float c,float radius,const Slot *s,int active,int half_width,int half_height,COLORREF color) {
     POINT p=point_at(c,radius,s->center_deg);
     RECT box={p.x-half_width,p.y-half_height,p.x+half_width,p.y+half_height};
+    if(d){pulse_d2d_text(d,s->label,box,active?color:RGB(155,161,171));return;}
     SetTextColor(dc,active?color:RGB(155,161,171));
     DrawTextW(dc,s->label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
 }
@@ -99,74 +107,121 @@ static void publish_access(Surface *s,HWND w) {
     }
     shelf_access_publish(s->access,w,s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf wheel",children,count);
 }
-static void paint(Surface *s,HWND w) {
-    PAINTSTRUCT ps; HDC dc=BeginPaint(w,&ps);
-    if(!dc) return;
+static void wheel_scene(Surface *s,HWND w,HDC dc,int q,PulseD2D *d) {
     const Frame *f=&s->frame;
-    ShelfPaint buffer=shelf_begin_buffer(dc,f->width,f->height);
-    dc=buffer.dc;
-    float c=f->width*0.5f;
+    float c=f->width*0.5f*q;
     BOOL high=FALSE; HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)) high=(hc.dwFlags&HCF_HIGHCONTRASTON)!=0;
     COLORREF inner=high?GetSysColor(COLOR_WINDOW):RGB(63,116,155);
     COLORREF outer=high?GetSysColor(COLOR_WINDOW):RGB(65,75,92);
     COLORREF selected=high?GetSysColor(COLOR_HIGHLIGHT):shelf_accent(s->visual);
     COLORREF inactive=high?GetSysColor(COLOR_BTNFACE):RGB(49,55,66);
-    RECT bounds={0,0,f->width,f->height};
-    HBRUSH base_brush=CreateSolidBrush(outer);
-    if(base_brush) {FillRect(dc,&bounds,base_brush);DeleteObject(base_brush);}
-    disk(dc,c,f->outer_radius,outer); disk(dc,c,f->split_radius,inner);
+    RECT bounds={0,0,f->width*q,f->height*q};
+    if(d)pulse_d2d_clear(d,outer);
+    else {HBRUSH base_brush=CreateSolidBrush(outer);
+        if(base_brush){FillRect(dc,&bounds,base_brush);DeleteObject(base_brush);}
+    }
+    disk(d,dc,c,(f->outer_radius*q),outer); disk(d,dc,c,(f->split_radius*q),inner);
     for(int i=0;i<CENTER;i++) {
         if(!valid_slot(f,i)) continue;
         const Slot *slot=&f->slots[i];
-        float r0=i<N?f->center_radius:f->split_radius;
-        float r1=i<N?f->split_radius:f->outer_radius;
+        float r0=i<N?(f->center_radius*q):(f->split_radius*q);
+        float r1=i<N?(f->split_radius*q):(f->outer_radius*q);
         COLORREF normal=i<N?inner:outer;
         COLORREF col=!slot->enabled?inactive:high?(s->hover==i?selected:normal):shelf_blend(normal,selected,s->hover_weights[i]);
         if(!high&&s->pressed==i&&slot->enabled) col=shelf_blend(col,RGB(24,43,64),0.22f);
-        sector(dc,c,r0,r1,slot,col);
+        /* The base disks already cover unchanged enabled sectors. */
+        if(col!=normal)sector(d,dc,c,r0,r1,slot,col);
         // Decorative highlight breathes with the spring; sector hit geometry is unchanged.
         if(!high&&s->visual.effect&&s->hover==i&&slot->enabled&&s->hover_track.active) {
-            float inset=fminf((r1-r0)*0.22f,(float)shelf_dpi_scale(w,5));
-            sector(dc,c,r0+inset,r1-inset,slot,shelf_blend(col,RGB(210,230,255),shelf_spring_glow(s->hover_track.current)*.38f));
+            float inset=fminf((r1-r0)*0.22f,(float)(shelf_dpi_scale(w,5)*q));
+            sector(d,dc,c,r0+inset,r1-inset,slot,shelf_blend(col,RGB(210,230,255),shelf_spring_glow(s->hover_track.current)*.38f));
         }
     }
     COLORREF center=high?GetSysColor(COLOR_BTNFACE):RGB(34,43,56);
-    disk(dc,c,f->center_radius,high?(s->hover==CENTER?selected:center):shelf_blend(center,selected,s->hover_weights[CENTER]));
-    if(f->separators) {
-        HPEN pen=CreatePen(PS_SOLID,1,high?GetSysColor(COLOR_WINDOWTEXT):RGB(132,151,170));
+    disk(d,dc,c,(f->center_radius*q),high?(s->hover==CENTER?selected:center):shelf_blend(center,selected,s->hover_weights[CENTER]));
+    if(f->separators&&d){
+        COLORREF ink=RGB(132,151,170);
+        for(int i=0;i<CENTER;i++)if(valid_slot(f,i)){
+            float r0=i<N?f->center_radius*q:f->split_radius*q;
+            float r1=i<N?f->split_radius*q:f->outer_radius*q;
+            pulse_d2d_line(d,pulse_d2d_polar(c,r0,f->slots[i].start_deg),
+                pulse_d2d_polar(c,r1,f->slots[i].start_deg),ink,(float)q);
+        }
+        pulse_d2d_disk(d,c,f->split_radius*q,ink,(float)q);
+        pulse_d2d_disk(d,c,f->center_radius*q,ink,(float)q);
+    }else if(f->separators) {
+        HPEN pen=CreatePen(PS_SOLID,q,high?GetSysColor(COLOR_WINDOWTEXT):RGB(132,151,170));
         if(pen) {
             HGDIOBJ old=SelectObject(dc,pen),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
             for(int i=0;i<CENTER;i++) {
                 if(!valid_slot(f,i)) continue;
-                float r0=i<N?f->center_radius:f->split_radius,r1=i<N?f->split_radius:f->outer_radius;
+                float r0=i<N?(f->center_radius*q):(f->split_radius*q),r1=i<N?(f->split_radius*q):(f->outer_radius*q);
                 POINT a=point_at(c,r0,f->slots[i].start_deg),b=point_at(c,r1,f->slots[i].start_deg);
                 MoveToEx(dc,a.x,a.y,NULL); LineTo(dc,b.x,b.y);
             }
-            Ellipse(dc,(int)(c-f->split_radius),(int)(c-f->split_radius),(int)ceilf(c+f->split_radius),(int)ceilf(c+f->split_radius));
-            Ellipse(dc,(int)(c-f->center_radius),(int)(c-f->center_radius),(int)ceilf(c+f->center_radius),(int)ceilf(c+f->center_radius));
+            Ellipse(dc,(int)(c-(f->split_radius*q)),(int)(c-(f->split_radius*q)),(int)ceilf(c+(f->split_radius*q)),(int)ceilf(c+(f->split_radius*q)));
+            Ellipse(dc,(int)(c-(f->center_radius*q)),(int)(c-(f->center_radius*q)),(int)ceilf(c+(f->center_radius*q)),(int)ceilf(c+(f->center_radius*q)));
             SelectObject(dc,brush); SelectObject(dc,old); DeleteObject(pen);
         }
     }
-    SetBkMode(dc,TRANSPARENT);
-    HFONT scaled_font=shelf_font(w,13);
-    HGDIOBJ font=SelectObject(dc,scaled_font?(HGDIOBJ)scaled_font:GetStockObject(DEFAULT_GUI_FONT));
     for(int i=0;i<CENTER;i++) if(valid_slot(f,i)) {
-        float r=i<N?(f->center_radius+f->split_radius)*0.5f:(f->split_radius+f->outer_radius)*0.5f;
+        float r=i<N?((f->center_radius*q)+(f->split_radius*q))*0.5f:((f->split_radius*q)+(f->outer_radius*q))*0.5f;
         float chord=r*sinf(f->slots[i].sweep_deg*0.00872664626f);
-        int hw=(int)fminf((float)shelf_dpi_scale(w,54),chord*0.85f);
-        int hh=shelf_dpi_scale(w,11);
+        /* Only decorative labels move; the hit and accessibility geometry stays fixed. */
+        if(!high&&s->visual.effect){
+            float reveal=s->closing?s->exit_track.from:shelf_opacity_progress(s->visual,s->layer_alpha);
+            r-=shelf_reveal_offset(reveal,(float)(shelf_dpi_scale(w,i<N?3:5)*q));
+        }
+        int hw=(int)fminf((float)(shelf_dpi_scale(w,54)*q),chord*0.85f);
+        int hh=(shelf_dpi_scale(w,11)*q);
         if(hw<4) hw=4;
         COLORREF color=high?GetSysColor(s->hover==i?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT):RGB(245,248,255);
-        label(dc,c,r,&f->slots[i],high||f->slots[i].enabled!=0,hw,hh,color);
+        if(!s->edit_mode&&lstrcmpW(f->slots[i].label,L"空槽")==0)continue;
+        label(d,dc,c,r,&f->slots[i],high||f->slots[i].enabled!=0,hw,hh,color);
     }
     if(high) {
-        RECT box={(LONG)(c-f->center_radius),(LONG)(c-f->center_radius),(LONG)(c+f->center_radius),(LONG)(c+f->center_radius)};
+        RECT box={(LONG)(c-(f->center_radius*q)),(LONG)(c-(f->center_radius*q)),(LONG)(c+(f->center_radius*q)),(LONG)(c+(f->center_radius*q))};
         SetTextColor(dc,GetSysColor(s->hover==CENTER?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT));
         DrawTextW(dc,f->slots[CENTER].label,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    } else label(dc,c,0,&f->slots[CENTER],1,(int)(f->center_radius*0.85f),shelf_dpi_scale(w,13),RGB(245,248,255));
-    SelectObject(dc,font);if(scaled_font) DeleteObject(scaled_font);
-    shelf_end_buffer(&buffer);EndPaint(w,&ps);publish_access(s,w);
+    } else label(d,dc,c,0,&f->slots[CENTER],1,(int)((f->center_radius*q)*0.85f),(shelf_dpi_scale(w,13)*q),RGB(245,248,255));
+}
+
+static void recover_cpu(Surface *,HWND);
+static void paint(Surface *s,HWND w) {
+    PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);
+    if(!dc)return;
+    const Frame *f=&s->frame;
+    if(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP){
+        ShelfCache *cache=NULL;
+        int gpu=shelf_begin_gpu(w,f->width,f->height,f->width,(BYTE)s->layer_alpha,shelf_dpi_scale(w,14),s->visual.render_quality,&cache);
+        if(gpu>0){
+            wheel_scene(s,w,dc,(int)cache->gpu->scale,&cache->gpu->vector);
+            gpu=shelf_end_gpu(cache,f->width,f->height);
+        }
+        if(gpu!=0){if(gpu>0)s->layer_mode=3;EndPaint(w,&ps);if(gpu>0&&IsWindow(w))publish_access(s,w);return;}
+        EndPaint(w,&ps);
+        if(s->window==w&&IsWindow(w))recover_cpu(s,w);
+        return;
+    }
+    ShelfPaint buffer=shelf_begin_buffer_quality(w,dc,f->width,f->height,s->visual.render_quality);
+    if(buffer.skip){EndPaint(w,&ps);return;}
+    dc=buffer.dc;int q=buffer.scale,drawn=0;
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    int high=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
+    if(buffer.cache&&!high&&!GetSystemMetrics(SM_REMOTESESSION)&&s->layer_mode!=2){
+        PulseD2D *d=&buffer.cache->d2d;
+        if(pulse_d2d_begin(d,dc,f->width*q,f->height*q,shelf_dpi_scale(w,14)*q)){
+            wheel_scene(s,w,dc,q,d);drawn=pulse_d2d_end(d);
+        }
+    }
+    if(!drawn){
+        SetBkMode(dc,TRANSPARENT);
+        HFONT font=shelf_paint_font(&buffer,w,14);
+        HGDIOBJ old=SelectObject(dc,font?(HGDIOBJ)font:GetStockObject(DEFAULT_GUI_FONT));
+        wheel_scene(s,w,dc,q,NULL);SelectObject(dc,old);
+    }
+    shelf_present(&buffer,w,f->width,1,(BYTE)s->layer_alpha,&s->layer_mode);EndPaint(w,&ps);publish_access(s,w);
 }
 
 static int hit(Surface *s,LPARAM lp) {
@@ -191,7 +246,7 @@ static void hover(Surface *s,HWND w,int i) {
     s->hover=i;
     shelf_snap(&s->hover_track,0.0f);
     shelf_retarget_mode(&s->hover_track,1.0f,now,shelf_duration(s->visual,s->visual.effect?200:90),shelf_visual_motion(s->visual),s->visual.effect!=0);
-    if(s->hover_track.active&&!SetTimer(w,WHEEL_TIMER,16,NULL)) shelf_snap(&s->hover_track,1.0f);
+    if(s->hover_track.active&&!shelf_start_animation_timer(w,WHEEL_TIMER)) shelf_snap(&s->hover_track,1.0f);
     sample_hover(s,now);InvalidateRect(w,NULL,FALSE);
 }
 static void cycle(Surface *s,HWND w,int delta) {
@@ -204,7 +259,43 @@ static void cycle(Surface *s,HWND w,int delta) {
 }
 static void commit(Surface *s,int i) {
     Callback cb=s->callback; void *user=s->user;
-    if(cb && valid_slot(&s->frame,i) && s->frame.slots[i].enabled) (void)cb(user,1,i,0);
+    if(s->closing||s->auto_state.committed||!cb||!valid_slot(&s->frame,i)||!s->frame.slots[i].enabled)return;
+    if(!s->edit_mode)s->auto_state.committed=1;
+    (void)cb(user,1,i,0);
+}
+static int trigger_down(const Surface *s) {
+    if(s->invocation==2){
+        int key=s->visual.trigger==4?(int)s->visual.hotkey_key:VK_MBUTTON;
+        return GetAsyncKeyState(key)<0;
+    }
+    if(s->invocation!=1||!shelf_valid_chord(s->visual.hotkey_key,s->visual.hotkey_mods))return 0;
+    uint32_t mods=s->visual.hotkey_mods;
+    return GetAsyncKeyState((int)s->visual.hotkey_key)<0&&
+        (!(mods&1)||GetAsyncKeyState(VK_MENU)<0)&&(!(mods&2)||GetAsyncKeyState(VK_CONTROL)<0)&&
+        (!(mods&4)||GetAsyncKeyState(VK_SHIFT)<0);
+}
+static void dismiss(Surface *,HWND);
+static int automatic_tick(Surface *s,HWND w) {
+    if(s->edit_mode||!s->auto_state.armed)return 0;
+    if(GetForegroundWindow()!=w||GetAsyncKeyState(VK_ESCAPE)<0){dismiss(s,w);return 1;}
+    POINT p;
+    if(!GetCursorPos(&p)||!ScreenToClient(w,&p)){dismiss(s,w);return 1;}
+    int inside=p.x>=0&&p.y>=0&&p.x<s->frame.width&&p.y<s->frame.height;
+    int i=inside?hit(s,MAKELPARAM(p.x,p.y)):-1;
+    hover(s,w,i);
+    int allowed=i>=0&&i<CENTER;
+    if(allowed&&s->visual.confirm>=2)
+        allowed=s->callback&&s->callback(s->user,3,i,0)==1;
+    int result=shelf_confirm_tick(&s->auto_state,s->visual.confirm,GetTickCount64(),p.x,p.y,
+        i,allowed,trigger_down(s),shelf_dpi_scale(w,(int)s->visual.gesture_dip),s->visual.dwell_ms);
+    if(result==SHELF_CONFIRM_CANCEL){dismiss(s,w);return 1;}
+    if(result>=0){
+        Callback cb=s->callback;void *user=s->user;
+        s->auto_state.committed=1;
+        if(cb)(void)cb(user,1,result,1);
+        return 1;
+    }
+    return 0;
 }
 uint64_t shelf_native_now(void) { return GetTickCount64(); }
 int shelf_native_animations(void) {
@@ -214,26 +305,35 @@ static void animate(Surface *s,HWND w) {
     if(s->closing) {
         (void)shelf_advance(&s->exit_track,GetTickCount64(),110);
         if(!s->exit_track.active||!shelf_visual_motion(s->visual)) {DestroyWindow(w);return;}
-        SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,s->exit_track.current),LWA_ALPHA);
+        uint32_t next=shelf_alpha(s->visual,s->exit_track.current);
+        if(next!=s->layer_alpha){
+            s->layer_alpha=next;
+            if(s->layer_mode!=1||!shelf_represent_alpha(w,s->frame.width,s->frame.height,(BYTE)next))
+                if(IsWindow(w))InvalidateRect(w,NULL,FALSE);
+        }
         return;
     }
+    if(automatic_tick(s,w))return;
     int alpha=s->callback?s->callback(s->user,2,0,0):-1;
     int enabled=shelf_visual_motion(s->visual);
-    if(!enabled) shelf_snap(&s->hover_track,1.0f);
-    if(s->hover_track.active||!enabled) {
+    int was_active=s->hover_track.active;
+    if(!enabled&&was_active) shelf_snap(&s->hover_track,1.0f);
+    if(was_active) {
         sample_hover(s,GetTickCount64());InvalidateRect(w,NULL,FALSE);
     }
-    if(alpha<0||alpha>=255||!enabled) SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,1.0f),LWA_ALPHA);
-    else SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,(float)(alpha<64?64:alpha)/255.0f),LWA_ALPHA);
-    if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active) KillTimer(w,WHEEL_TIMER);
+    uint32_t next_alpha=shelf_alpha(s->visual,(alpha<0||alpha>=255||!enabled)?1.0f:(float)(alpha<64?64:alpha)/255.0f);
+    if(next_alpha!=s->layer_alpha){s->layer_alpha=next_alpha;InvalidateRect(w,NULL,FALSE);}
+    if((alpha<0||alpha>=255||!enabled)&&!s->hover_track.active&&!s->auto_state.armed) shelf_stop_animation_timer(w,WHEEL_TIMER);
 }
 static void dismiss(Surface *s,HWND w) {
-    s->closing=1;s->pressed=-1;s->callback=NULL;
+    if(s->closing)return;
+    s->closing=1;s->pressed=-1;s->callback=NULL;s->auto_state.armed=0;
+    InvalidateRect(w,NULL,FALSE); /* first exit frame freezes current scene */
     shelf_access_close(&s->access);
     if(GetCapture()==w) ReleaseCapture();
-    shelf_snap(&s->exit_track,1.0f);
+    shelf_snap(&s->exit_track,shelf_opacity_progress(s->visual,s->layer_alpha));
     shelf_retarget(&s->exit_track,0.0f,GetTickCount64(),110,shelf_visual_motion(s->visual));
-    if(!s->exit_track.active||!SetTimer(w,WHEEL_TIMER,16,NULL)) {DestroyWindow(w);return;}
+    if(!s->exit_track.active||!shelf_start_animation_timer(w,WHEEL_TIMER)) {DestroyWindow(w);return;}
     animate(s,w);
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
@@ -286,12 +386,13 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             break;
         case WM_SETFOCUS:case WM_KILLFOCUS:InvalidateRect(w,NULL,FALSE);break;
         case WM_CANCELMODE: s->pressed=-1; DestroyWindow(w); return 0;
-        case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE) { DestroyWindow(w); return 0; } break;
-        case WM_SETTINGCHANGE: animate(s,w); InvalidateRect(w,NULL,FALSE); return 0;
+        case WM_ACTIVATE: if(LOWORD(wp)==WA_INACTIVE&&!s->closing) { DestroyWindow(w); return 0; } break;
+        case WM_SETTINGCHANGE: InvalidateRect(w,NULL,FALSE); animate(s,w); return 0;
         case WM_DPICHANGED: case WM_DISPLAYCHANGE: DestroyWindow(w); return 0;
         case WM_CLOSE: DestroyWindow(w); return 0;
         case WM_NCDESTROY:
-            KillTimer(w,WHEEL_TIMER);
+            shelf_stop_animation_timer(w,WHEEL_TIMER);
+            shelf_cache_destroy(w);
             shelf_access_close(&s->access);
             s->window=NULL; s->hover=-1; s->pressed=-1;
             RemoveWindowSubclass(w,proc,id); break;
@@ -300,11 +401,46 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
     return DefSubclassProc(w,msg,wp,lp);
 }
 
+/* Disarm confirmation on HWND replacement: no stale action dispatch. */
+static void recover_cpu(Surface *s,HWND old) {
+    if(s->window!=old)return;
+    if(s->closing||!s->callback){DestroyWindow(old);return;}
+    HWND fresh=shelf_create_cpu_replacement(old,s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf");
+    if(!fresh){DestroyWindow(old);return;}
+    HRGN region=CreateEllipticRgn(0,0,s->frame.width+1,s->frame.height+1);
+    if(!region||!SetWindowRgn(fresh,region,FALSE)){
+        if(region)DeleteObject(region);
+        DestroyWindow(fresh);DestroyWindow(old);return;
+    }
+    int32_t old_hover=s->hover;
+    s->closing=1;s->pressed=-1;s->auto_state=(ShelfConfirm){.candidate=-1};
+    if(GetCapture()==old)ReleaseCapture();
+    if(!DestroyWindow(old)&&IsWindow(old)){
+        DestroyWindow(fresh);ShowWindow(old,SW_HIDE);
+        HMODULE retained=NULL;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                          (LPCWSTR)(uintptr_t)&proc,&retained);
+        return;
+    }
+    s->window=fresh;s->closing=0;s->layer_mode=0;s->hover=old_hover;
+    if(!SetWindowSubclass(fresh,proc,1,(DWORD_PTR)s)){
+        DestroyWindow(fresh);s->window=NULL;return;
+    }
+    ShowWindow(fresh,SW_SHOW);SetForegroundWindow(fresh);SetFocus(fresh);
+    if(s->window!=fresh)return;
+    if((s->hover_track.active||s->layer_alpha<255)&&shelf_visual_motion(s->visual)){
+        if(!shelf_start_animation_timer(fresh,WHEEL_TIMER)){
+            shelf_snap(&s->hover_track,1.0f);sample_hover(s,GetTickCount64());
+            s->layer_alpha=shelf_alpha(s->visual,1.0f);
+        }
+    }
+    InvalidateRect(fresh,NULL,FALSE);UpdateWindow(fresh);
+}
 int shelf_native_close(Surface *s) {
     if(!s->window) return 1;
     s->pressed=-1; s->callback=NULL;
     shelf_access_close(&s->access);
-    KillTimer(s->window,WHEEL_TIMER);
+    shelf_stop_animation_timer(s->window,WHEEL_TIMER);
     if(DestroyWindow(s->window)) return 1;
     if(!IsWindow(s->window)) { s->window=NULL; return 1; }
     /* A live callback must never execute unmapped DLL code. Retain both the
@@ -319,10 +455,12 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(s->window || !s->callback || s->frame.width<1 || s->frame.width>4096 ||
        s->frame.width!=s->frame.height || s->frame.inner_count<2 || s->frame.inner_count>N ||
        s->frame.outer_count<2 || s->frame.outer_count>N) return 0;
-    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,L"STATIC",s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf",WS_POPUP,
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|shelf_render_window_style(),L"STATIC",s->edit_mode?L"Smart Shelf wheel editor":L"Smart Shelf",WS_POPUP,
         x,y,s->frame.width,s->frame.height,NULL,NULL,NULL,NULL);
     if(!w) return 0;
     s->window=w; s->hover=-1; s->pressed=-1;s->closing=0;
+    s->auto_state=(ShelfConfirm){.candidate=-1};
+    s->layer_mode=0;s->layer_alpha=shelf_alpha(s->visual,shelf_visual_motion(s->visual)?64.0f/255.0f:1.0f);
     shelf_snap(&s->hover_track,1.0f);
     for(int j=0;j<=CENTER;j++) {s->hover_from[j]=0;s->hover_weights[j]=0;}
     HRGN region=CreateEllipticRgn(0,0,s->frame.width+1,s->frame.height+1);
@@ -333,12 +471,21 @@ int shelf_native_open(Surface *s,int32_t x,int32_t y) {
     if(!SetWindowSubclass(w,proc,1,(DWORD_PTR)s)) {
         DestroyWindow(w); s->window=NULL; return 0;
     }
-    SetLayeredWindowAttributes(w,0,shelf_alpha(s->visual,1.0f),LWA_ALPHA);
-    if(shelf_visual_motion(s->visual) && SetTimer(w,WHEEL_TIMER,16,NULL)) animate(s,w);
+    if(s->gpu_peer)(void)pulse_surface_share_device(w,s->gpu_peer);
     ShowWindow(w,SW_SHOW);
+    if(s->window!=w)return s->window!=NULL;
     SetForegroundWindow(w);
     SetFocus(w);
-    UpdateWindow(w);
+    if(!s->edit_mode&&s->visual.confirm>0&&s->visual.confirm<=3&&GetForegroundWindow()==w){
+        POINT p;
+        if(GetCursorPos(&p)&&ScreenToClient(w,&p)){
+            int held=trigger_down(s);
+            if(s->visual.confirm>=2||held)shelf_confirm_start(&s->auto_state,GetTickCount64(),p.x,p.y);
+        }
+    }
+    if((shelf_visual_motion(s->visual)||s->auto_state.armed)&&shelf_start_animation_timer(w,WHEEL_TIMER))animate(s,w);
+    else {s->auto_state.armed=0;s->layer_alpha=shelf_alpha(s->visual,1.0f);InvalidateRect(w,NULL,FALSE);}
+    if(s->window==w)UpdateWindow(w);
     return s->window!=NULL;
 }
 

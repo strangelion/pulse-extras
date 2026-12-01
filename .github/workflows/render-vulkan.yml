@@ -1,0 +1,123 @@
+name: Vulkan render compute
+on:
+  push:
+    paths:
+      - 'shared/render/vulkan/**'
+      - 'shared/render/policy.h'
+      - 'shared/render/liquid_win32.h'
+      - 'extensions/smart-shelf/build_support.zig'
+      - 'build.zig'
+      - 'scripts/embed_vulkan_shader.py'
+      - 'scripts/test_embed_vulkan_shader.py'
+      - 'tests/shared/vulkan_lens_test.c'
+      - 'tests/shared/vulkan_dx_interop_win32.c'
+      - '.github/workflows/render-vulkan.yml'
+  pull_request:
+    paths:
+      - 'shared/render/vulkan/**'
+      - 'shared/render/policy.h'
+      - 'shared/render/liquid_win32.h'
+      - 'extensions/smart-shelf/build_support.zig'
+      - 'build.zig'
+      - 'scripts/embed_vulkan_shader.py'
+      - 'scripts/test_embed_vulkan_shader.py'
+      - 'tests/shared/vulkan_lens_test.c'
+      - 'tests/shared/vulkan_dx_interop_win32.c'
+      - '.github/workflows/render-vulkan.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install distribution Vulkan SDK headers, compiler and software ICD
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools
+      - name: Compile and validate Vulkan 1.0 shaders
+        run: |
+          mkdir -p zig-out/vulkan
+          glslangValidator -V --target-env vulkan1.0 -S comp shared/render/vulkan/lens.comp -o zig-out/vulkan/lens.spv
+          spirv-val --target-env vulkan1.0 zig-out/vulkan/lens.spv
+          glslangValidator -V --target-env vulkan1.0 -S comp shared/render/vulkan/batch2d.comp -o zig-out/vulkan/batch2d.spv
+          spirv-val --target-env vulkan1.0 zig-out/vulkan/batch2d.spv
+      - name: Compile Vulkan C renderer and fixtures
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror shared/render/vulkan/compute.c shared/render/vulkan/batch2d.c shared/render/vulkan/lens.c tests/shared/vulkan_lens_test.c -lvulkan -o zig-out/vulkan/lens-test
+      - name: Execute lens and 2D batches on Mesa software Vulkan
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)"
+          test -n "$icd"
+          VK_ICD_FILENAMES="$icd" timeout 20s zig-out/vulkan/lens-test zig-out/vulkan/lens.spv zig-out/vulkan/batch2d.spv
+
+      - name: Share validated SPIR-V with Windows fixture
+        uses: actions/upload-artifact@v6
+        with:
+          name: validated-vulkan-lens
+          path: |
+            zig-out/vulkan/lens.spv
+            zig-out/vulkan/batch2d.spv
+          if-no-files-found: error
+          retention-days: 3
+  win32-interop:
+    needs: lens
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2
+          path: zig-out/vulkan-headers
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install verified pinned Zig
+        run: python scripts/install_zig.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-vulkan-lens
+          path: zig-out/vulkan
+      - name: Build optional Vulkan D3D11 bridge and fixture
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path zig-out/vulkan | Out-Null
+          python scripts/embed_vulkan_shader.py zig-out/vulkan/lens.spv zig-out/vulkan/generated/pulse_lens_spv.h
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu -DVK_NO_PROTOTYPES -Izig-out/vulkan-headers/include -Izig-out/vulkan/generated shared/render/vulkan/compute.c shared/render/vulkan/batch2d.c shared/render/vulkan/lens.c shared/render/vulkan/interop_win32.c shared/render/vulkan/session_win32.c shared/render/vulkan/present_win32.c shared/render/vulkan/live_win32.c tests/shared/vulkan_dx_interop_win32.c -luser32 -o zig-out/vulkan/dx-interop.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build experimental Smart Shelf with embedded Vulkan shader
+        shell: pwsh
+        run: |
+          zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe -Dshelf-vulkan=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: experimental-smart-shelf-vulkan
+          path: zig-out/bin/pulse_smart_shelf.dll
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-vulkan-hardware-fixture
+          path: |
+            zig-out/vulkan/dx-interop.exe
+            zig-out/vulkan/lens.spv
+            zig-out/vulkan/batch2d.spv
+          if-no-files-found: error
+          retention-days: 14
+      - name: Validate Windows hardware interop when supported
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          & zig-out/vulkan/dx-interop.exe zig-out/vulkan/lens.spv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

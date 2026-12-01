@@ -338,6 +338,10 @@ jobs:
           ./zig-out/smart-shelf/runtime-store-test.exe
           zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_vfs_state.c -o zig-out/smart-shelf/runtime-vfs-state-test.exe
           ./zig-out/smart-shelf/runtime-vfs-state-test.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shared/render_policy_test.c -o zig-out/smart-shelf/render-policy-test.exe
+          ./zig-out/smart-shelf/render-policy-test.exe
+          zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/native_confirm.c -o zig-out/smart-shelf/native-confirm-test.exe
+          ./zig-out/smart-shelf/native-confirm-test.exe
           zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_file_policy.c -o zig-out/smart-shelf/runtime-file-policy.exe
           ./zig-out/smart-shelf/runtime-file-policy.exe
           zig cc -std=c11 -Wall -Wextra -Werror tests/shelf/runtime_net_policy.c -o zig-out/smart-shelf/runtime-net-policy.exe
@@ -391,6 +395,10 @@ jobs:
           zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/island_win32.c tests/shelf/island_win32.c -luser32 -lgdi32 -lcomctl32 -lole32 -loleacc -loleaut32 -lshell32 -luuid -lpsapi -o zig-out/smart-shelf/island-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./zig-out/smart-shelf/island-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig cc -std=c11 -Wall -Wextra -Werror -target x86_64-windows-gnu extensions/smart-shelf/settings_win32.c tests/shelf/settings_win32.c -luser32 -lgdi32 -lcomctl32 -o zig-out/smart-shelf/settings-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./zig-out/smart-shelf/settings-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise Smart Shelf native action directory
         if: runner.os == 'Windows' && (needs.scope.outputs.level == 'full' || needs.scope.outputs.level == 'shelf')

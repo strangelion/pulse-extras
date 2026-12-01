@@ -59,3 +59,75 @@ Final hardening acceptance: attempt concurrent Smart Shelf activation under the 
 Additional recovery gates: dirty consent marker on abandoned session, clean marker round-trip, denied read-only VFS lookup after drop, no writable CAS on read-only key, one-row provider pages and stale cursor refusal, and in-flight timer retirement with deferred release. Validate real-host reentrant destruction, persistent-write fault recovery, slow-network cancellation and retained callback resources separately; native fixtures alone cannot establish leak-free unload.
 
 Consent durability review gate: activation must not create a consent task; explicit open creates one retained begin job; no catalog admission before terminal release. Test refused/failed/cancelled begin, repeated open, close while begin or profile task is pending, close checkpoint, reopen during checkpoint, stop while either task is running, and destroy after host drain. A clean checkpoint is best effort before stop; interrupted or uncheckpointed sessions require reapproval. Real slow-storage and unload checks remain NOT RUN.
+
+Independent settings and gesture acceptance (NOT RUN in real Pulse): verify opening one resizable native settings window, left navigation, tab/keyboard, settings synchronization and closing without stopping the shelf. Test old profile migration, all four confirmation modes, no movement and edge-clamped origin, disabled and center targets, cancellation, stale selection, repeated shortcuts and sensitive Lua exclusion from dwell/gesture. Test 100/150/200% DPI, clear text and antialiased transparent edges, alpha fallback, high contrast and reduced motion. Test hover/drop/count/wheel animations and idle timer cessation, repeated open/close/unload and resource measurements. Deterministic C policy and isolated native fixtures are code gates, not installed-host evidence.
+
+Rendering cache acceptance: exercise native fixture reuse, rejected oversized buffers, padded mask stride, nested paint, shrink after large-to-small transition and deferred retirement; installed-host checks must separately record actual frame timing, GDI count and working set across repeated wheel/island cycles at 100/150/200% DPI, high contrast, reduced motion and fallback. A green fixture is not a GPU or installed-host acceptance claim.
+
+R0 gates: portable renderer policy fixture, explicit system-loader diagnostic (missing Vulkan is not a failure), cache byte/peak/frame counters and existing native lifecycle checks. Loader availability is not device readiness. Direct2D/DirectWrite, DirectComposition, Vulkan device/interop and installed-host measurement remain NOT RUN.
+
+R1 wheel gates: actual DC sector pixel, cached geometry reuse, label clipping/trimming, high contrast and GDI fallback; monitor interval arithmetic tested, installed-host pacing/visual validation remains NOT RUN.
+
+GPU fixture: report hardware versus WARP, exact D3D texture clear/readback result, DirectComposition premultiplied surface creation, and Vulkan instance/physical/logical device and graphics queue results separately. A loader or device smoke result is not live-window rendering, performance, external-memory or device-loss acceptance.
+
+Additional rendering gates: target recreation retains factory/format; alpha-only reuse rejects invalid/pending images and defers destruction; GPU fixture reports DXGI vector drawing, premultiplied pixel, DComp surface draw and commit independently, and Vulkan VkResult per attempted operation. Installed-host GPU visual attachment and performance are not yet accepted.
+
+R2 HWND fixture reports attach, update/reuse, resize, detach/reattach independently; hidden fixture is not visible-host acceptance. Vulkan extension advertisement alone must never set interop readiness. Live alpha mask interior/stride checks remain required.
+
+Experimental live GPU acceptance: launch Pulse with PULSE_SHELF_GPU=1; verify wheel/island appearance and click-through corners, focus, drag/drop, opacity, mixed DPI, resize and close; test forced present failure and remote/high contrast fallback. CI exercises the actual island and simulated failure, but hardware availability on CI is optional; no default activation until visible host validation.
+
+GPU recovery recreates a layered HWND instead of changing its redirection flags. Verify old HWND is retired, replacement paints, island expansion/count survive, controls remain usable and wheel gesture is disarmed. Active outbound drag/closing is not recovered in-place.
+
+GPU morph regression checks same-bucket surface identity and allocation counters, logical backing estimate, CPU-side submit statistics and forced layered-window recovery. Native timer requests are coalesced per HWND and refreshed on display/DPI changes. Physical GPU performance/VRAM, visible Pulse host and Vulkan shared handles remain real-machine acceptance items.
+
+Island placement: check Advanced dropdown all nine anchors and live repositioning on a negative-coordinate secondary monitor, DPI and taskbar work area changes, and anchor stability during expand/collapse. Save profile and reload V5; V1–V4 default to top center. No monitor picker or arbitrary coordinates in this revision.
+
+V6: verify every advanced control, free drag click-vs-drag, disconnected monitor fallback, normalization after screen changes, scaled hit and accessibility bounds, radius zero/full, all six styles and all palettes on CPU and opt-in GPU. Glass and acrylic are simulated, not backdrop blur. Vulkan material rendering remains pending. Explicit Save persists changes.
+
+V7: verify Auto/Economy/Standard/High/Ultra settings, actual CPU supersampling and GPU mip sampling at native output, budget fallback, wheel hit invariance, real DWM acrylic against moving desktop content, corners/opacity/contrast, disabled OS transparency and battery saver. CI logs API admission only; actual desktop blur and optical refraction are not verified; refraction is not implemented. Save configuration explicitly.
+
+Real liquid lens: CI synthetic ramp must show edge displacement while center remains stable; selecting/importing style 8 alone must never start capture. Verify confirmation, revoke, hide, close, screen-lock/access-loss behavior, capture exclusion, live motion behind island, corner clipping, multi-GPU/rotated fallback and GPU resources on physical Windows. The effect requires explicit consent, is not persisted as permission, and does not collect images on the CPU, disk or network. Real desktop and recording compatibility are pending real-machine acceptance.
+
+Edge continuity: move in small increments over a static desktop and during expand/collapse; test negative-coordinate monitors, all four display edges, corner radius zero/full, crop misses and access loss. Verify the lens blends in without stale screenshot trails; 180ms entry fade respects disabled animation. Cross-monitor capture is re-established rather than stretching pixels. No visible desktop validation in CI.
+
+Shared surface/motion migration: native ABI and paint semantics must remain unchanged. Verify layout cache hit on position/color-only change, miss on width change, invalidate on font change, bounded eviction, teardown, and CPU/GPU recovery. Other extensions may consume the public headers but are not yet migrated.
+
+Shared device: validate two HWNDs using one D3D11 device and context, independent targets, nested paint deferred, pool budget downgrade, first renderer recovery while second continues, final release and physical GPU resource profiling. No cross-thread/cross-DLL sharing or Companion migration claimed.
+
+Idle source texture cache: verify exact-size cross-window identity, clearing, private/failed exclusion, budget eviction and last owner release. Adaptive sample ceiling: deterministic portable pressure/hysteresis tests; physical GPU timing and refresh pacing remain pending. No captured desktop textures enter the pool.
+
+Verify nonblocking timestamp query retirement, unsupported/disjoint fallback, separate CPU/GPU pressure ceilings, and actual GPU timing on hardware. Material transition portable tests cover interrupted retarget, repeated target and reduced motion. Visible light/dark, fast reversal, system-backdrop changes and capture revocation require real host testing; no stale captured texture crossfade.
+
+V8 optics: verify all parameter endpoints, old-profile defaults, live updates without shader recompilation, adaptive idle/motion and pressure behavior, crop margin growth at screen edges, permission unchanged after import, and no leaked timer on revoke/close. Real-machine visual acceptance remains pending.
+
+Optional Vulkan compute: verify actual SPIR-V dispatch, deterministic synthetic ramp, edge clipping and odd workgroups, rejected bounds/aliasing, pending fence ownership, no blocking in runtime, clean teardown. Linux software driver does not establish Windows hardware or external-memory interoperability. No live Vulkan backend selection until those checks pass.
+
+Vulkan Windows bridge: require exact DXGI LUID and importable BGRA8, dedicated NT-handle memory, EXTERNAL ownership and keyed mutex roundtrip twice, checked pixel readback in fixture, busy destruction rejection. Distinguish SKIP from PASS; require compatible physical Windows hardware before enabling live renderer. No desktop capture or runtime CPU readback in bridge. Shader-output buffer must have TRANSFER_SRC and be synchronized on caller queue; the optional live lens requires installed-host acceptance.
+
+Require full bidirectional D3D11/Vulkan lens fixture on a physical compatible device: D3D11 uploads synthetic ramp, Vulkan input transfer and shader dispatch use device-local storage, output transfer returns through independent keyed mutex; baseline and refraction differ at edge, center stable. CI SKIP is not PASS. The optional compute backend uses dynamically resolved device commands and the same validated SPIR-V across both CI platforms.
+
+### Consolidated remaining renderer acceptance
+
+- Current D3D11/CPU path: real desktop motion, DPI/monitor edges, optics consent, visual quality, frame timing, and teardown.
+- Optional Vulkan: download `windows-vulkan-hardware-fixture` from Vulkan CI, run `dx-interop.exe lens.spv` on a compatible Windows GPU. Require actual PASS (not SKIP), including session submit/poll/copy, two sessions sharing a device, busy/drop, and pending close. Test the live opt-in renderer separately on the same device.
+- Other consumers: migrate as a single integration milestone, profile memory/latency and stress under real workloads; no claim of universal frontend renderer yet.
+
+Common 2D batch: require verified ordered premultiplied compositing, clipped atlas sprites, rounded edge and empty clear; reject overflow without GPU submission. Linux fixture exercises 100 visible synthetic sprites in one dispatch, not 100 independently managed desktop pets. Physical profiling, text/path support and actual integration remain within the two existing milestones.
+
+Batch primitives and presenter: verify grayscale mask upload with padded stride and invalid bounds, antialiased geometry, clip/tint/gradient, hidden DComp commit on compatible hardware, then actual visible window and fallback in application integration. Caller retains ownership of arbitrary text shaping/path generation. No extra stage beyond current two milestones.
+
+For the experimental Smart Shelf build, set `PULSE_SHELF_VULKAN=1` and grant
+separate liquid consent on a compatible Windows GPU. Verify that continuous
+desktop updates still publish Vulkan frames. Require exact view geometry and
+optics, and reject delayed results over 100 ms after the source advances.
+Verify D3D fallback when the Vulkan result is unusable. For a fresh DXGI
+frame with protected pixels already blacked out, check that D3D11 preserves
+the mask and discards older lens output. A masked pointer-only event cannot
+refresh the crop. Verify Solid when no usable frame is available. Include
+DPI/crop changes, revocation
+and closing while work is pending. Record which backend actually drew the
+lens, and measure frame timing and resource release on the installed build.
+The experimental DLL is unsigned. An unresponsive driver can keep a bounded
+number of retired resources alive.
+
+Capture idle: verify pointer-only duplication notifications do not trigger texture copy or shader work for an unchanged covered crop; protected or uncovered frames must not reuse stale pixels. Companion scaled sprites: compare premultiplied output to independent reference, verify no atlas bleed and no added persistent resources. Independent HWNDs are not a 100-pet GPU batch; visible hardware validation remains required.

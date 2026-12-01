@@ -46,10 +46,30 @@ def is_share(path: str) -> bool:
     )
 
 
+# Currently only Smart Shelf consumes these exact shared render headers.
+# When another product adopts them, remove these exceptions and broaden CI.
+# Unknown/new shared paths remain full-scope.
+SHELF_RENDER_PATHS = frozenset({
+    "shared/render/policy.h",
+    "shared/render/timing_win32.h",
+    "shared/render/motion.h",
+    "shared/render/surface_win32.h",
+    "shared/render/window_win32.h",
+    "shared/render/backdrop_win32.h",
+    "shared/render/liquid_win32.h",
+    "shared/render/gpu_win32.h",
+    "shared/render/composition_win32.h",
+    "shared/render/probe_win32.h",
+    "shared/render/d2d_win32.h",
+    "shared/render/gpu_smoke_win32.h",
+    "tests/shared/render_policy_test.c",
+})
+
+
 def is_shelf(path: str) -> bool:
     return path.startswith(("extensions/smart-shelf/", "shared/shelf/", "tests/shelf/")) or path in (
         "scripts/stage_shelf_test.py", "scripts/test_stage_shelf_test.py",
-    )
+    ) or path in SHELF_RENDER_PATHS
 
 
 def classify(paths: list[str]) -> str:
