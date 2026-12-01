@@ -647,6 +647,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./zig-out/pet-webp-budget-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/companion/pet_webp_animation_test.py zig-out/bin/pulse-pet.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/companion/pet_package_smoke.py zig-out/bin/pulse-pet.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/companion/pet_stress_fixtures.py zig-out/import-fixtures

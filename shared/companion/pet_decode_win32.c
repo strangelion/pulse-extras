@@ -7,6 +7,7 @@
 #include <string.h>
 #ifdef PULSE_PET_LIBWEBP
 #include "src/webp/decode.h"
+#include "src/webp/demux.h"
 #include "pet_webp_budget.h"
 int pet_webp_budget_begin(pet_webp_budget *budget);
 int pet_webp_budget_end(void);
@@ -504,7 +505,63 @@ static void import_fit(UINT w,UINT h,UINT *dw,UINT *dh){
         *dh=192u;*dw=(UINT)((uint64_t)w*192u/h);if(!*dw)*dw=1;
     }
 }
-int pet_import_still(const pet_memory *memory,const wchar_t *path,BOOL webp){
+#ifdef PULSE_PET_LIBWEBP
+/* libwebp composites the current frame and disposal history; only the
+ * cell-sized snapshot crosses the process boundary. The scoped budget
+ * covers demux, animation canvases and decoder scratch until Delete. */
+static int import_animated_webp(const pet_memory *memory,const uint8_t *input,DWORD length){
+    WebPBitstreamFeatures features;
+    if(length<30||import_le32(input+4)!=length-8||
+       WebPGetDecoderVersion()!=0x010600||
+       WebPGetFeatures(input,length,&features)!=VP8_STATUS_OK||
+       !features.has_animation||features.width<1||features.height<1||
+       features.width>1024||features.height>1024)return 1;
+    WebPAnimDecoderOptions options;
+    if(!WebPAnimDecoderOptionsInit(&options))return 1;
+    options.color_mode=MODE_RGBA;options.use_threads=0;
+    WebPData data={input,length};
+    pet_webp_budget budget={memory->context,memory->allocate,memory->release,0};
+    WebPAnimDecoder *decoder=NULL;
+    WebPAnimInfo info={0};
+    uint8_t *pixels=NULL;
+    UINT w=0,h=0,bytes=0;
+    int rc=1;
+    AcquireSRWLockExclusive(&webp_decode_lock);
+    if(!pet_webp_budget_begin(&budget)){ReleaseSRWLockExclusive(&webp_decode_lock);return 1;}
+    decoder=WebPAnimDecoderNew(&data,&options);
+    if(!decoder||!WebPAnimDecoderGetInfo(decoder,&info)||
+       info.canvas_width!=(uint32_t)features.width||info.canvas_height!=(uint32_t)features.height||
+       !info.frame_count||info.frame_count>64u)goto done;
+    import_fit(info.canvas_width,info.canvas_height,&w,&h);
+    bytes=w*h*4u;
+    pixels=pet_alloc(memory,bytes);if(!pixels)goto done;
+    HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
+    const uint32_t header[4]={0x314d4e41u,w,h,info.frame_count}; /* ANM1 */
+    if(!out||out==INVALID_HANDLE_VALUE||!import_write(out,header,sizeof(header)))goto done;
+    for(uint32_t i=0;i<info.frame_count;++i){
+        uint8_t *canvas=NULL;int timestamp=0;
+        if(!WebPAnimDecoderGetNext(decoder,&canvas,&timestamp)||!canvas)goto done;
+        for(UINT y=0;y<h;++y){
+            UINT sy=y*info.canvas_height/h;
+            for(UINT x=0;x<w;++x){
+                UINT sx=x*info.canvas_width/w;
+                memcpy(pixels+((size_t)y*w+x)*4u,canvas+((size_t)sy*info.canvas_width+sx)*4u,4u);
+            }
+        }
+        if(!import_write(out,pixels,bytes))goto done;
+    }
+    if(WebPAnimDecoderHasMoreFrames(decoder))goto done;
+    rc=0;
+done:
+    WebPAnimDecoderDelete(decoder);
+    pet_free(memory,pixels,bytes);
+    if(!pet_webp_budget_end())rc=1;
+    ReleaseSRWLockExclusive(&webp_decode_lock);
+    return rc;
+}
+#endif
+
+int pet_import_still(const pet_memory *memory,const wchar_t *path,BOOL webp,BOOL allow_animation){
     DWORD length=0;
     uint8_t *input=read_local(memory,path,MAX_COMPRESSED,&length);
     if(!input)return 1;
@@ -521,6 +578,12 @@ int pet_import_still(const pet_memory *memory,const wchar_t *path,BOOL webp){
         pet_free(memory,input,length);return 1;
     }
     if(webp){
+        if(allow_animation&&length>=30&&!memcmp(input,"RIFF",4)&&!memcmp(input+8,"WEBPVP8X",8)&&(input[20]&2u)){
+#ifdef PULSE_PET_LIBWEBP
+            rc=import_animated_webp(memory,input,length);
+#endif
+            goto done;
+        }
         if(!import_static_webp(input,length))goto done;
     }else if(length<4||input[0]!=0xff||input[1]!=0xd8||input[2]!=0xff)goto done;
 #ifdef PULSE_PET_LIBWEBP

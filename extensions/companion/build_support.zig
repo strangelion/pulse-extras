@@ -121,6 +121,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, pet_target: std.Buil
             },
             .flags = &.{"-DWEBP_DSP_OMIT_C_CODE=0"},
         });
+        pet_root.addCSourceFiles(.{ .root = source, .files = &.{ "src/demux/anim_decode.c", "src/demux/demux.c" }, .flags = &.{"-DWEBP_DSP_OMIT_C_CODE=0"} });
         pet_root.addCSourceFile(.{ .file = b.path("shared/companion/pet_webp_utils.c"), .flags = &.{"-DWEBP_DSP_OMIT_C_CODE=0"} });
     }
     const pet = b.addExecutable(.{ .name = "pulse-pet", .root_module = pet_root });

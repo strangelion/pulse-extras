@@ -113,16 +113,16 @@ fn convertNativeStill(io: std.Io, private: [:0]const u16, exe: [:0]const u16, di
     const is_webp = std.ascii.endsWithIgnoreCase(source, ".webp");
     const outcome: anyerror!void = blk: {
         var result = runner.run(.{
-            .argv = &.{ exe_buf[0..exe_len], if (is_webp) "--import-webp-still" else "--import-jpeg-still", source },
+            .argv = &.{ exe_buf[0..exe_len], if (is_webp) "--import-webp" else "--import-jpeg-still", source },
             .cwd = root,
             .environ_map = &environ,
             .timeout_ns = 60 * std.time.ns_per_s,
-            .stdout_limit = formats.still_packet_limit,
+            .stdout_limit = if (is_webp) formats.animation_packet_limit else formats.still_packet_limit,
             .stderr_limit = 16 * 1024,
         }) catch |err| break :blk err;
         defer result.deinit();
         if (!result.succeeded()) break :blk error.UnsupportedFormat;
-        formats.convertStillPacketToClassic(io, std.heap.page_allocator, result.stdout, scratch, source_id) catch |err| break :blk err;
+        formats.convertNativePacketToClassic(io, std.heap.page_allocator, result.stdout, scratch, source_id) catch |err| break :blk err;
     };
     try runner.checkDrained();
     return outcome;

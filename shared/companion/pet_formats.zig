@@ -1272,6 +1272,50 @@ test "native still packet validates dimensions and exact payload size" {
     try std.testing.expectError(error.InvalidFormat, stillPacketSize(&invalid));
 }
 
+pub const animation_packet_limit: usize = 16 + max_frames * 176 * 192 * 4;
+
+fn animationPacketSize(packet: []const u8) Error!struct { width: u32, height: u32, count: usize } {
+    if (packet.len < 16 or packet.len > animation_packet_limit or !std.mem.eql(u8, packet[0..4], "ANM1")) return error.InvalidFormat;
+    const width = readU32Le(packet, 4);
+    const height = readU32Le(packet, 8);
+    const count: usize = readU32Le(packet, 12);
+    if (width == 0 or height == 0 or width > 176 or height > 192 or count == 0 or count > max_frames) return error.InvalidFormat;
+    if (packet.len != 16 + count * @as(usize, width) * height * 4) return error.InvalidFormat;
+    return .{ .width = width, .height = height, .count = count };
+}
+
+// The helper outcome owns the packet; the borrowed frames must never
+// outlive it. Avoid allocating a second copy of every decoded frame.
+pub fn convertNativePacketToClassic(io: std.Io, allocator: std.mem.Allocator, packet: []u8, scratch: std.Io.Dir, source_id: []const u8) !void {
+    if (!inventory.validSource(source_id)) return error.InvalidFormat;
+    if (packet.len >= 4 and std.mem.eql(u8, packet[0..4], "IMG1")) return convertStillPacketToClassic(io, allocator, packet, scratch, source_id);
+    const size = try animationPacketSize(packet);
+    const stride = @as(usize, size.width) * size.height * 4;
+    var frames: [max_frames]Image = undefined;
+    for (frames[0..size.count], 0..) |*frame, i| {
+        frame.* = .{ .width = size.width, .height = size.height, .pixels = packet[16 + i * stride ..][0..stride] };
+    }
+    const atlas = try buildFrameSequenceAtlas(allocator, frames[0..size.count]);
+    defer allocator.free(atlas);
+    const webp = try encodeWebpVp8l(allocator, atlas_w, atlas_h, atlas);
+    defer allocator.free(webp);
+    const meta = try formatClassicMetadata(allocator, source_id, source_id, "从动画 WebP 导入转换");
+    defer allocator.free(meta);
+    try writeClassicStage(io, scratch, meta, webp);
+}
+
+test "native animation packet rejects count and length mismatches" {
+    const packet = [_]u8{ 'A', 'N', 'M', '1', 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255 };
+    const size = try animationPacketSize(&packet);
+    try std.testing.expectEqual(@as(usize, 2), size.count);
+    try std.testing.expectError(error.InvalidFormat, animationPacketSize(packet[0..23]));
+    var invalid = packet;
+    invalid[12] = 65;
+    try std.testing.expectError(error.InvalidFormat, animationPacketSize(&invalid));
+    invalid[12] = 0;
+    try std.testing.expectError(error.InvalidFormat, animationPacketSize(&invalid));
+}
+
 const NamedBlob = struct {
     name: []u8,
     bytes: []u8,
