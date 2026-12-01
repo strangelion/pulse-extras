@@ -69,7 +69,7 @@ static inline void pulse_sprite_pixels4(const uint8_t *src,uint8_t *dst){
 }
 /* Logical dimensions <=8192; destination <=1 MiPixel. Source stride
  * measured in pixels. Validate all byte ranges before writing anything. */
-static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
+static inline int pulse_sprite_buffers_valid(const uint8_t *src,size_t bytes,
     uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy,uint32_t sw,uint32_t sh,
     uint8_t *dst,size_t dst_bytes,uint32_t dw,uint32_t dh){
     if(!src||!dst||!stride||!rows||stride>8192||rows>8192||!sw||!sh||
@@ -79,6 +79,43 @@ static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
     uintptr_t a=(uintptr_t)src,b=(uintptr_t)dst;
     size_t output_bytes=(size_t)dw*dh*4u,source_bytes=(size_t)stride*rows*4u;
     if((a<=b&&b-a<source_bytes)||(b<a&&a-b<output_bytes))return 0;
+    return 1;
+}
+/* Produce only the alpha bytes of a BGRA-sized destination. GPU sprite
+ * presenters can reuse the CPU fallback DIB as hit-test scratch without
+ * evaluating three redundant color channels. RGB is deliberately untouched. */
+static inline int pulse_sprite_alpha(const uint8_t *src,size_t bytes,
+    uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy,uint32_t sw,uint32_t sh,
+    uint8_t *dst,size_t dst_bytes,uint32_t dw,uint32_t dh){
+    if(!pulse_sprite_buffers_valid(src,bytes,stride,rows,sx,sy,sw,sh,dst,dst_bytes,dw,dh))return 0;
+    const uint8_t *base=src+((size_t)sy*stride+sx)*4u;
+    if(sw==dw&&sh==dh){
+        for(uint32_t y=0;y<dh;y++)
+            for(uint32_t x=0;x<dw;x++)
+                dst[((size_t)y*dw+x)*4u+3]=base[((size_t)y*stride+x)*4u+3];
+        return 1;
+    }
+    int64_t yc=pulse_sprite_axis_start(sh,dh),ys=pulse_sprite_axis_step(sh,dh);
+    int64_t xs=pulse_sprite_axis_step(sw,dw);
+    for(uint32_t y=0;y<dh;y++,yc+=ys){
+        PulseSpriteAxis ay=pulse_sprite_axis_fixed(yc,sh);
+        const uint8_t *top=base+(size_t)ay.first*stride*4u;
+        const uint8_t *bottom=base+(size_t)ay.second*stride*4u;
+        int64_t xc=pulse_sprite_axis_start(sw,dw);
+        for(uint32_t x=0;x<dw;x++,xc+=xs){
+            PulseSpriteAxis ax=pulse_sprite_axis_fixed(xc,sw);
+            uint32_t wx=ax.weight,wy=ay.weight,ix=256u-wx,iy=256u-wy;
+            uint32_t alpha=ix*iy*top[ax.first*4u+3]+wx*iy*top[ax.second*4u+3]+
+                ix*wy*bottom[ax.first*4u+3]+wx*wy*bottom[ax.second*4u+3];
+            dst[((size_t)y*dw+x)*4u+3]=(uint8_t)((alpha+32768u)/65536u);
+        }
+    }
+    return 1;
+}
+static inline int pulse_sprite_rgba_to_bgra(const uint8_t *src,size_t bytes,
+    uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy,uint32_t sw,uint32_t sh,
+    uint8_t *dst,size_t dst_bytes,uint32_t dw,uint32_t dh){
+    if(!pulse_sprite_buffers_valid(src,bytes,stride,rows,sx,sy,sw,sh,dst,dst_bytes,dw,dh))return 0;
     const uint8_t *base=src+((size_t)sy*stride+sx)*4u;
     if(sw==dw&&sh==dh){
         for(uint32_t y=0;y<dh;y++){

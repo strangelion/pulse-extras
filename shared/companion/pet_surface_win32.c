@@ -6,9 +6,9 @@
 #include <stdio.h>
 #endif
 
-static pet_surface_result frame_scaled(const uint8_t *atlas, size_t atlas_bytes,
+static pet_surface_result frame_sample(const uint8_t *atlas, size_t atlas_bytes,
     unsigned columns, unsigned rows, unsigned row, unsigned column, uint8_t *out,
-    size_t out_bytes, unsigned width, unsigned height) {
+    size_t out_bytes, unsigned width, unsigned height, int alpha_only) {
     if (!atlas || !out ||
         !((columns == 8 && (rows == 9 || rows == 11)) ||
           (rows == 1 && columns >= 4 && columns <= 32)) ||
@@ -17,9 +17,18 @@ static pet_surface_result frame_scaled(const uint8_t *atlas, size_t atlas_bytes,
         width < PET_FRAME_WIDTH / 2 || width > PET_FRAME_WIDTH * 2 ||
         height < PET_FRAME_HEIGHT / 2 || height > PET_FRAME_HEIGHT * 2 ||
         out_bytes != (size_t)width * height * 4u) return PET_SURFACE_INVALID;
+    if(alpha_only)return pulse_sprite_alpha(atlas,atlas_bytes,columns*PET_FRAME_WIDTH,rows*PET_FRAME_HEIGHT,
+        column*PET_FRAME_WIDTH,row*PET_FRAME_HEIGHT,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,
+        out,out_bytes,width,height) ? PET_SURFACE_OK : PET_SURFACE_INVALID;
     return pulse_sprite_rgba_to_bgra(atlas,atlas_bytes,columns*PET_FRAME_WIDTH,rows*PET_FRAME_HEIGHT,
         column*PET_FRAME_WIDTH,row*PET_FRAME_HEIGHT,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,
         out,out_bytes,width,height) ? PET_SURFACE_OK : PET_SURFACE_INVALID;
+}
+
+static pet_surface_result frame_scaled(const uint8_t *atlas,size_t atlas_bytes,
+    unsigned columns,unsigned rows,unsigned row,unsigned column,uint8_t *out,
+    size_t out_bytes,unsigned width,unsigned height){
+    return frame_sample(atlas,atlas_bytes,columns,rows,row,column,out,out_bytes,width,height,0);
 }
 
 pet_surface_result pet_frame_bgra(const uint8_t *atlas, size_t atlas_bytes,
@@ -276,6 +285,9 @@ static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
         fputs("Companion render: Vulkan unavailable/failed; CPU fallback.\n",stderr);
         surface->gpu_disabled=TRUE;
     }
+    if(surface->gpu_active&&surface->gpu&&
+       !pet_vk_restore_cpu(surface->gpu,surface->pixels,(size_t)surface->width*surface->height*4u))
+        return PET_SURFACE_OS_ERROR;
     if(surface->gpu)pet_vk_retire(surface->gpu);
     if(surface->gpu_active){
         LONG_PTR style=GetWindowLongPtrW(surface->window,GWL_EXSTYLE);
@@ -469,9 +481,13 @@ static pet_surface_result present_grid(pet_surface *surface, const uint8_t *atla
     unsigned column, LONG x, LONG y, BYTE opacity) {
     pet_surface_result result = check(surface);
     if (result != PET_SURFACE_OK) return result;
-    result = frame_scaled(atlas, atlas_bytes, columns, rows, row, column,
+    int alpha_only=0;
+#ifdef PULSE_PET_VULKAN
+    alpha_only=surface->gpu_active;
+#endif
+    result = frame_sample(atlas, atlas_bytes, columns, rows, row, column,
         surface->pixels, (size_t)surface->width * surface->height * 4u,
-        surface->width, surface->height);
+        surface->width, surface->height,alpha_only);
     if (result != PET_SURFACE_OK) return result;
 #ifdef PULSE_PET_VULKAN
     surface->frame_x=x;surface->frame_y=y;surface->frame_opacity=opacity;
@@ -483,9 +499,9 @@ static pet_surface_result present_grid(pet_surface *surface, const uint8_t *atla
         if(surface->gpu_active){BOOL busy;return pet_surface_tick(surface,&busy);}
     }
     if(surface->gpu_active){
-        if(!SetWindowPos(surface->window,NULL,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)||
-           !pet_vk_queue(surface->gpu,atlas,columns*PET_FRAME_WIDTH,column*PET_FRAME_WIDTH,
-               row*PET_FRAME_HEIGHT,surface->pixels,opacity))
+        if(!pet_vk_queue(surface->gpu,atlas,columns*PET_FRAME_WIDTH,column*PET_FRAME_WIDTH,
+               row*PET_FRAME_HEIGHT,surface->pixels,opacity)||
+           !SetWindowPos(surface->window,NULL,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE))
             return gpu_fallback(surface,TRUE);
         BOOL busy;
         return pet_surface_tick(surface,&busy);

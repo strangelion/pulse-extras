@@ -1,5 +1,6 @@
 /* Synthetic pixels only; no OpenPets dependency or commercial assets. */
 #include "../../shared/companion/pet_surface_win32.h"
+#include "../../shared/render/sprite.h"
 #include "../../shared/companion/pet_menu_strings_win32.h"
 #include "../../shared/companion/pet_idle_policy.h"
 #include "../../shared/companion/pet_wardrobe_clock.h"
@@ -85,6 +86,27 @@ static int fixture_drained(const quota_fixture *q) {
     return !q->cleanup_failures;
 }
 
+/* Exact alpha parity with the full CPU path, including guard bytes,
+ * noninteger scaling, transparent RGB, and rejected source ranges. */
+static int alpha_fixture(void){
+    uint8_t src[7u*5u*4u],full[13u*11u*4u],alpha[13u*11u*4u];
+    const unsigned sizes[][2]={{1,1},{3,3},{4,5},{7,8},{13,11}};
+    for(unsigned i=0;i<sizeof(src);i++)src[i]=(uint8_t)(i*37u);
+    for(unsigned n=0;n<sizeof(sizes)/sizeof(sizes[0]);n++){
+        unsigned w=sizes[n][0],h=sizes[n][1];
+        memset(alpha,0xa5,sizeof(alpha));
+        if(!pulse_sprite_rgba_to_bgra(src,sizeof(src),7,5,2,1,3,3,full,sizeof(full),w,h)||
+           !pulse_sprite_alpha(src,sizeof(src),7,5,2,1,3,3,alpha,sizeof(alpha),w,h))return 0;
+        for(unsigned i=0;i<w*h*4u;i++)
+            if(alpha[i]!=(i%4u==3u?full[i]:0xa5u))return 0;
+        for(size_t i=(size_t)w*h*4u;i<sizeof(alpha);i++)if(alpha[i]!=0xa5u)return 0;
+    }
+    memset(alpha,0xa5,sizeof(alpha));
+    if(pulse_sprite_alpha(src,sizeof(src)-1,7,5,2,1,3,3,alpha,sizeof(alpha),13,11))return 0;
+    for(size_t i=0;i<sizeof(alpha);i++)if(alpha[i]!=0xa5u)return 0;
+    return 1;
+}
+
 int main(void) {
     int rc = 1;
     const size_t bytes = (size_t)1536 * 2288 * 4;
@@ -97,6 +119,7 @@ int main(void) {
     quota_fixture q = {{0}, {0}, UINT32_MAX, 0};
     const pet_resources budget = {&q, fixture_reserve, fixture_release, fixture_failed, NULL};
     CHECK(atlas && out);
+    CHECK(alpha_fixture());
     wchar_t scratch_name[16], escaped_name[16];
     CHECK(pulse_menu_escape_utf8("A&B", scratch_name, 16, escaped_name, 16));
     CHECK(!wcscmp(escaped_name, L"A&&B"));

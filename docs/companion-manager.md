@@ -647,3 +647,7 @@ Resize/outfit replacement now validates and commits the replacement CPU DIB, the
 ### Vulkan-first packaging
 
 Test candidates and signed release builds now stage pinned Vulkan headers and validated SPIR-V from the same workflow run, then build `pulse-pet.exe` with `-Dpet-vulkan=true`. Missing inputs fail packaging rather than silently shipping CPU-only. CPU-only local development builds remain available. The shader job runs only for Companion selections in packaging workflows. The existing stable release acceptance gate remains unchanged. Hardware and packaged-host verification are still required; no release was published by this change.
+
+### GPU active-path CPU cost
+
+The Vulkan adapter now samples only CPU alpha for window hit regions while GPU rendering is active. Full RGB interpolation is deferred until the CPU fallback is actually needed; the last requested RGBA cell is owned by the adapter, including if region creation fails. The existing DIB is reused and no new per-frame pixel buffer is introduced. Native fixture verifies exact alpha parity with full sampling, unchanged RGB/guard bytes, and invalid input rejection. This is a per-instance optimization, not a shared cross-process Vulkan device. Independent processes still require a broker with a separately reviewed bounded IPC and presentation ownership contract before GPU batching is enabled across processes.

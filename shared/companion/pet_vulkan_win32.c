@@ -1,6 +1,7 @@
 #include "pet_vulkan_win32.h"
 #include "../render/vulkan/present_win32.h"
 #include "pulse_batch_spv.h"
+#include "../render/sprite.h"
 #include <string.h>
 
 #define PET_VK_REGION_LIMIT 8192u
@@ -16,7 +17,7 @@ struct pet_vk {
     PulseVkScene scene;
     HRGN queued_region,pending_region;
     BYTE opacity;
-    int queued,retiring,cached;
+    int queued,retiring,cached,has_cell;
     uint8_t uploaded_cell[PET_FRAME_BYTES];
     ULONGLONG submitted_at;
     uint8_t cell[PET_FRAME_BYTES];
@@ -87,14 +88,22 @@ int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsi
     const uint8_t *bgra,BYTE opacity){
     /* Caller already validated the complete source grid with frame_scaled. */
     if(!v||v->retiring||!atlas||!bgra||stride<PET_FRAME_WIDTH||sx>stride-PET_FRAME_WIDTH)return 0;
+    /* Copy first: a region admission failure must still preserve the
+       latest requested frame for the CPU fallback. */
+    for(unsigned y=0;y<PET_FRAME_HEIGHT;y++)
+        memcpy(v->cell+(size_t)y*PET_FRAME_WIDTH*4u,
+            atlas+((size_t)(sy+y)*stride+sx)*4u,PET_FRAME_WIDTH*4u);
+    v->has_cell=1;
     HRGN region=hit_region(bgra,v->width,v->height,opacity);
     if(!region)return 0;
     if(v->queued_region)DeleteObject(v->queued_region);
     v->queued_region=region;v->opacity=opacity;v->queued=1;
-    for(unsigned y=0;y<PET_FRAME_HEIGHT;y++)
-        memcpy(v->cell+(size_t)y*PET_FRAME_WIDTH*4u,
-            atlas+((size_t)(sy+y)*stride+sx)*4u,PET_FRAME_WIDTH*4u);
     return 1;
+}
+int pet_vk_restore_cpu(const pet_vk *v,uint8_t *bgra,size_t bytes){
+    if(!v||!v->has_cell)return 1; /* initial DIB is already complete */
+    return pulse_sprite_rgba_to_bgra(v->cell,sizeof(v->cell),PET_FRAME_WIDTH,PET_FRAME_HEIGHT,
+        0,0,PET_FRAME_WIDTH,PET_FRAME_HEIGHT,bgra,bytes,v->width,v->height);
 }
 int pet_vk_tick(pet_vk *v){
     if(!v||v->retiring)return -1;
