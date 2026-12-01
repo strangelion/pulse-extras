@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #define BATCH_LIMIT 4u
+_Static_assert(PET_RENDER_SLOTS+1u<=PULSE_VK_SESSION_LIMIT,"one compute scene plus exported outputs");
 #define CACHE_LIMIT 8u
 #define ATLAS_W ((PET_FRAME_WIDTH+1u)*4u)
 #define ATLAS_H ((PET_FRAME_HEIGHT+1u)*2u)

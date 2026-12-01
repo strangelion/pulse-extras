@@ -170,6 +170,7 @@ pub fn ServiceFor(comptime Transport: type, comptime CacheType: type, comptime i
         cache: CacheType,
         transport: Transport,
         policy: Policy = .online,
+        refresh_root: bool = false,
         cancel: importing.Cancel = .{},
         scan_progress: ?*ScanProgress = null,
         // Supplied UTC epoch seconds; refresh from the owner for each user
@@ -201,14 +202,20 @@ pub fn ServiceFor(comptime Transport: type, comptime CacheType: type, comptime i
         }
 
         fn get(self: *Self, request: cache_mod.Request) !Body {
+            return self.getMode(request, request == .root and self.refresh_root);
+        }
+
+        fn getMode(self: *Self, request: cache_mod.Request, force_online: bool) !Body {
             try self.cancel.check();
             if (self.now == 0) return error.InvalidClock;
             const key = try request.key();
             const buffer = try self.allocator.alloc(u8, codec.max_record);
             errdefer self.allocator.free(buffer);
             if (self.scan_progress) |progress| progress.setStage(.cache_read);
-            if (try self.cache.load(self.allocator, request, buffer, self.now, self.policy == .offline_only)) |entry| {
-                return .{ .storage = buffer, .payload = entry.payload, .stale = entry.stale, .stored_at = entry.stored_at };
+            if (!force_online or self.policy == .offline_only) {
+                if (try self.cache.load(self.allocator, request, buffer, self.now, self.policy == .offline_only)) |entry| {
+                    return .{ .storage = buffer, .payload = entry.payload, .stale = entry.stale, .stored_at = entry.stored_at };
+                }
             }
             if (self.policy == .offline_only) return error.OfflineMiss;
             if (self.scan_progress) |progress| progress.setStage(.network);
@@ -299,17 +306,25 @@ pub fn ServiceFor(comptime Transport: type, comptime CacheType: type, comptime i
         }
 
         pub fn startPackage(self: *Self, root: *const Root, result: *const Search, hit: *const market.Hit, full: bool) !u64 {
-            return self.startPackageMode(root, result, hit, full, false);
+            return self.startPackageMode(root, result, hit, full, false, false);
         }
 
         // The host explicitly advertises wardrobe availability. If it
         // disappears between detail and download, do not silently install
         // the base archive instead of the selected package.
         pub fn startPackageStrict(self: *Self, root: *const Root, result: *const Search, hit: *const market.Hit, full: bool) !u64 {
-            return self.startPackageMode(root, result, hit, full, true);
+            return self.startPackageMode(root, result, hit, full, true, false);
         }
 
-        fn startPackageMode(self: *Self, root: *const Root, result: *const Search, hit: *const market.Hit, full: bool, strict: bool) !u64 {
+        /// An explicit online install is a new authorization attempt, not
+        /// permission to use expired URLs. Require a freshly fetched root,
+        /// the exact selected revision/row, and a live detail response.
+        pub fn startPackageRevalidated(self: *Self, root: *const Root, result: *const Search, hit: *const market.Hit, full: bool) !u64 {
+            if (self.policy != .online or !self.refresh_root or root.stored_at != self.now) return error.StaleSelection;
+            return self.startPackageMode(root, result, hit, full, true, true);
+        }
+
+        fn startPackageMode(self: *Self, root: *const Root, result: *const Search, hit: *const market.Hit, full: bool, strict: bool, revalidate: bool) !u64 {
             try self.cancel.check();
             if (!result.matches(root) or !result.contains(hit)) return error.StaleSelection;
             var free_slot: ?usize = null;
@@ -319,9 +334,10 @@ pub fn ServiceFor(comptime Transport: type, comptime CacheType: type, comptime i
                 } else if (free_slot == null) free_slot = n;
             }
             const slot = free_slot orelse return error.ResourceLimit;
-            if (!root.fresh(self.now) or result.stale or self.now < result.created_at or self.now >= result.expires_at or self.policy == .offline_only) return error.StaleSelection;
+            if (!root.fresh(self.now) or self.now < result.created_at or self.policy == .offline_only or
+                (!revalidate and (result.stale or self.now >= result.expires_at))) return error.StaleSelection;
             const index = root.parsed.value;
-            const body = try self.get(.{ .detail = .{ .root = index, .number = hit.catalog_page } });
+            const body = try self.getMode(.{ .detail = .{ .root = index, .number = hit.catalog_page } }, revalidate);
             defer body.deinit(self.allocator);
             if (body.stale) return error.StaleSelection;
             const parsed = try market.parsePage(self.allocator, body.payload, hit.catalog_page, index.pageSize);
@@ -539,6 +555,23 @@ test "market service connects real persistent cache, futures, search and package
         try std.testing.expect(fallback.stale);
         try std.testing.expectEqual(@as(usize, 6), calls);
         try std.testing.expectError(error.StaleSelection, service.startPackage(&fallback, &result, &hits[0], false));
+        // An online retry must fetch the root and exact detail again.
+        service.policy = .online;
+        service.refresh_root = true;
+        try std.testing.expectError(error.NetworkFailed, service.openRoot());
+        service.transport.fail = false;
+        var refreshed = try service.openRoot();
+        defer refreshed.deinit();
+        var expired = result;
+        expired.stale = true;
+        try std.testing.expectError(error.StaleSelection, service.startPackageStrict(&refreshed, &expired, &hits[0], false));
+        try std.testing.expectError(error.StaleSelection, service.startPackageRevalidated(&refreshed, &expired, &wrong, false));
+        service.transport.fail = true;
+        try std.testing.expectError(error.NetworkFailed, service.startPackageRevalidated(&refreshed, &expired, &hits[0], false));
+        service.transport.fail = false;
+        const retry = try service.startPackageRevalidated(&refreshed, &expired, &hits[0], false);
+        _ = try tasks.join(retry);
+        try service.discardPackage(retry);
     }
     try service.shutdown();
     try tasks.checkDrained();

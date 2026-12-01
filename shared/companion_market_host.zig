@@ -88,6 +88,7 @@ pub const SearchRequest = struct {
     len: usize = 0,
     offset: usize = 0,
     offline: bool = false,
+    refresh: bool = false,
     filters: Filters = .{},
 
     pub fn init(query: []const u8, offset: usize, offline: bool) !SearchRequest {
@@ -111,7 +112,7 @@ pub const Batch = struct {
 
     pub fn append(self: *Batch, selection: Selection) !void {
         if (self.count >= self.selections.len or self.concurrency == 0 or self.concurrency > queue_capacity) return error.ResourceLimit;
-        if (selection.result.stale or !selection.result.contains(&selection.hit)) return error.StaleSelection;
+        if (!selection.result.contains(&selection.hit)) return error.StaleSelection;
         for (self.selections[0..self.count]) |*item| {
             if (std.mem.eql(u8, item.hit.sourceId(), selection.hit.sourceId())) return error.AlreadyQueued;
         }
@@ -155,7 +156,7 @@ pub const Snapshot = struct {
 
     pub fn selectIndex(self: *const Snapshot, index: usize, full: bool) !Request {
         const result = self.result orelse return error.StaleSelection;
-        if (self.query.offline or result.stale or result.summary.written > self.rows.len or index >= result.summary.written) return error.StaleSelection;
+        if (self.query.offline or result.summary.written > self.rows.len or index >= result.summary.written) return error.StaleSelection;
         const row = &self.rows[index];
         if (!result.contains(row)) return error.StaleSelection;
         return .{ .install = .{ .result = result, .hit = row.*, .full = full } };
@@ -163,7 +164,7 @@ pub const Snapshot = struct {
 
     pub fn select(self: *const Snapshot, id: []const u8, full: bool) !Request {
         const result = self.result orelse return error.StaleSelection;
-        if (self.query.offline or result.stale or result.summary.written > self.rows.len) return error.StaleSelection;
+        if (self.query.offline or result.summary.written > self.rows.len) return error.StaleSelection;
         for (self.rows[0..result.summary.written], 0..) |*row, n| {
             if (std.mem.eql(u8, row.sourceId(), id)) return self.selectIndex(n, full);
         }
@@ -258,8 +259,8 @@ fn execute(service: *Service, consumer: *Consumer, request: *const Request, out:
         .batch => unreachable,
         .install => |selected| {
             // A new operation obtains current UTC and reopens the root;
-            // stale revisions, copied-row mismatches and expiry are refused.
-            const id = try service.startPackageStrict(&root, &selected.result, &selected.hit, selected.full);
+            // stale revisions and copied-row mismatches are refused; expired metadata is revalidated online.
+            const id = try service.startPackageRevalidated(&root, &selected.result, &selected.hit, selected.full);
             const finish = try service.finishPackageUsing(id, consumer);
             out.stage_cleanup = finish.stage_cleanup;
             out.transfer_cleanup = finish.transfer_cleanup;
@@ -329,7 +330,7 @@ fn executeBatch(service: *BatchService, consumer: *Consumer, batch: *const Batch
             // while the host worker is resolving another row or importing.
             service.transport.cancel = .{ .callback = JobProgress.transferCanceled, .context = job };
             service.transport.progress = &job.transfer;
-            const id = service.startPackageStrict(&root, &selected.result, &selected.hit, selected.full) catch |err| {
+            const id = service.startPackageRevalidated(&root, &selected.result, &selected.hit, selected.full) catch |err| {
                 failJob(job, out, err);
                 if (err == error.CleanupFailed or err == error.TransportCleanupFailed) {
                     safe.* = false;
@@ -410,6 +411,7 @@ fn runBatchWork(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe: 
         // No host callback or shared progress pointer crosses to transfer threads.
         .transport = .{ .call = @ptrCast(try owner.marketSymbol("pet_market_http_get")) },
         .policy = .online,
+        .refresh_root = true,
         .cancel = cancel,
         .now = try now(),
     };
@@ -458,6 +460,11 @@ fn runWork(io: std.Io, owner: *runtime.Owner, private: [:0]const u16, exe: [:0]c
         .cache = .{ .root = root.ptr, .access = .{ .owner = owner } },
         .transport = .{ .call = @ptrCast(try owner.marketSymbol("pet_market_http_get")), .cancel = cancel, .progress = &progress.http_progress },
         .scan_progress = &progress.scan,
+        .refresh_root = switch (request.*) {
+            .search => |search| search.refresh and !search.offline,
+            .install, .batch => true,
+            .detail => false,
+        },
         .policy = switch (request.*) {
             .search => |search| if (search.offline) .offline_only else .stale_on_network_failure,
             .detail => |selected| if (selected.offline) .offline_only else .stale_on_network_failure,

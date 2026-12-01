@@ -279,7 +279,7 @@ const Content = struct {
     quarantine_ids: [4][64]u8 = undefined,
     root: ui.Node = undefined,
     viewport: ui.Node = undefined,
-    value: [256]u8 = undefined,
+    value: [384]u8 = undefined,
 };
 
 fn label(id: []const u8, body: []const u8) ui.Node {
@@ -582,8 +582,8 @@ fn marketBrowserIdle(instance: *const Instance) bool {
 fn fillMarket(instance: *const Instance, content: *Content) usize {
     const idle = marketIdle(instance);
     const busy = instance.market_request != null and instance.task_id != 0;
-    const status = if (!instance.market_initial_attempted and runtimeBusy(instance))
-        "市场目录等待运行任务释放；停止桌宠后可加载"
+    const status = if (runtimeBusy(instance))
+        "桌宠运行中；市场下载与安装需等待运行会话释放私有目录，请先停止全部桌宠"
     else
         instance.market_status;
     content.children[2] = changingCaption(&content.dynamic_ids[0], "market.status", if (instance.market_render_rejected) "宿主拒绝市场结果布局；已保留目录，可重新进入市场或刷新" else status);
@@ -673,7 +673,7 @@ fn fillMarket(instance: *const Instance, content: *Content) usize {
     if (instance.market_snapshot.result) |*result| {
         const snapshot = &instance.market_snapshot;
         const written = @min(result.summary.written, snapshot.rows.len);
-        const availability = if (snapshot.query.offline) "仅缓存，不能安装" else if (result.stale) "过期缓存，不能安装" else "安装时重新核对版本";
+        const availability = if (snapshot.query.offline) "离线浏览，搜索 / 刷新后才能安装" else if (result.stale) "网络刷新未确认 · 安装前在线复核" else "安装时在线复核目录与素材";
         const info = if (written == 0)
             std.fmt.bufPrint(&content.market_info, "匹配 {d} 项 · {s}", .{ result.summary.total, availability }) catch unreachable
         else
@@ -729,9 +729,9 @@ fn fillMarket(instance: *const Instance, content: *Content) usize {
                         content.children[count] = changingLabel(&content.market_subcategory_id, "market.subcategory", detail.subcategory[0..detail.subcategory_len]);
                         count += 1;
                     }
-                    const can_install = idle and !snapshot.query.offline and !result.stale and detail.installable;
-                    content.market_install[0] = action("market.install-base", "下载并安装基础包", commands[35], can_install);
-                    content.market_install[1] = action("market.install-full", if (detail.wardrobe) "下载并安装完整包" else "没有独立完整包", commands[36], can_install and detail.wardrobe);
+                    const can_install = idle and !snapshot.query.offline and detail.compatible;
+                    content.market_install[0] = action("market.install-base", if (result.stale or detail.stale) "在线复核并安装基础包" else "下载并安装基础包", commands[35], can_install);
+                    content.market_install[1] = action("market.install-full", if (detail.wardrobe) (if (result.stale or detail.stale) "在线复核并安装完整包" else "下载并安装完整包") else "没有独立完整包", commands[36], can_install and detail.wardrobe);
                     content.market_install[2] = action("market.queue-base", "基础包加入队列", commands[58], can_install and !instance.market_queue_done and instance.market_queue.count < library.MarketQueueCapacity);
                     content.market_install[3] = action("market.queue-full", "完整包加入队列", commands[59], can_install and detail.wardrobe and !instance.market_queue_done and instance.market_queue.count < library.MarketQueueCapacity);
                     content.children[count] = horizontal("market.install", &content.market_install);
@@ -1227,7 +1227,7 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                 const rejection: library.Rejection = @fromBackingInt(@intCast(instance.session.last_rejection.load(.acquire)));
                 const reason: []const u8 = switch (rejection) {
                     .none => "",
-                    .capacity => " · 资源预算不足",
+                    .capacity => " · 实例或内存预算不足；停止后可在全局设置调整",
                     .unverified => " · 摘要验证未通过",
                     .private_root => " · 私有目录不可用",
                     .unknown_asset => " · 素材不存在",
@@ -1235,12 +1235,12 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
                     .unknown_instance => " · 实例已退出",
                     .child_exit => " · 实例异常退出",
                 };
-                const status = std.fmt.bufPrint(&content.value, "{s} · 运行 {d}/{d} · 异常 {d} · 工作集 {d} KiB · 私有内存 {d} KiB{s}", .{ switch (phase) {
+                const status = std.fmt.bufPrint(&content.value, "{s} · 运行 {d}/{d} · 异常退出 {d} · 启动拒绝 {d} · 工作集 {d} KiB · 私有内存 {d} KiB{s}", .{ switch (phase) {
                     .idle => "等待任务",
                     .starting => "启动中",
                     .running => "首帧已确认",
                     .stopping => "正在退出",
-                }, instance.session.ready.load(.acquire), instance.session.owned.load(.acquire), instance.session.denied.load(.acquire), instance.session.working_set.load(.acquire) / 1024, instance.session.private_bytes.load(.acquire) / 1024, reason }) catch unreachable;
+                }, instance.session.ready.load(.acquire), instance.session.owned.load(.acquire), instance.session.abnormal_exits.load(.acquire), instance.session.denied.load(.acquire), instance.session.working_set.load(.acquire) / 1024, instance.session.private_bytes.load(.acquire) / 1024, reason }) catch unreachable;
                 content.children[6] = changingCaption(&content.dynamic_ids[1], "running.metrics", status);
                 count = 7;
                 fillRenderSummary(instance, content, count);
@@ -1354,7 +1354,9 @@ fn fill(instance: *const Instance, content: *Content, tree: *ui.Tree) void {
             content.toolbar[2] = styledAction("settings.more", "增加并发", commands[6], instance.loaded and instance.pending == 0 and instance.saved < 8, "standard", 100);
             content.children[4] = horizontal("settings.toolbar", content.toolbar[0..3]);
             const limits = instance.runtime_limits;
-            const limits_text = std.fmt.bufPrint(&content.limits_text, "当前有效上限 {d} 个，每个实例预留 {d} MiB。系统资源不足时会拒绝启动。保存后在下次启动生效。", .{ instance.runtime_policy.effective(limits), if (instance.runtime_policy.capture_crashes) @as(usize, 256) else @as(usize, 128) }) catch unreachable;
+            const plain_limit = instance.runtime_policy.effective(limits);
+            const shared_limit = instance.runtime_policy.effectiveWithBroker(limits, 128);
+            const limits_text = std.fmt.bufPrint(&content.limits_text, "实例上限：无共享服务 {d} / 启用共享服务 {d}；服务额外预留 128 MiB，每实例 {d} MiB。受系统可用资源限制，保存后在下次启动生效。", .{ plain_limit, shared_limit, if (instance.runtime_policy.capture_crashes) @as(usize, 256) else @as(usize, 128) }) catch unreachable;
             content.children[5] = changingCaption(&content.limits_id, "settings.limits", limits_text);
             const editable = instance.loaded and instance.pending == 0 and !runtimeBusy(instance);
             content.limits_inputs[0] = numberField(&content.limits_pairs[0], "settings.instances", "实例上限（1–1024）", editable);
@@ -2580,14 +2582,15 @@ fn pollLibrary(instance: *Instance) void {
         } else if (done and instance.task_state == raw.PULSE_TASK_COMPLETED and instance.work_error == null and request == .search) {
             instance.market_snapshot = instance.market_outcome.snapshot;
             instance.market_render_rejected = false;
-            instance.market_status = "市场搜索完成";
+            instance.market_status = if (instance.market_snapshot.result) |result| (if (instance.market_snapshot.query.offline) "离线缓存已读取；切换在线搜索后安装" else if (result.stale) "网络刷新未确认；已显示缓存，可在线复核安装" else "市场搜索完成") else "市场未返回结果";
             if (instance.market_snapshot.result) |result| diag.status("companion-market-result-total", result.summary.total);
         } else if (done and instance.task_state == raw.PULSE_TASK_COMPLETED and instance.work_error == null and request == .detail and instance.market_outcome.detail != null) {
             instance.market_detail = instance.market_outcome.detail;
-            instance.market_status = "素材详情已读取；安装时仍会重新验证";
+            instance.market_status = if (instance.market_detail.?.stale) "已读取过期详情；在线安装会重新获取目录和详情" else "素材详情已读取；安装时仍会在线重新验证";
         } else {
             instance.market_status = if (instance.task_state == raw.PULSE_TASK_CANCELLED) (if (request == .install) "市场任务已取消；未确认写入请检查本地素材库" else "读取市场信息已取消") else if (done) if (instance.work_error) |err| workFailureText(err) else "市场任务未返回有效结果" else "市场任务未完成";
             if (request == .install) {
+                if (instance.work_error == error.StaleSelection) instance.market_status = "目录版本或素材已变化；请搜索 / 刷新并重新选择，未下载旧包";
                 instance.library_loaded = false;
                 instance.library_detail = null;
                 instance.recovery_report = null;
@@ -3858,6 +3861,7 @@ fn searchMarket(instance: *Instance, offline: bool) void {
         return;
     };
     query.filters = instance.market_filters;
+    query.refresh = !offline;
     if (query.filters.mode == .exact_id and !library.validSourceId(query.query[0..query.len])) {
         instance.market_status = "精确搜索需要有效来源 ID";
         refresh(instance);
@@ -3870,6 +3874,7 @@ fn pageMarket(instance: *Instance, next: bool) void {
     if (!marketIdle(instance)) return;
     const result = instance.market_snapshot.result orelse return;
     var query = instance.market_snapshot.query;
+    query.refresh = false;
     const size = instance.market_snapshot.rows.len;
     if (next) {
         if (result.summary.written == 0 or query.offset + result.summary.written >= result.summary.total) return;
@@ -3911,7 +3916,7 @@ fn installMarket(instance: *Instance, full: bool) void {
     if (!marketIdle(instance)) return;
     const selected = instance.market_selected orelse return;
     const detail = instance.market_detail orelse return;
-    if (!detail.installable or (full and !detail.wardrobe)) return;
+    if (instance.market_snapshot.query.offline or !detail.compatible or (full and !detail.wardrobe)) return;
     const request = instance.market_snapshot.selectIndex(selected, full) catch |err| {
         instance.market_status = workFailureText(err);
         refresh(instance);
@@ -3924,7 +3929,7 @@ fn queueMarket(instance: *Instance, full: bool) void {
     if (!marketIdle(instance) or instance.market_queue_done) return;
     const selected = instance.market_selected orelse return;
     const detail = instance.market_detail orelse return;
-    if (!detail.installable or (full and !detail.wardrobe)) return;
+    if (instance.market_snapshot.query.offline or !detail.compatible or (full and !detail.wardrobe)) return;
     const request = instance.market_snapshot.selectIndex(selected, full) catch return;
     instance.market_queue.append(request.install) catch |err| {
         instance.market_status = workFailureText(err);

@@ -116,7 +116,11 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
 }
 
 void pet_render_host_summary(pet_render_host *h,pet_render_summary *out){
-    if(!h||!out||!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return;
+    if(!h||!out)return;
+    /* Reservation persists while supervisor owns the service job,
+       including a failed broker that has not yet been reaped. */
+    out->reserved=PET_RENDER_BROKER_COMMIT_MIB;
+    if(!h->control||WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT)return;
     out->broker_active=1;
     out->broker_available=pet_render_read(&h->control->availability)==PET_RENDER_IDLE;
     out->dispatches=(uint64_t)InterlockedCompareExchange64(&h->control->dispatches,0,0);

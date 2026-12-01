@@ -247,8 +247,12 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
     if(group&&image_sha&&!options->smoke){
         SIZE_T per=group->capture_crashes?2*PET_CHILD_COMMIT_LIMIT:PET_CHILD_COMMIT_LIMIT;
         if(!render_attempted&&group->count<=(group->commit_budget-PET_CHILD_COMMIT_LIMIT)/per){
-            render_attempted=TRUE;
-            render_host=pet_render_host_open(approved_exe,env,cwd);
+            MEMORYSTATUSEX memory={0};memory.dwLength=sizeof(memory);
+            uint64_t need=PET_GROUP_MEMORY_HEADROOM+per+PET_CHILD_COMMIT_LIMIT;
+            if(GlobalMemoryStatusEx(&memory)&&memory.ullAvailPhys>=need&&memory.ullAvailPageFile>=need){
+                render_attempted=TRUE;
+                render_host=pet_render_host_open(approved_exe,env,cwd);
+            }
         }
         if(pet_render_host_offer(render_host,&render_offer,options->scale)){
             inherited[4]=render_offer.inherit[0];inherited[5]=render_offer.inherit[1];

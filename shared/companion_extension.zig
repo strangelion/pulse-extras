@@ -712,8 +712,15 @@ pub const RuntimePolicy = struct {
     }
 
     pub fn effective(self: *const RuntimePolicy, limits: RuntimeLimits) usize {
-        if (!self.capture_crashes) return limits.effective();
-        return @min(@min(limits.instances, 4), limits.commit_mib / (2 * commit_per_instance_mib));
+        return self.effectiveWithBroker(limits, 0);
+    }
+
+    /// The broker is optional; charge it only when its job is reserved.
+    pub fn effectiveWithBroker(self: *const RuntimePolicy, limits: RuntimeLimits, reserved_mib: usize) usize {
+        var remaining = limits;
+        remaining.commit_mib -|= reserved_mib;
+        if (!self.capture_crashes) return remaining.effective();
+        return @min(@min(remaining.instances, 4), remaining.commit_mib / (2 * commit_per_instance_mib));
     }
 
     pub fn total(self: *const RuntimePolicy) usize {
@@ -970,6 +977,7 @@ pub const Session = struct {
     render_lock: std.atomic.Value(bool) = .init(false),
     render_report: RenderReport = .{},
     render_sampled: u64 = 0,
+    render_reserved_mib: std.atomic.Value(usize) = .init(0),
 
     pub fn set(self: *Session, phase: Phase) void {
         self.phase.store(@backingInt(phase), .release);
@@ -977,7 +985,7 @@ pub const Session = struct {
 
     pub fn canStart(self: *const Session) bool {
         return self.phase.load(.acquire) == @backingInt(Phase.running) and
-            self.owned.load(.acquire) < self.policy.effective(self.limits) and !self.plan_active.load(.acquire) and !self.pending_start.load(.acquire) and
+            self.owned.load(.acquire) < self.policy.effectiveWithBroker(self.limits, self.render_reserved_mib.load(.acquire)) and !self.plan_active.load(.acquire) and !self.pending_start.load(.acquire) and
             self.pending_stop.load(.acquire) == 0 and self.stopping_id.load(.acquire) == 0;
     }
 
@@ -1098,6 +1106,7 @@ pub const Session = struct {
             self.render_lock.store(false, .release);
         }
         self.render_sampled = 0;
+        self.render_reserved_mib.store(0, .release);
         self.host_window_state.store(@backingInt(HostWindowState.unknown), .release);
         self.plan_active.store(false, .release);
         self.visibility_busy.store(false, .release);
@@ -1482,6 +1491,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
                 owner.renderReport(&session.render_report) catch {
                     session.render_report.available = false;
                 };
+                if (session.render_report.available) session.render_reserved_mib.store(session.render_report.summary.reserved, .release);
                 session.render_lock.store(false, .release);
                 session.render_sampled = render_now;
             }
@@ -1789,6 +1799,8 @@ test "minimize fallback respects manual hides and restores only policy hides" {
 test "managed crash capture is opt-in and charges the monitor budget" {
     const defaults: RuntimePolicy = .{};
     try std.testing.expectEqual(@as(usize, 8), defaults.effective(.{}));
+    try std.testing.expectEqual(@as(usize, 7), defaults.effectiveWithBroker(.{}, 128));
+    try std.testing.expectEqual(@as(usize, 16), defaults.effectiveWithBroker(.{ .instances = 16, .commit_mib = 2176 }, 128));
     const policy = try RuntimePolicy.decode("0:4:500:2000:10000:0:0:1");
     try std.testing.expect(policy.capture_crashes and !policy.retain_history);
     try std.testing.expectEqual(@as(usize, 4), policy.effective(.{}));

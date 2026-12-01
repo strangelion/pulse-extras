@@ -9,7 +9,7 @@
 #include "interop_win32.h"
 #include "lens.h"
 
-#define PULSE_VK_SESSION_LIMIT 8u
+#define PULSE_VK_SESSION_LIMIT 32u
 #define PULSE_VK_SESSION_BUDGET (64u*1024u*1024u)
 typedef struct {
     HMODULE loader;
