@@ -2846,7 +2846,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     }
     if (index == settings_mod.liquid_toggle and self.visual.island_style == 8) {
         self.island.liquid_allowed = @intFromBool(self.island.liquid_allowed == 0);
-        self.setStatus(if (self.island.liquid_allowed != 0) "本次屏幕采样已授权。Windows 遮蔽内容或采集不可用时显示纯色。" else "屏幕采样已撤销");
+        self.setStatus(if (self.island.liquid_allowed != 0) "本次屏幕采样已授权。受保护的内容保持遮蔽，采集不可用时显示纯色。" else "屏幕采样已撤销");
         self.refreshPanel();
         return;
     }

@@ -163,11 +163,16 @@ static inline PulseLensOptions pulse_render_lens_clamp(PulseLensOptions v){
     if(v.refresh>3)v.refresh=0;
     return v;
 }
-/* Desktop duplication can signal only mouse-pointer movement. A valid
- * covered crop needs no GPU copy in that case; protected content always
- * invalidates it, and a crop miss always requests current pixels. */
+/* Desktop duplication can signal only pointer movement. Reuse a covered
+ * crop in that case only if the OS did not report masked content. */
 static inline int pulse_render_lens_reuse(int covered,int protected_content,int desktop_changed){
     return covered&&!protected_content&&!desktop_changed;
+}
+/* DXGI returns a desktop image with protected pixels already blacked out.
+ * When entering or leaving a masked source, require an actual desktop
+ * present before copying. Pointer-only events cannot refresh that source. */
+static inline int pulse_render_lens_copy(int was_masked,int masked,int desktop_changed){
+    return desktop_changed||!(was_masked||masked);
 }
 static inline uint32_t pulse_render_lens_margin(PulseLensOptions v){
     v=pulse_render_lens_clamp(v);

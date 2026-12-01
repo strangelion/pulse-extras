@@ -332,7 +332,11 @@ int main(void) {
     if(pulse_backdrop_active(system.window)){
         CHECK(system.layer_mode==3&&!(GetWindowLongPtrW(system.window,GWL_EXSTYLE)&WS_EX_LAYERED));
         RECT bounds={0};CHECK(GetWindowRgnBox(system.window,&bounds)==ERROR);
-        puts("DWM backdrop and foreground composed with native corners; visible blur not measured");
+        RECT client={0},outer={0};
+        CHECK((GetWindowLongPtrW(system.window,GWL_STYLE)&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW);
+        CHECK(GetClientRect(system.window,&client)&&GetWindowRect(system.window,&outer));
+        CHECK(client.right==outer.right-outer.left&&client.bottom==outer.bottom-outer.top);
+        puts("DWM Acrylic uses an overlapped frame, full client area and native corners");
     }else puts("DWM system backdrop unavailable; ordinary renderer retained");
     system.visual.island_style=0;shelf_island_update(&system);
     CHECK(system.window&&IsWindow(system.window)&&!pulse_backdrop_active(system.window));

@@ -278,8 +278,10 @@ The liquid renderer uses an authorized GPU-local desktop crop, rounded-distance
 normals, edge displacement, chromatic dispersion and two soft directional rim
 lobes. Its D3D and Vulkan paths share these optics. Vulkan can retain a result
 for the same view for up to 100 ms after the source advances. Changes in
-geometry or optics invalidate incompatible results. Capture revocation and
-Windows-masked content discard the crop and stop presenting lens pixels. The
-island shows Solid when live sampling is unavailable. Old simulated choices
+geometry or optics invalidate incompatible results. DXGI can deliver a fresh
+frame with protected pixels already blacked out. These frames are processed
+synchronously by D3D11, with previous Vulkan results discarded. Pointer-only
+updates cannot refresh a masked frame. The island shows Solid when there is
+no usable live source or when consent is withdrawn. Old simulated choices
 migrate to Solid when loading saved profiles. Installed-host results are tracked in the
 [final host acceptance record](final-host-acceptance.md).

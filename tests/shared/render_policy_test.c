@@ -110,6 +110,13 @@ int main(void) {
     CHECK(!pulse_render_lens_reuse(0,0,0));
     CHECK(!pulse_render_lens_reuse(1,1,0));
     CHECK(!pulse_render_lens_reuse(1,0,1));
+    CHECK(pulse_render_lens_copy(0,0,0));
+    CHECK(!pulse_render_lens_copy(0,1,0));
+    CHECK(!pulse_render_lens_copy(1,0,0));
+    CHECK(!pulse_render_lens_copy(1,1,0));
+    CHECK(pulse_render_lens_copy(0,1,1));
+    CHECK(pulse_render_lens_copy(1,0,1));
+    CHECK(pulse_render_lens_copy(1,1,1));
     PulseLensOptions lens=pulse_render_lens_default();
     CHECK(pulse_render_lens_margin(lens)==18);
     lens=pulse_render_lens_clamp((PulseLensOptions){UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,99});

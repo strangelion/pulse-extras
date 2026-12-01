@@ -394,6 +394,9 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
 }
 
 static const WCHAR presented_material_prop[]=L"PulseExtras.Shelf.PresentedMaterial.v1";
+static int acrylic_frame(HWND w){
+    return (UINT_PTR)GetPropW(w,PULSE_BACKDROP_PROP)==3;
+}
 static void note_material(HWND w,UINT_PTR type) {
     if((UINT_PTR)GetPropW(w,presented_material_prop)!=type)(void)SetPropW(w,presented_material_prop,(HANDLE)type);
 }
@@ -544,6 +547,7 @@ static void revoke_liquid(HWND w) {
      * even if DWM still has its last submitted lens pixels. */
     RemovePropW(w,PULSE_LIQUID_PROP);
     pulse_liquid_note(w,S_OK);
+    pulse_liquid_note_mask(w,0);
     ShelfCache *cache=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
     if(cache&&cache->gpu&&!cache->busy)pulse_liquid_capture_release(&cache->gpu->liquid);
 }
@@ -572,6 +576,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
     Island *s=(Island *)data;
     if(s->closing&&(msg==WM_LBUTTONUP||msg==WM_LBUTTONDOWN||msg==WM_MOUSEMOVE||msg==WM_MBUTTONUP||msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN||msg==WM_HOTKEY||msg==SHELF_A11Y_INVOKE||msg==SHELF_A11Y_FOCUS)) return 0;
     switch(msg) {
+        case WM_NCCALCSIZE:
+            if(acrylic_frame(w))return 0;
+            break;
+        case WM_NCHITTEST:
+            if(acrylic_frame(w))return HTCLIENT;
+            break;
         case WM_PAINT:paint(s,w);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_SHOWWINDOW:
@@ -755,6 +765,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             shelf_cache_destroy(w);
             RemovePropW(w,PULSE_LIQUID_PROP);
             RemovePropW(w,PULSE_LIQUID_ERROR_PROP);
+            RemovePropW(w,PULSE_LIQUID_MASK_PROP);
             RemovePropW(w,PULSE_BACKDROP_PROP);
             RemovePropW(w,presented_material_prop);
             RemovePropW(w,shelf_drag_prop);
@@ -794,11 +805,20 @@ static HWND create_liquid(RECT r) {
     DestroyWindow(w);return NULL;
 }
 static HWND create_backdrop(Island *s,RECT r) {
+    DWORD type=backdrop_type(s);
+    /* DWM paints Desktop Acrylic as solid on a bare popup. Keep the
+     * overlapped frame classification and extend the client over its chrome. */
+    DWORD style=type==3?WS_OVERLAPPEDWINDOW:WS_POPUP;
     HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,L"STATIC",L"Smart Shelf Island",
-        WS_POPUP,r.left,r.top,r.right-r.left,r.bottom-r.top,NULL,NULL,NULL,NULL);
+        style,r.left,r.top,r.right-r.left,r.bottom-r.top,NULL,NULL,NULL,NULL);
     if(!w)return NULL;
-    if(pulse_backdrop_request(w,s->visual.island_palette==7,backdrop_type(s)))return w;
+    if(pulse_backdrop_request(w,s->visual.island_palette==7,type))return w;
     DestroyWindow(w);return NULL;
+}
+static int attach_window(Island *s,HWND w) {
+    if(!SetWindowSubclass(w,proc,subclass_id,(DWORD_PTR)s))return 0;
+    return !acrylic_frame(w)||SetWindowPos(w,NULL,0,0,0,0,
+        SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 static void replace_window(Island *s,HWND old,int system) {
     if(s->window!=old)return;
@@ -820,7 +840,7 @@ static void replace_window(Island *s,HWND old,int system) {
         DestroyWindow(fresh);ShowWindow(old,SW_HIDE);retain_module();return;
     }
     s->window=fresh;s->layer_mode=0;
-    if(!SetWindowSubclass(fresh,proc,subclass_id,(DWORD_PTR)s)){
+    if(!attach_window(s,fresh)){
         DestroyWindow(fresh);s->window=NULL;return;
     }
     if(s->drop_ready)(void)attach(s,fresh);
@@ -863,7 +883,7 @@ int shelf_island_open(Island *s) {
     shelf_snap(&s->hover_track,0.0f);shelf_snap(&s->drop_track,0.0f);shelf_snap(&s->count_track,1.0f);shelf_snap(&s->wheel_track,0.0f);
     shelf_snap(&s->feedback_track,0.0f);
     shelf_snap(&s->expansion,0.0f);shelf_snap(&s->opacity,0.0f);
-    if(!SetWindowSubclass(w,proc,subclass_id,(DWORD_PTR)s)) {
+    if(!attach_window(s,w)) {
         DestroyWindow(w);s->window=NULL;return 0;
     }
     if(s->gpu_peer)(void)pulse_surface_share_device(w,s->gpu_peer);

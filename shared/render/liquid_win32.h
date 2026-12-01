@@ -15,6 +15,14 @@
 #endif
 #define PULSE_LIQUID_PROP L"PulseExtras.Render.LiquidConsent.v1"
 #define PULSE_LIQUID_ERROR_PROP L"PulseExtras.Render.LiquidError.v1"
+#define PULSE_LIQUID_MASK_PROP L"PulseExtras.Render.LiquidMasked.v1"
+
+static inline void pulse_liquid_note_mask(HWND w,int masked) {
+    if(masked){
+        if(!GetPropW(w,PULSE_LIQUID_MASK_PROP))
+            (void)SetPropW(w,PULSE_LIQUID_MASK_PROP,(HANDLE)(uintptr_t)1);
+    }else if(GetPropW(w,PULSE_LIQUID_MASK_PROP))RemovePropW(w,PULSE_LIQUID_MASK_PROP);
+}
 
 static inline void pulse_liquid_note(HWND w,HRESULT hr) {
     HANDLE status=(HANDLE)(uintptr_t)(uint32_t)hr;
@@ -43,7 +51,7 @@ typedef struct {
     ID2D1RenderTarget *bitmap_target;
     UINT iw,ih,ow,oh;
     ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start;
-    uint32_t valid,ready,failed,visible,idle_polls,poll_interval;
+    uint32_t valid,ready,failed,visible,idle_polls,poll_interval,masked_input;
     PulseLiquidParams last_params;
 #ifdef PULSE_ENABLE_VULKAN
     PulseVkLive *vk_live;
@@ -93,7 +101,7 @@ static inline void pulse_liquid_images_release(PulseLiquid *l) {
 }
 static inline void pulse_liquid_capture_release(PulseLiquid *l) {
     if(l->dup)l->dup->lpVtbl->Release(l->dup);
-    l->dup=NULL;l->monitor=NULL;l->miss_since=0;l->visible=0;
+    l->dup=NULL;l->monitor=NULL;l->miss_since=0;l->visible=0;l->masked_input=0;
     pulse_liquid_images_release(l);
 }
 static inline void pulse_liquid_dispose(PulseLiquid *l) {
@@ -245,6 +253,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     l->ready=0;
     if(!pulse_liquid_admitted(w)||width<=0||height<=0||width>2048||height>2048){
         pulse_liquid_note(w,pulse_liquid_enabled(w)?DXGI_ERROR_UNSUPPORTED:S_OK);
+        pulse_liquid_note_mask(w,0);
         pulse_liquid_capture_release(l);return 0;
     }
     ULONGLONG now=GetTickCount64();
@@ -271,7 +280,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     PulseRenderRect wanted=pulse_render_crop(display,window,margin+PULSE_LIQUID_EXTRA_PAD);
     PulseRenderRect required=pulse_render_crop(display,window,margin);
     PulseRenderRect cached={l->crop.left,l->crop.top,l->crop.right,l->crop.bottom};
-    int covered=l->valid&&pulse_render_contains(cached,required);
+    int covered=l->valid&&!l->masked_input&&pulse_render_contains(cached,required);
     /* Do not allocate a replacement input on a timeout. Sample the
      * existing crop at new desktop coordinates when it covers the lens. */
     DXGI_OUTDUPL_FRAME_INFO info={0};IDXGIResource *resource=NULL;
@@ -300,11 +309,22 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         }else{
             static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
             ID3D11Texture2D *desktop=NULL;
-            int reuse=pulse_render_lens_reuse(covered,info.ProtectedContentMaskedOut,info.LastPresentTime.QuadPart!=0);
+            const int masked=info.ProtectedContentMaskedOut!=0;
+            const int desktop_changed=info.LastPresentTime.QuadPart!=0;
+            const int fresh=pulse_render_lens_copy(l->masked_input,masked,desktop_changed);
+            const int reuse=pulse_render_lens_reuse(covered,masked,desktop_changed);
             if(!reuse)l->valid=0;
-            if(info.LastPresentTime.QuadPart)l->idle_polls=0;else if(l->idle_polls<32u)++l->idle_polls;
+            if(desktop_changed)l->idle_polls=0;else if(l->idle_polls<32u)++l->idle_polls;
+            if(masked){l->masked_input=1;pulse_liquid_note_mask(w,1);}
+#ifdef PULSE_ENABLE_VULKAN
+            if(masked){
+                /* An older result may predate the OS mask. Only D3D can
+                 * produce this sanitized frame in the current draw. */
+                pulse_vk_live_release(&l->vk_live);l->vk_ready=0;l->vk_stable_since=0;
+            }
+#endif
             UINT cw=(UINT)(wanted.right-wanted.left),ch=(UINT)(wanted.bottom-wanted.top);
-            if(!reuse&&!info.ProtectedContentMaskedOut&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
+            if(!reuse&&fresh&&resource&&SUCCEEDED(resource->lpVtbl->QueryInterface(resource,&texture_iid,(void **)&desktop))){
                 D3D11_TEXTURE2D_DESC desc={0};desktop->lpVtbl->GetDesc(desktop,&desc);
                 D3D11_BOX box={(UINT)(wanted.left-l->desktop.left),(UINT)(wanted.top-l->desktop.top),0,
                                (UINT)(wanted.right-l->desktop.left),(UINT)(wanted.bottom-l->desktop.top),1};
@@ -312,6 +332,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                    pulse_liquid_shaders(l,device)&&pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)){
                     ctx->lpVtbl->CopySubresourceRegion(ctx,(ID3D11Resource *)l->input,0,0,0,0,(ID3D11Resource *)desktop,0,&box);
                     l->crop=(RECT){wanted.left,wanted.top,wanted.right,wanted.bottom};l->valid=1;covered=1;
+                    l->masked_input=(uint32_t)masked;
 #ifdef PULSE_ENABLE_VULKAN
                     ++l->vk_generation;l->vk_sampled_at=now;
 #endif
@@ -323,7 +344,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             if(FAILED(hr)){pulse_liquid_note(w,hr);pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
             if(!l->valid){
                 /* Distinguish a masked frame from DuplicateOutput denial. */
-                pulse_liquid_note(w,info.ProtectedContentMaskedOut?HRESULT_FROM_WIN32(ERROR_CONTENT_BLOCKED):E_FAIL);
+                pulse_liquid_note(w,l->masked_input?HRESULT_FROM_WIN32(ERROR_CONTENT_BLOCKED):E_FAIL);
                 pulse_liquid_images_release(l);
                 l->last_poll=now;l->poll_interval=pulse_render_lens_interval(optics.refresh,quality,0,pressured);
                 return 0;
@@ -351,7 +372,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     /* The D3D cache can only be reused if D3D rendered its pixels. */
     unchanged=unchanged&&!l->vk_ready;
     l->vk_ready=0;
-    if(!l->vk_disabled){
+    if(!l->vk_disabled&&!l->masked_input){
         if(l->vk_sw!=cw||l->vk_sh!=ch||l->vk_w!=(UINT)width||l->vk_h!=(UINT)height){
             pulse_vk_live_release(&l->vk_live);l->vk_stable_since=now;l->vk_ready=0;
             l->vk_sw=cw;l->vk_sh=ch;l->vk_w=(UINT)width;l->vk_h=(UINT)height;
@@ -370,6 +391,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
 #endif
     if(!l->ready)l->ready=unchanged?1u:(uint32_t)pulse_liquid_render(l,device,ctx,&params);
     if(l->ready){
+        pulse_liquid_note_mask(w,l->masked_input);
         pulse_liquid_note(w,S_OK);
         l->last_params=params;l->window=r;
         if(!l->visible){l->visible=1;l->fade_start=now;}

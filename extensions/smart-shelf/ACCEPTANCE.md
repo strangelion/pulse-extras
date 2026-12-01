@@ -120,8 +120,11 @@ For the experimental Smart Shelf build, set `PULSE_SHELF_VULKAN=1` and grant
 separate liquid consent on a compatible Windows GPU. Verify that continuous
 desktop updates still publish Vulkan frames. Require exact view geometry and
 optics, and reject delayed results over 100 ms after the source advances.
-Verify D3D fallback when the Vulkan result is unusable, and Solid when capture
-is refused or reports protected content. Include DPI/crop changes, revocation
+Verify D3D fallback when the Vulkan result is unusable. For a fresh DXGI
+frame with protected pixels already blacked out, check that D3D11 preserves
+the mask and discards older lens output. A masked pointer-only event cannot
+refresh the crop. Verify Solid when no usable frame is available. Include
+DPI/crop changes, revocation
 and closing while work is pending. Record which backend actually drew the
 lens, and measure frame timing and resource release on the installed build.
 The experimental DLL is unsigned. An unresponsive driver can keep a bounded
