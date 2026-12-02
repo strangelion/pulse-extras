@@ -47,6 +47,8 @@ typedef struct {
     unsigned compact_atlas_rows; /* validated timed V1 only; zero = full Classic */
     BOOL placement_dirty;
     BOOL position_known;
+    BOOL gaze_bounds_known;
+    RECT gaze_bounds; /* observed HWND bounds, owner-thread only */
     LONG position_x,position_y; /* actual HWND position, separate from desired frame */
     BOOL schedule_dirty;
     UINT_PTR menu_timer;
@@ -77,6 +79,8 @@ pet_surface_result pet_surface_open(pet_surface *surface, BOOL topmost, BOOL cli
 pet_surface_result pet_surface_open_scaled(pet_surface *surface, BOOL topmost,
     BOOL click_through, unsigned percent);
 pet_surface_result pet_surface_move(pet_surface *surface, LONG x, LONG y);
+/* Call on the owner thread with stable per-monitor DPI awareness. */
+BOOL pet_surface_gaze_bounds(pet_surface *surface, RECT *bounds);
 /* Owner-thread backend HWND transaction. Caller must detach any GPU
  * presenter first and repaint the replacement. No menu may be active.
  * Preserves size, position, visibility and z-order policy. */

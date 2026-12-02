@@ -76,9 +76,12 @@ static LRESULT CALLBACK pet_window_proc(HWND window, UINT message, WPARAM wparam
         message == WM_DPICHANGED)) {
         surface->placement_dirty = TRUE;
         surface->position_known = FALSE;
+        surface->gaze_bounds_known=FALSE;
     }
     if(surface&&surface->window==window&&message==WM_WINDOWPOSCHANGED&&lparam){
         const WINDOWPOS *position=(const WINDOWPOS *)lparam;
+        if(!(position->flags&SWP_NOMOVE)||!(position->flags&SWP_NOSIZE)||
+           (position->flags&SWP_FRAMECHANGED))surface->gaze_bounds_known=FALSE;
         if(!(position->flags&SWP_NOMOVE)){
             surface->position_x=position->x;surface->position_y=position->y;
             surface->position_known=TRUE;
@@ -126,6 +129,7 @@ static LRESULT CALLBACK pet_window_proc(HWND window, UINT message, WPARAM wparam
         if (surface && surface->window == window) {
             surface->window = NULL;
             surface->position_known=FALSE;
+            surface->gaze_bounds_known=FALSE;
             pet_release(surface->resources, PET_RESOURCE_WINDOW, 1);
         }
     }
@@ -310,8 +314,21 @@ pet_surface_result pet_surface_replace_window(pet_surface *surface,BOOL composit
     }
     surface->window=replacement;
     surface->position_known=FALSE;
+    surface->gaze_bounds_known=FALSE;
     if(visible)ShowWindow(replacement,SW_SHOWNOACTIVATE);
     return PET_SURFACE_OK;
+}
+BOOL pet_surface_gaze_bounds(pet_surface *surface,RECT *bounds){
+    if(!surface||!bounds||!surface->window||GetCurrentThreadId()!=surface->owner_thread)return FALSE;
+    if(!surface->gaze_bounds_known){
+        RECT observed;
+        if(!GetWindowRect(surface->window,&observed))return FALSE;
+        if(observed.right<=observed.left||observed.bottom<=observed.top)return FALSE;
+        surface->gaze_bounds=observed;
+        surface->gaze_bounds_known=TRUE;
+    }
+    *bounds=surface->gaze_bounds;
+    return TRUE;
 }
 static pet_surface_result present_cpu(pet_surface *surface,LONG x,LONG y,BYTE opacity){
     POINT position={x,y},origin={0,0};

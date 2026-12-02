@@ -422,6 +422,20 @@ int main(void) {
     CHECK(pet_surface_move(&surface, 30, 40) == PET_SURFACE_OK);
     RECT actual;
     CHECK(GetWindowRect(surface.window, &actual) && actual.left == 30 && actual.top == 40);
+    RECT cached_bounds;
+    CHECK(pet_surface_gaze_bounds(&surface,&cached_bounds)&&EqualRect(&actual,&cached_bounds));
+    CHECK(surface.gaze_bounds_known);
+    CHECK(SetWindowPos(surface.window,NULL,41,52,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE));
+    CHECK(!surface.gaze_bounds_known);
+    CHECK(pet_surface_gaze_bounds(&surface,&cached_bounds)&&GetWindowRect(surface.window,&actual)&&EqualRect(&actual,&cached_bounds));
+    CHECK(SetWindowPos(surface.window,NULL,0,0,120,130,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
+    CHECK(!surface.gaze_bounds_known);
+    CHECK(pet_surface_gaze_bounds(&surface,&cached_bounds)&&GetWindowRect(surface.window,&actual)&&EqualRect(&actual,&cached_bounds));
+    SendMessageW(surface.window,WM_DISPLAYCHANGE,0,0);
+    CHECK(!surface.gaze_bounds_known);
+    CHECK(pet_surface_gaze_bounds(&surface,&cached_bounds));
+    SendMessageW(surface.window,WM_SETTINGCHANGE,0,0);
+    CHECK(!surface.gaze_bounds_known);
     CHECK(pet_surface_close(&surface) == PET_SURFACE_OK);
     CHECK(pet_surface_open_scaled(&surface, FALSE, FALSE, 50) == PET_SURFACE_OK);
     {
@@ -482,12 +496,15 @@ int main(void) {
     RECT before={0},after={0};
     HWND old=surface.window;
     CHECK(GetWindowRect(old,&before));
+    CHECK(pet_surface_gaze_bounds(&surface,&after)&&EqualRect(&before,&after));
     q.denied_kind=PET_RESOURCE_WINDOW;
     CHECK(pet_surface_replace_window(&surface,TRUE)==PET_SURFACE_OS_ERROR);
     CHECK(surface.window==old&&IsWindow(old)&&q.live[PET_RESOURCE_WINDOW]==1);
     q.denied_kind=UINT32_MAX;
     CHECK(pet_surface_replace_window(&surface,TRUE)==PET_SURFACE_OK);
     CHECK(surface.window!=old&&!IsWindow(old));
+    CHECK(!surface.gaze_bounds_known);
+    CHECK(pet_surface_gaze_bounds(&surface,&after)&&EqualRect(&before,&after));
     LONG_PTR backend_style=GetWindowLongPtrW(surface.window,GWL_EXSTYLE);
     CHECK((backend_style&WS_EX_NOREDIRECTIONBITMAP)&&!(backend_style&WS_EX_LAYERED));
     CHECK((backend_style&(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))==

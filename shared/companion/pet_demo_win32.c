@@ -1311,7 +1311,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                         GetPhysicalCursorPos(&mouse):GetCursorPos(&mouse);
                     if (cursor_ok && pet_gaze_stationary(&gaze,now,mouse.x,mouse.y)) {
                         /* Neutral stationary gaze needs no window bounds. */
-                    } else if (cursor_ok && GetWindowRect(surface.window, &bounds))
+                    } else if (cursor_ok && ((state_policy_v3&&awareness==DPI_AWARENESS_PER_MONITOR_AWARE)?
+                        pet_surface_gaze_bounds(&surface,&bounds):GetWindowRect(surface.window,&bounds)))
                         (void)pet_gaze_observe_bounds(&gaze, now, mouse.x, mouse.y,
                             bounds.left, bounds.top, bounds.right, bounds.bottom, gaze_x, gaze_y);
                     else {
