@@ -1400,6 +1400,7 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
     defer if (probe) |value| value.close();
     var host_window_state: HostWindowState = .unknown;
     var next_window_poll: u64 = 0;
+    var cursor_pump = if (session.adaptive_admission.load(.acquire)) owner.cursorPump() else null;
     while (failure == null and canceled(context) == 0) {
         if (probe) |*value| {
             const now = GetTickCount64();
@@ -1625,7 +1626,18 @@ fn runOwned(owner: *runtime.Owner, session: *Session, root: [:0]const u16, diges
                 session.dump_stats_available.store(false, .release);
             }
         }
-        if (failure == null) Sleep(if (capacity > 128) 20 else 100);
+        if (failure == null) {
+            const deadline = GetTickCount64() + @as(u64, if (capacity > 128) 20 else 100);
+            while (canceled(context) == 0) {
+                const now = GetTickCount64();
+                if (now >= deadline) break;
+                const delay: u32 = if (cursor_pump) |pump| owner.group.pumpCursor(pump) catch blk: {
+                    cursor_pump = null;
+                    break :blk 100;
+                } else 100;
+                Sleep(@intCast(@min(deadline - now, delay)));
+            }
+        }
     }
     if (failure) |err| return err;
 }

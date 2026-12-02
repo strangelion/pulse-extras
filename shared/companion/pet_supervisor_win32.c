@@ -21,6 +21,9 @@ static pet_supervisor_group *active_group = NULL;
 static BOOL adaptive_admission=FALSE;
 static uint64_t cursor_sampled_ms=0;
 static BOOL cursor_sampled=FALSE;
+static POINT cursor_previous={0};
+static BOOL cursor_previous_valid=FALSE;
+static uint64_t cursor_moved_ms=0;
 static HANDLE builtin_shared=NULL; /* worker-owned, read-only */
 static void release_builtin_shared(void){
     if(builtin_shared){CloseHandle(builtin_shared);builtin_shared=NULL;}
@@ -571,7 +574,7 @@ pet_child_result pet_group_open(pet_supervisor_group *group, unsigned limit, SIZ
     memset(group, 0, sizeof(*group));
     group->limit = limit; group->commit_budget = commit_budget; group->next_id = 1;
     adaptive_admission=FALSE;
-    cursor_sampled=FALSE;cursor_sampled_ms=0;
+    cursor_sampled=FALSE;cursor_sampled_ms=0;cursor_previous_valid=FALSE;cursor_moved_ms=0;
     active_group = group;
     return PET_CHILD_OK;
 }
@@ -788,25 +791,38 @@ pet_child_result pet_group_force_stop(pet_supervisor_group *group, uint64_t id) 
     return monitor_ok && target_ok ? PET_CHILD_OK : PET_CHILD_CONTAINMENT_FAILED;
 }
 
-/* Reuse normal serialized lifecycle ticks, with a group-wide 100 ms
- * rate limit. No extra timer, worker, event or window hook. */
-static void publish_group_cursor(pet_supervisor_group *group){
-    if(!adaptive_admission||!group->count)return;
+/* Serialized worker only. Faster sampling is confined to recent motion;
+ * stationary samples still refresh V3 freshness every 100 ms. */
+static DWORD publish_group_cursor(pet_supervisor_group *group){
+    if(!adaptive_admission||!group->count)return 100u;
     uint64_t now=GetTickCount64();
-    if(cursor_sampled&&now>=cursor_sampled_ms&&now-cursor_sampled_ms<100u)return;
+    DWORD interval=cursor_moved_ms&&now>=cursor_moved_ms&&now-cursor_moved_ms<250u?32u:100u;
+    if(cursor_sampled&&now>=cursor_sampled_ms&&now-cursor_sampled_ms<interval)
+        return interval-(DWORD)(now-cursor_sampled_ms);
     cursor_sampled=TRUE;cursor_sampled_ms=now;
     POINT point={0};
     BOOL valid=GetPhysicalCursorPos(&point);
+    if(valid&&cursor_previous_valid&&
+       (point.x!=cursor_previous.x||point.y!=cursor_previous.y))cursor_moved_ms=now;
+    if(valid)cursor_previous=point;
+    cursor_previous_valid=valid;
     for(unsigned i=0;i<PET_GROUP_MAX;i++){
         volatile LONG *words=group->slots[i].child.state_slot;
         if(group->slots[i].id&&words)pet_state_cursor_publish(words,&point,(DWORD)now,valid);
     }
+    return cursor_moved_ms&&now>=cursor_moved_ms&&now-cursor_moved_ms<250u?32u:100u;
+}
+
+pet_child_result pet_group_cursor_pump(pet_supervisor_group *group,DWORD *delay){
+    if(!group||group!=active_group||!delay)return PET_CHILD_INVALID;
+    *delay=publish_group_cursor(group);
+    return PET_CHILD_OK;
 }
 
 pet_child_result pet_group_reap(pet_supervisor_group *group, uint64_t id, DWORD *exit_code) {
     pet_group_slot *slot = group_find(group, id);
     if (!slot || !exit_code) return PET_CHILD_INVALID;
-    publish_group_cursor(group);
+    (void)publish_group_cursor(group);
     pet_crash_monitor *monitor = &group->monitors[slot - group->slots];
     /* Bound capture even without an explicit stop. Only owned jobs
      * may be terminated; a timeout remains an abnormal outcome. */

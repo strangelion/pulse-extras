@@ -199,6 +199,7 @@ comptime {
 pub const RenderQuery = *const fn (*Native, usize, *RenderSummary, usize, [*]RenderRow, usize, usize) callconv(.c) c_int;
 pub const RenderMetricsQuery = *const fn (*Native, usize, *RenderMetrics, usize) callconv(.c) c_int;
 pub const AdaptivePolicy = *const fn (*Native, usize) callconv(.c) c_int;
+pub const CursorPump = *const fn (*Native, usize, *u32) callconv(.c) c_int;
 pub const AdmissionUsage = *const fn (*Native, usize, *u64) callconv(.c) c_int;
 
 pub const Group = struct {
@@ -228,6 +229,13 @@ pub const Group = struct {
         if (manager.count() != 0) return error.Invalid;
         try check(callback(&self.native, @sizeOf(Native)));
         try manager.enableAdaptiveLedger();
+    }
+
+    pub fn pumpCursor(self: *Group, callback: CursorPump) !u32 {
+        _ = try self.active();
+        var delay: u32 = 100;
+        try check(callback(&self.native, @sizeOf(Native), &delay));
+        return std.math.clamp(delay, 1, 100);
     }
 
     pub fn admissionUsage(self: *Group, callback: AdmissionUsage) !u64 {

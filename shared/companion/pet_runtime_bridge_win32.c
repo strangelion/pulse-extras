@@ -56,6 +56,12 @@ __declspec(dllexport) pet_child_result pulse_companion_adaptive_admission_v1(
     if(size!=sizeof(*group))return PET_CHILD_INVALID;
     return pet_group_enable_adaptive(group);
 }
+/* Optional worker-only cursor pump; native v2 layout is unchanged. */
+__declspec(dllexport) pet_child_result pulse_companion_cursor_pump_v1(
+    pet_supervisor_group *group,SIZE_T size,DWORD *delay){
+    if(size!=sizeof(*group))return PET_CHILD_INVALID;
+    return pet_group_cursor_pump(group,delay);
+}
 __declspec(dllexport) pet_child_result pulse_companion_admission_usage_v1(
     pet_supervisor_group *group,SIZE_T size,uint64_t *used){
     if(size!=sizeof(*group))return PET_CHILD_INVALID;

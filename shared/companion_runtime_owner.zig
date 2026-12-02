@@ -164,6 +164,11 @@ pub const Owner = struct {
         return true;
     }
 
+    pub fn cursorPump(self: *Owner) ?runtime.CursorPump {
+        if (!self.opened) return null;
+        return @ptrCast(GetProcAddress(self.module, "pulse_companion_cursor_pump_v1") orelse return null);
+    }
+
     pub fn admissionUsage(self: *Owner) !u64 {
         if (!self.opened) return error.OwnerUnavailable;
         const callback: runtime.AdmissionUsage = @ptrCast(GetProcAddress(self.module, "pulse_companion_admission_usage_v1") orelse return error.MissingRenderApi);

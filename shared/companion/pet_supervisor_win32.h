@@ -111,6 +111,7 @@ pet_child_result pet_group_crash_stats(pet_supervisor_group *group, uint32_t *sa
 
 pet_child_result pet_group_open(pet_supervisor_group *group, unsigned limit, SIZE_T commit_budget);
 pet_child_result pet_group_enable_adaptive(pet_supervisor_group *group);
+pet_child_result pet_group_cursor_pump(pet_supervisor_group *group,DWORD *delay);
 pet_child_result pet_group_budget_usage(const pet_supervisor_group *group,uint64_t *used);
 /* Worker-owned admission, using kernel job peaks in adaptive mode and
  * caller-supplied system memory measurements. Not a hard aggregate cap. */
