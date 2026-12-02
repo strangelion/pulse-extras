@@ -1321,15 +1321,22 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                     if((state_policy_v2||state_policy_v3)&&now>=gaze.suspended_until){
                         unsigned population=pet_state_read(state_slot+1);
                         if(population>PET_STATE_POPULATION_MAX)population=PET_STATE_POPULATION_MAX;
-                        /* V3 physical-coordinate clients read the shared cursor
-                         * snapshot instead of querying USER32 per pet. Keep
-                         * these cheap reads responsive while retaining the
-                         * phased, conservative legacy/local-query policy. */
-                        unsigned interval=pet_gaze_population_interval(population);
+                        /* Only physical-coordinate V3 readers use the fast
+                         * shared-snapshot cadence. A brief motion window
+                         * follows the supervisor's 32 ms moving samples;
+                         * idle and invalid samples return to slower reads.
+                         * Keep per-process phase even below 100 ms. */
                         if(state_policy_v3&&awareness==DPI_AWARENESS_PER_MONITOR_AWARE){
-                            interval=population<=8u?100u:population<=64u?125u:200u;
+                            const BOOL moving=cursor_ok&&gaze.moved&&now>=gaze.moved_at&&
+                                now-gaze.moved_at<250u;
+                            const unsigned interval=population<=64u?
+                                (moving?64u:100u):(moving?96u:150u);
+                            const uint64_t phase=((uint64_t)gaze_seed*2654435761u)%interval;
+                            const uint64_t delay=interval-(now%interval+phase)%interval;
+                            gaze.next=now>UINT64_MAX-delay?UINT64_MAX:now+delay;
+                        }else{
+                            gaze.next=pet_gaze_poll_after(now,pet_gaze_population_interval(population),gaze_seed);
                         }
-                        gaze.next=pet_gaze_poll_after(now,interval,gaze_seed);
                     }
                 }
                 if (gaze.direction >= 0) {
