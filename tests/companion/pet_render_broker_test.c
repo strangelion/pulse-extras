@@ -15,7 +15,14 @@ static HANDLE arg_handle(const char *s){
     char *end=NULL;unsigned long long n=strtoull(s,&end,10);
     CHECK(n&&end&&!*end);return (HANDLE)(uintptr_t)n;
 }
-static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned index){
+/* A live registration must signal its own event; the mailbox remains
+ * authoritative when auto-reset signals coalesce. */
+static void wait_notification(HANDLE notify,ULONGLONG start){
+    ULONGLONG elapsed=GetTickCount64()-start;
+    CHECK(elapsed<10000u);
+    CHECK(WaitForSingleObject(notify,(DWORD)(10000u-elapsed))==WAIT_OBJECT_0);
+}
+static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,HANDLE notify,unsigned index){
     HMODULE dcomp=LoadLibraryExW(L"dcomp.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dcomp);
     PulseCompDevice *comp=NULL;CHECK(pulse_comp_create_light(dcomp,&comp)==S_OK);
     HWND window=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,
@@ -28,7 +35,7 @@ static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned 
     CHECK(pulse_comp_bind_shared(&p,shared)==S_OK);CloseHandle(shared);
     for(unsigned pass=0;pass<2;pass++){
         ULONGLONG start=GetTickCount64();
-        while(pet_render_read(&m->state)!=PET_RENDER_IDLE&&GetTickCount64()-start<10000u)Sleep(2);
+        while(pet_render_read(&m->state)!=PET_RENDER_IDLE&&GetTickCount64()-start<10000u)wait_notification(notify,start);
         CHECK(pet_render_read(&m->state)==PET_RENDER_IDLE);
         for(size_t i=0;i<sizeof(m->rgba);i+=4u){
             m->rgba[i]=(uint8_t)(30u+index*50u);m->rgba[i+1]=(uint8_t)(40u+pass*60u);
@@ -37,7 +44,7 @@ static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned 
         m->opacity=255;
         CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_REQUEST,PET_RENDER_IDLE)==PET_RENDER_IDLE);
         CHECK(SetEvent(wake));start=GetTickCount64();
-        while(pet_render_read(&m->state)!=PET_RENDER_FRAME&&GetTickCount64()-start<10000u)Sleep(2);
+        while(pet_render_read(&m->state)!=PET_RENDER_FRAME&&GetTickCount64()-start<10000u)wait_notification(notify,start);
         CHECK(pet_render_read(&m->state)==PET_RENDER_FRAME);
         CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_ACK,PET_RENDER_FRAME)==PET_RENDER_FRAME);
         CHECK(SetEvent(wake));
@@ -46,36 +53,37 @@ static int light_peer(pet_render_mailbox *m,HANDLE mapping,HANDLE wake,unsigned 
     if(generation==0){
         InterlockedExchange(&m->cancel,PET_RENDER_RECYCLE);CHECK(SetEvent(wake));
         ULONGLONG start=GetTickCount64();
-        while(pet_render_read(&m->state)!=PET_RENDER_PAUSED&&GetTickCount64()-start<10000u)Sleep(2);
+        while(pet_render_read(&m->state)!=PET_RENDER_PAUSED&&GetTickCount64()-start<10000u)wait_notification(notify,start);
         CHECK(pet_render_read(&m->state)==PET_RENDER_PAUSED);
         CHECK(!pet_render_resume(m,0,PET_FRAME_HEIGHT));
         CHECK(pet_render_resume(m,PET_FRAME_WIDTH*3u/2u,PET_FRAME_HEIGHT*3u/2u));
         CHECK(SetWindowPos(window,NULL,0,0,(int)m->width,(int)m->height,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
         CHECK(SetEvent(wake));start=GetTickCount64();
-        while(pet_render_read(&m->state)==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)Sleep(2);
+        while(pet_render_read(&m->state)==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)wait_notification(notify,start);
         CHECK(pet_render_read(&m->state)==PET_RENDER_IDLE);
         CHECK(m->present_mode==PET_RENDER_COMPOSITION);
     }
     }
     comp->lpVtbl->Release(comp);DestroyWindow(window);FreeLibrary(dcomp);
     InterlockedExchange(&m->cancel,1);SetEvent(wake);
-    UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);
+    UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);CloseHandle(notify);
     puts("PASS: broker-owned composition chain, client without rendering device, paused slot and resized rejoin");
     return 0;
 }
-static int peer(HANDLE mapping,HANDLE wake,unsigned index){
+static int peer(HANDLE mapping,HANDLE wake,HANDLE notify,unsigned index){
     pet_render_mailbox *m=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(*m));CHECK(m);
     CHECK(m->magic==PET_RENDER_MAGIC&&m->width==PET_FRAME_WIDTH&&m->height==PET_FRAME_HEIGHT);
     ULONGLONG start=GetTickCount64();LONG state;
-    while((state=pet_render_read(&m->state))==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)Sleep(5);
+    while((state=pet_render_read(&m->state))==PET_RENDER_WAIT&&GetTickCount64()-start<10000u)wait_notification(notify,start);
     if(state==PET_RENDER_FAILED){
         uint64_t failure=(uint64_t)InterlockedCompareExchange64(&m->failure,0,0);
         fprintf(stderr,"Broker admission failed: stage=%u code=0x%08x\n",(unsigned)(failure>>32),(unsigned)failure);
         CHECK((unsigned)(failure>>32)==PET_GPU_STAGE_ADMISSION&&(unsigned)failure==ERROR_NOT_SUPPORTED);
-        UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);return 77;
+        UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);CloseHandle(notify);return 77;
     }
     CHECK(state==PET_RENDER_IDLE);
-    if(m->present_mode==PET_RENDER_COMPOSITION)return light_peer(m,mapping,wake,index);
+    CHECK(pet_render_read(&m->notify_ready)==1);
+    if(m->present_mode==PET_RENDER_COMPOSITION)return light_peer(m,mapping,wake,notify,index);
     CHECK(m->present_mode==PET_RENDER_TEXTURE);
     if(index==1)puts("NOTE: composition chain unsupported; legacy texture fallback selected");
     HMODULE dx=LoadLibraryExW(L"d3d11.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);CHECK(dx);
@@ -94,7 +102,7 @@ static int peer(HANDLE mapping,HANDLE wake,unsigned index){
     ID3D11Texture2D *read=NULL;CHECK(SUCCEEDED(device->lpVtbl->CreateTexture2D(device,&td,NULL,&read)));
     for(unsigned pass=0;pass<2;pass++){
         start=GetTickCount64();
-        while(pet_render_read(&m->state)!=PET_RENDER_IDLE&&GetTickCount64()-start<10000u)Sleep(2);
+        while(pet_render_read(&m->state)!=PET_RENDER_IDLE&&GetTickCount64()-start<10000u)wait_notification(notify,start);
         CHECK(pet_render_read(&m->state)==PET_RENDER_IDLE);
         uint8_t red=(uint8_t)(30u+index*50u),green=(uint8_t)(40u+pass*60u);
         for(size_t i=0;i<sizeof(m->rgba);i+=4u){
@@ -104,7 +112,7 @@ static int peer(HANDLE mapping,HANDLE wake,unsigned index){
         CHECK(InterlockedCompareExchange(&m->state,PET_RENDER_REQUEST,PET_RENDER_IDLE)==PET_RENDER_IDLE);
         CHECK(SetEvent(wake));
         start=GetTickCount64();
-        while(pet_render_read(&m->state)!=PET_RENDER_FRAME&&GetTickCount64()-start<10000u)Sleep(2);
+        while(pet_render_read(&m->state)!=PET_RENDER_FRAME&&GetTickCount64()-start<10000u)wait_notification(notify,start);
         CHECK(pet_render_read(&m->state)==PET_RENDER_FRAME);
         ID3D11Texture2D *image=NULL;HRESULT hr;
         start=GetTickCount64();
@@ -126,14 +134,14 @@ static int peer(HANDLE mapping,HANDLE wake,unsigned index){
     CHECK(pulse_dx_peer_close(&output)==S_OK);
     InterlockedExchange(&m->cancel,1);SetEvent(wake);
     read->lpVtbl->Release(read);ctx->lpVtbl->Release(ctx);device->lpVtbl->Release(device);
-    FreeLibrary(dx);UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);
+    FreeLibrary(dx);UnmapViewOfFile(m);CloseHandle(mapping);CloseHandle(wake);CloseHandle(notify);
     return 0;
 }
 int main(int argc,char **argv){
     if(argc==4&&!strcmp(argv[1],"--render-broker"))
         return pet_render_broker_run(arg_handle(argv[2]),arg_handle(argv[3]));
-    if(argc==5&&!strcmp(argv[1],"--peer"))
-        return peer(arg_handle(argv[2]),arg_handle(argv[3]),(unsigned)strtoul(argv[4],NULL,10));
+    if(argc==6&&!strcmp(argv[1],"--peer"))
+        return peer(arg_handle(argv[2]),arg_handle(argv[3]),arg_handle(argv[4]),(unsigned)strtoul(argv[5],NULL,10));
     CHECK(argc==1);
     CHECK(pet_render_peer_poll_ms(FALSE,100)==8);
     CHECK(pet_render_peer_poll_ms(TRUE,32)==8);
@@ -234,7 +242,12 @@ int main(int argc,char **argv){
         SIZE_T bytes=0;InitializeProcThreadAttributeList(NULL,2,0,&bytes);CHECK(bytes&&bytes<=65536u);
         LPPROC_THREAD_ATTRIBUTE_LIST attrs=malloc(bytes);CHECK(attrs);
         CHECK(InitializeProcThreadAttributeList(attrs,2,0,&bytes));
-        CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,offer.inherit,sizeof(offer.inherit),NULL,NULL));
+        HANDLE notify=CreateEventW(NULL,FALSE,FALSE,NULL),child_notify=NULL;
+        CHECK(notify);
+        CHECK(DuplicateHandle(GetCurrentProcess(),notify,GetCurrentProcess(),&child_notify,SYNCHRONIZE,TRUE,0));
+        HANDLE inherited[3]={offer.inherit[0],offer.inherit[1],child_notify};
+        CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherited,sizeof(inherited),NULL,NULL));
+        offer.notify=notify;
         jobs[i]=CreateJobObjectW(NULL,NULL);CHECK(jobs[i]);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit={0};
         limit.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -242,13 +255,15 @@ int main(int argc,char **argv){
         CHECK(SetInformationJobObject(jobs[i],JobObjectExtendedLimitInformation,&limit,sizeof(limit)));
         CHECK(UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&jobs[i],sizeof(jobs[i]),NULL,NULL));
         wchar_t cmd[1200];
-        int count=swprintf(cmd,1200,L"\"%ls\" --peer %llu %llu %u",exe,
-            (unsigned long long)(uintptr_t)offer.inherit[0],(unsigned long long)(uintptr_t)offer.inherit[1],i);
+        int count=swprintf(cmd,1200,L"\"%ls\" --peer %llu %llu %llu %u",exe,
+            (unsigned long long)(uintptr_t)offer.inherit[0],(unsigned long long)(uintptr_t)offer.inherit[1],
+            (unsigned long long)(uintptr_t)child_notify,i);
         CHECK(count>0&&count<1200);
         STARTUPINFOEXW si={0};si.StartupInfo.cb=sizeof(si);si.lpAttributeList=attrs;
         CHECK(CreateProcessW(exe,cmd,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|
             CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,env,cwd,&si.StartupInfo,&children[i]));
         CHECK(pet_render_host_register(&offer,children[i].hProcess));
+        CHECK(CloseHandle(child_notify));CHECK(CloseHandle(notify));
         pet_render_offer_close(&offer);DeleteProcThreadAttributeList(attrs);free(attrs);
         CHECK(ResumeThread(children[i].hThread)==1);CloseHandle(children[i].hThread);++launched;
     }
