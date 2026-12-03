@@ -7,7 +7,7 @@
 typedef struct pet_vk pet_vk;
 pet_vk *pet_vk_open(HWND window,unsigned width,unsigned height,pet_render_mailbox *mailbox,HANDLE wake,pet_render_diag *diag);
 int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsigned sy,
-    const uint8_t *bgra,BYTE opacity);
+    const uint8_t *bgra,BYTE opacity,BOOL gaze_measure,DWORD gaze_sample_tick);
 /* Rebuild the latest requested CPU fallback from an owned source cell.
  * No source atlas pointer survives queueing. */
 int pet_vk_restore_cpu(const pet_vk *v,uint8_t *bgra,size_t bytes);

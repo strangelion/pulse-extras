@@ -187,7 +187,7 @@ const Content = struct {
     market_toolbar: [3]ui.Node = undefined,
     visibility_frame: [3]ui.Node = undefined,
     settings_sections: [6]ui.Node = undefined,
-    render_text: [3][1024]u8 = undefined,
+    render_text: [3][1536]u8 = undefined,
     render_ids: [3][64]u8 = undefined,
     settings_overview: [2]ui.Node = undefined,
     // The library's fallback can render 16 individual rows alongside
@@ -1023,12 +1023,16 @@ fn fillRenderSummary(instance: *const Instance, content: *Content, first: usize)
     const broker = if (s.broker_active == 0) "未运行" else if (s.broker_available == 0) "运行中，GPU 未就绪" else if (s.broker_available < s.broker_active) "部分 GPU 已就绪" else "GPU 已就绪";
     var stats_len = (std.fmt.bufPrint(&content.render_text[2], "共享服务：{s}（就绪 {d}/{d}）· Dispatch {d} · Sprite {d} · 缓存命中 {d} · 上传 {d}（当前服务合计）", .{ broker, s.broker_available, s.broker_active, s.dispatches, s.sprites, s.hits, s.uploads }) catch unreachable).len;
     const metrics = report.metrics;
+    const gaze = report.gaze_latency;
     if ((metrics.flags & 1) != 0) {
         const private = instance.session.private_bytes.load(.acquire);
         stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nBroker 合计私有内存 {d} KiB · 工作集 {d} KiB · 桌宠及 Broker 合计私有内存 {d} KiB（不含 Pulse 宿主）", .{ metrics.private_bytes / 1024, metrics.working_set_bytes / 1024, (@as(u64, private) +| metrics.private_bytes) / 1024 }) catch unreachable).len;
     }
     if ((metrics.flags & 2) != 0) {
         stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\nGPU 逻辑预留 {d} KiB · 呈现槽 {d}（集中 {d}） · 暂停槽 {d}", .{ metrics.gpu_reserved_bytes / 1024, metrics.active_slots, metrics.light_slots, metrics.paused_slots }) catch unreachable).len;
+    }
+    if (gaze.samples != 0) {
+        stats_len += (std.fmt.bufPrint(content.render_text[2][stats_len..], "\n注视采样至呈现确认 · P50 {d} / P95 {d} / P99 {d} ms · {d} 样本（16 ms 分桶下界，1008 为 1008+）", .{ gaze.p50_ms, gaze.p95_ms, gaze.p99_ms, gaze.samples }) catch unreachable).len;
     }
     const used = instance.session.admission_used.load(.acquire);
     if (instance.session.adaptive_admission.load(.acquire) and used != library.admission_unknown) {
@@ -2788,6 +2792,7 @@ fn runningStateDigest(instance: *const Instance) u64 {
     if (instance.render_report.available) {
         hasher.update(std.mem.asBytes(&instance.render_report.summary));
         hasher.update(std.mem.asBytes(&instance.render_report.metrics));
+        hasher.update(std.mem.asBytes(&instance.render_report.gaze_latency));
         hasher.update(std.mem.asBytes(&instance.render_report.rows));
     }
     hasher.update(instance.running_query[0..instance.running_query_len]);
@@ -2830,6 +2835,7 @@ fn pollRuntime(instance: *Instance) void {
                 if (instance.render_report.available) {
                     hasher.update(std.mem.asBytes(&instance.render_report.summary));
                     hasher.update(std.mem.asBytes(&instance.render_report.metrics));
+                    hasher.update(std.mem.asBytes(&instance.render_report.gaze_latency));
                 }
                 const digest = hasher.final();
                 if (digest != instance.render_digest) {

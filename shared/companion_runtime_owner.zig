@@ -193,6 +193,13 @@ pub const Owner = struct {
                 out.metrics = .{};
             };
         }
+        out.gaze_latency = .{};
+        if (GetProcAddress(self.module, "pulse_companion_gaze_latency_v1")) |proc| {
+            const latency: runtime.GazeLatencyQuery = @ptrCast(proc);
+            self.group.gazeLatency(latency, &out.gaze_latency) catch {
+                out.gaze_latency = .{};
+            };
+        }
     }
 
     pub fn crashStats(self: *Owner) ![2]u32 {

@@ -31,10 +31,40 @@ static inline BOOL pet_render_shared_builtin_light(unsigned status){
     return (status&PET_RENDER_BUILTIN_SHARED_FLAG)&&(status&255u)==PET_RENDER_SHARED_LIGHT;
 }
 #define PET_RENDER_DIAG_MAGIC UINT32_C(0x31445250)
+#define PET_GAZE_LATENCY_BINS 64u
+#define PET_GAZE_LATENCY_STEP 16u
+/* The last bucket includes all samples >=1008 ms. */
+typedef struct {
+    uint64_t samples;
+    uint32_t p50_ms,p95_ms,p99_ms,reserved;
+} pet_gaze_latency;
+_Static_assert(sizeof(pet_gaze_latency)==24,"gaze latency report ABI");
+static inline unsigned pet_gaze_latency_bucket(DWORD elapsed){
+    unsigned bin=elapsed/PET_GAZE_LATENCY_STEP;
+    return bin<PET_GAZE_LATENCY_BINS?bin:PET_GAZE_LATENCY_BINS-1u;
+}
+/* Nearest-rank percentile; return the bucket lower bound, not a
+ * fabricated precise measurement. Input counts are bounded by the caller. */
+static inline pet_gaze_latency pet_gaze_latency_summary(const uint64_t bins[PET_GAZE_LATENCY_BINS]){
+    pet_gaze_latency out={0};
+    for(unsigned i=0;i<PET_GAZE_LATENCY_BINS;i++)out.samples+=bins[i];
+    if(!out.samples)return out;
+    const uint64_t r50=(out.samples*50u+99u)/100u,r95=(out.samples*95u+99u)/100u,r99=(out.samples*99u+99u)/100u;
+    uint64_t seen=0;
+    for(unsigned i=0;i<PET_GAZE_LATENCY_BINS;i++){
+        uint64_t next=seen+bins[i];
+        if(seen<r50&&next>=r50)out.p50_ms=i*PET_GAZE_LATENCY_STEP;
+        if(seen<r95&&next>=r95)out.p95_ms=i*PET_GAZE_LATENCY_STEP;
+        if(seen<r99&&next>=r99)out.p99_ms=i*PET_GAZE_LATENCY_STEP;
+        seen=next;
+    }
+    return out;
+}
 typedef struct {
     uint32_t magic;
     volatile LONG status; /* mode low 8, reason next 8 */
     volatile LONG64 frames,failure;
+    volatile LONG gaze_bins[PET_GAZE_LATENCY_BINS]; /* single child writer */
 } pet_render_diag;
 typedef struct {
     uint32_t unknown,cpu,local,shared;
@@ -42,7 +72,7 @@ typedef struct {
     uint32_t broker_active,broker_available,rate_samples,rate_x10,reserved;
     uint64_t frames,dispatches,sprites,hits,uploads;
 } pet_render_summary;
-_Static_assert(sizeof(pet_render_diag)==24,"diagnostic map ABI");
+_Static_assert(sizeof(pet_render_diag)==280,"private diagnostic map ABI");
 _Static_assert(sizeof(pet_render_summary)==96,"diagnostic summary ABI");
 typedef struct {
     uint64_t native_id,frames;
@@ -59,6 +89,12 @@ typedef struct {
 _Static_assert(sizeof(pet_render_metrics)==40,"render metrics ABI");
 #define PET_RENDER_METRICS_MEMORY 1u
 #define PET_RENDER_METRICS_GPU 2u
+static inline void pet_render_gaze_latency_note(pet_render_diag *d,BOOL valid,DWORD stamp){
+    if(!valid||!d||d->magic!=PET_RENDER_DIAG_MAGIC)return;
+    unsigned bin=pet_gaze_latency_bucket((DWORD)GetTickCount64()-stamp);
+    /* Only the owner thread writes. Saturate rather than wrap. */
+    if(d->gaze_bins[bin]<INT32_MAX)InterlockedIncrement(&d->gaze_bins[bin]);
+}
 static inline void pet_render_failure(pet_render_diag *d,unsigned stage,uint32_t code){
     if(d&&d->magic==PET_RENDER_DIAG_MAGIC)
         InterlockedExchange64(&d->failure,pet_gpu_error(stage,code));

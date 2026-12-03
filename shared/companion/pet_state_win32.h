@@ -41,7 +41,7 @@ static inline void pet_state_cursor_publish(volatile LONG *slot,const POINT *poi
     MemoryBarrier();
     InterlockedIncrement(slot+2);
 }
-static inline BOOL pet_state_cursor_read(const volatile LONG *slot,DWORD now,POINT *out){
+static inline BOOL pet_state_cursor_read_sample(const volatile LONG *slot,DWORD now,POINT *out,DWORD *sample_tick){
     for(unsigned attempt=0;attempt<2u;attempt++){
         DWORD first=pet_state_read(slot+2);
         if(!first||(first&1u))continue;
@@ -51,8 +51,11 @@ static inline BOOL pet_state_cursor_read(const volatile LONG *slot,DWORD now,POI
         MemoryBarrier();
         if(first!=pet_state_read(slot+2))continue;
         if(valid!=1u||(DWORD)(now-stamp)>PET_STATE_CURSOR_MAX_AGE_MS)return FALSE;
-        *out=value;return TRUE;
+        *out=value;if(sample_tick)*sample_tick=stamp;return TRUE;
     }
     return FALSE;
+}
+static inline BOOL pet_state_cursor_read(const volatile LONG *slot,DWORD now,POINT *out){
+    return pet_state_cursor_read_sample(slot,now,out,NULL);
 }
 #endif

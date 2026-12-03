@@ -59,6 +59,8 @@ typedef struct {
     const pet_resources *resources;
     pet_render_diag *render_diag; /* borrowed until close */
     unsigned render_reason;
+    BOOL gaze_measure; /* valid only during one requested presentation */
+    DWORD gaze_sample_tick;
 #ifdef PULSE_PET_VULKAN
     struct pet_vk *gpu;
     void *render_mailbox; /* borrowed private mapped view */

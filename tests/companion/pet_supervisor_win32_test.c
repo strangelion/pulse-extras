@@ -97,7 +97,9 @@ int main(void) {
     POINT cursor={-300,250},observed_cursor={0};
     CHECK(!pet_state_cursor_read(cursor_words,1000,&observed_cursor));
     pet_state_cursor_publish(cursor_words,&cursor,1000,TRUE);
-    CHECK(pet_state_cursor_read(cursor_words,1350,&observed_cursor)&&observed_cursor.x==-300&&observed_cursor.y==250);
+    DWORD cursor_stamp=0;
+    CHECK(pet_state_cursor_read_sample(cursor_words,1350,&observed_cursor,&cursor_stamp)&&observed_cursor.x==-300&&observed_cursor.y==250);
+    CHECK(cursor_stamp==1000);
     CHECK(!pet_state_cursor_read(cursor_words,1351,&observed_cursor));
     InterlockedIncrement(cursor_words+2);
     CHECK(!pet_state_cursor_read(cursor_words,1000,&observed_cursor));

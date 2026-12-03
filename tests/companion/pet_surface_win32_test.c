@@ -120,6 +120,16 @@ int main(void) {
     quota_fixture q = {{0}, {0}, UINT32_MAX, 0};
     const pet_resources budget = {&q, fixture_reserve, fixture_release, fixture_failed, NULL};
     CHECK(atlas && out);
+    CHECK(pet_gaze_latency_bucket(0)==0&&pet_gaze_latency_bucket(15)==0);
+    CHECK(pet_gaze_latency_bucket(16)==1&&pet_gaze_latency_bucket(1007)==62);
+    CHECK(pet_gaze_latency_bucket(1008)==63&&pet_gaze_latency_bucket(UINT32_MAX)==63);
+    uint64_t latency_bins[PET_GAZE_LATENCY_BINS]={0};
+    CHECK(!pet_gaze_latency_summary(latency_bins).samples);
+    latency_bins[1]=50;latency_bins[4]=45;latency_bins[7]=4;latency_bins[63]=1;
+    pet_gaze_latency latency=pet_gaze_latency_summary(latency_bins);
+    CHECK(latency.samples==100&&latency.p50_ms==16&&latency.p95_ms==64&&latency.p99_ms==112);
+    latency_bins[63]=100;
+    CHECK(pet_gaze_latency_summary(latency_bins).p99_ms==1008);
     CHECK(pet_gaze_population_interval(1)==100);
     CHECK(pet_gaze_population_interval(8)==100);
     CHECK(pet_gaze_population_interval(9)==200);

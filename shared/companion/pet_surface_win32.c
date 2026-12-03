@@ -342,6 +342,7 @@ static pet_surface_result present_cpu(pet_surface *surface,LONG x,LONG y,BYTE op
     if(!ok)return PET_SURFACE_OS_ERROR;
     surface->primed=TRUE;
     pet_render_note(surface->render_diag,PET_RENDER_CPU,surface->render_reason);
+    pet_render_gaze_latency_note(surface->render_diag,surface->gaze_measure,surface->gaze_sample_tick);
     return PET_SURFACE_OK;
 }
 #ifdef PULSE_PET_VULKAN
@@ -364,6 +365,8 @@ static void gpu_cancel_rebuild(pet_surface *surface){
     surface->rebuild_cell=NULL;
 }
 static pet_surface_result gpu_fallback(pet_surface *surface,BOOL hard){
+    /* A restored latest cell is not necessarily the pending gaze request. */
+    surface->gaze_measure=FALSE;
     gpu_cancel_rebuild(surface);
     /* A failed shared peer must not permanently disable an otherwise
        usable independent Vulkan device. Preserve exactly one latest cell. */
@@ -413,7 +416,8 @@ static pet_surface_result gpu_start(pet_surface *surface,const uint8_t *atlas,
     surface->gpu=pet_vk_open(surface->window,surface->width,surface->height,surface->render_mailbox,surface->render_wake,surface->render_diag);
     if(!surface->gpu)return gpu_fallback(surface,TRUE);
     if(!gpu_place(surface,surface->frame_x,surface->frame_y)||
-       !pet_vk_queue(surface->gpu,atlas,stride,sx,sy,surface->pixels,surface->frame_opacity))
+       !pet_vk_queue(surface->gpu,atlas,stride,sx,sy,surface->pixels,surface->frame_opacity,
+           surface->gaze_measure,surface->gaze_sample_tick))
         return gpu_fallback(surface,TRUE);
     return PET_SURFACE_OK;
 }
@@ -628,7 +632,7 @@ static pet_surface_result present_grid(pet_surface *surface, const uint8_t *atla
     }
     if(surface->gpu_active){
         if(!pet_vk_queue(surface->gpu,atlas,columns*PET_FRAME_WIDTH,column*PET_FRAME_WIDTH,
-               row*PET_FRAME_HEIGHT,surface->pixels,opacity)||
+               row*PET_FRAME_HEIGHT,surface->pixels,opacity,surface->gaze_measure,surface->gaze_sample_tick)||
            !gpu_place(surface,x,y))
             return gpu_fallback(surface,TRUE);
         BOOL busy;

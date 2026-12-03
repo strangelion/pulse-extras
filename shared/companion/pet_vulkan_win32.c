@@ -30,6 +30,8 @@ struct pet_vk {
     uint8_t *shape_storage,*queued_shape,*pending_shape,*applied_shape;
     size_t shape_bytes;
     BOOL pending_shape_valid,applied_shape_valid;
+    BOOL queued_gaze,pending_gaze;
+    DWORD queued_gaze_tick,pending_gaze_tick;
     BYTE opacity;
     int queued,retiring,cached,has_cell,cell_accepted;
     uint8_t *uploaded_cell; /* allocated only for independent Vulkan */
@@ -173,7 +175,7 @@ static int same_cell(const pet_vk *v,const uint8_t *atlas,unsigned stride,unsign
     return 1;
 }
 int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsigned sy,
-    const uint8_t *bgra,BYTE opacity){
+    const uint8_t *bgra,BYTE opacity,BOOL gaze_measure,DWORD gaze_sample_tick){
     /* Caller already validated the complete source grid with frame_scaled. */
     if(!v||v->retiring||!atlas||!bgra||stride<PET_FRAME_WIDTH||sx>stride-PET_FRAME_WIDTH)return 0;
     /* Identical requests need no new region, mailbox request or GPU frame.
@@ -197,6 +199,7 @@ int pet_vk_queue(pet_vk *v,const uint8_t *atlas,unsigned stride,unsigned sx,unsi
     }
     if(v->queued_region)DeleteObject(v->queued_region);
     v->queued_region=region;v->opacity=opacity;v->queued=1;v->cell_accepted=1;
+    v->queued_gaze=gaze_measure;v->queued_gaze_tick=gaze_sample_tick;
     return 1;
 }
 int pet_vk_restore_cpu(const pet_vk *v,uint8_t *bgra,size_t bytes){
@@ -212,6 +215,7 @@ static int gpu_error(pet_vk *v,unsigned stage,uint32_t code){
 static void submit_shape(pet_vk *v){
     uint8_t *old=v->pending_shape;v->pending_shape=v->queued_shape;v->queued_shape=old;
     v->pending_shape_valid=TRUE;
+    v->pending_gaze=v->queued_gaze;v->pending_gaze_tick=v->queued_gaze_tick;v->queued_gaze=FALSE;
     v->pending_region=v->queued_region;v->queued_region=NULL;v->queued=0;
 }
 static int present_shape(pet_vk *v){
@@ -224,6 +228,8 @@ static int present_shape(pet_vk *v){
         return gpu_error(v,PET_GPU_STAGE_REGION,ERROR_INVALID_DATA);
     uint8_t *old=v->applied_shape;v->applied_shape=v->pending_shape;v->pending_shape=old;
     v->applied_shape_valid=TRUE;v->pending_shape_valid=FALSE;
+    pet_render_gaze_latency_note(v->diag,v->pending_gaze,v->pending_gaze_tick);
+    v->pending_gaze=FALSE;
     return 0;
 }
 static int peer_tick(pet_vk *v){

@@ -962,6 +962,21 @@ pet_child_result pet_group_render_summary(pet_supervisor_group *group,pet_render
     return PET_CHILD_OK;
 }
 
+pet_child_result pet_group_gaze_latency(pet_supervisor_group *group,pet_gaze_latency *out){
+    if(!group||group!=active_group||!out)return PET_CHILD_INVALID;
+    uint64_t bins[PET_GAZE_LATENCY_BINS]={0};
+    for(unsigned i=0;i<PET_GROUP_MAX;i++)if(group->slots[i].id){
+        pet_render_diag *d=render_views[i];
+        if(!d||d->magic!=PET_RENDER_DIAG_MAGIC)continue;
+        for(unsigned j=0;j<PET_GAZE_LATENCY_BINS;j++){
+            /* Aligned 32-bit diagnostic loads; no locked RMW per bucket. */
+            LONG count=d->gaze_bins[j];
+            if(count>0)bins[j]+=(uint32_t)count;
+        }
+    }
+    *out=pet_gaze_latency_summary(bins);
+    return PET_CHILD_OK;
+}
 pet_child_result pet_group_render_metrics(pet_supervisor_group *group,pet_render_metrics *out){
     if(!group||group!=active_group||!out)return PET_CHILD_INVALID;
     *out=(pet_render_metrics){0};

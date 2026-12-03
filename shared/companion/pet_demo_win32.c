@@ -1239,7 +1239,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
             now = GetTickCount64();
         }
         pet_demo_sample point = {0};
-        BOOL static_gaze=FALSE;
+        BOOL static_gaze=FALSE,gaze_stamp_valid=FALSE;
+        DWORD gaze_stamp=0;
         /* Admission follows the actual Classic presentation, not a stale
          * finite reaction code. No new opportunity during capture, reduced
          * motion or an outstanding optional animation. */
@@ -1306,7 +1307,8 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                     if(state_policy_v3&&awareness==DPI_AWARENESS_PER_MONITOR_AWARE){
                         /* A stale sample suspends gaze instead of causing
                          * all children to issue simultaneous fallback calls. */
-                        cursor_ok=pet_state_cursor_read(state_slot,(DWORD)now,&mouse);
+                        cursor_ok=pet_state_cursor_read_sample(state_slot,(DWORD)now,&mouse,&gaze_stamp);
+                        gaze_stamp_valid=cursor_ok;
                     }else cursor_ok=awareness==DPI_AWARENESS_PER_MONITOR_AWARE?
                         GetPhysicalCursorPos(&mouse):GetCursorPos(&mouse);
                     if (cursor_ok && pet_gaze_stationary(&gaze,now,mouse.x,mouse.y)) {
@@ -1348,8 +1350,12 @@ int pet_demo_run(const pet_memory *memory, const pet_async *async, pet_demo_samp
                 }
             } else if (gaze.seeded || gaze.moved) pet_gaze_reset(&gaze);
             if (activity_displayed || point.row != last_row || point.column != last_column) {
-                if (pet_surface_present(&surface, atlas, bytes, version, point.row,
-                    point.column, x, y, 255) != PET_SURFACE_OK) goto cleanup;
+                surface.gaze_measure=static_gaze&&gaze_stamp_valid;
+                surface.gaze_sample_tick=gaze_stamp;
+                const pet_surface_result presented=pet_surface_present(&surface, atlas, bytes, version, point.row,
+                    point.column, x, y, 255);
+                surface.gaze_measure=FALSE;
+                if(presented!=PET_SURFACE_OK)goto cleanup;
                 activity_displayed = 0;
                 last_row = point.row;
                 last_column = point.column;

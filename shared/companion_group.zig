@@ -179,9 +179,17 @@ pub const RenderMetrics = extern struct {
     paused_slots: u32 = 0,
     light_slots: u32 = 0,
 };
+pub const GazeLatency = extern struct {
+    samples: u64 = 0,
+    p50_ms: u32 = 0,
+    p95_ms: u32 = 0,
+    p99_ms: u32 = 0,
+    reserved: u32 = 0,
+};
 pub const RenderReport = struct {
     summary: RenderSummary = .{},
     metrics: RenderMetrics = .{},
+    gaze_latency: GazeLatency = .{},
     rows: [model.max_instances]RenderRow = @splat(.{}),
     available: bool = false,
 
@@ -194,10 +202,11 @@ pub const RenderReport = struct {
     }
 };
 comptime {
-    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 32 or @sizeOf(RenderMetrics) != 40) @compileError("render diagnostic ABI mismatch");
+    if (@sizeOf(RenderSummary) != 96 or @sizeOf(RenderRow) != 32 or @sizeOf(RenderMetrics) != 40 or @sizeOf(GazeLatency) != 24) @compileError("render diagnostic ABI mismatch");
 }
 pub const RenderQuery = *const fn (*Native, usize, *RenderSummary, usize, [*]RenderRow, usize, usize) callconv(.c) c_int;
 pub const RenderMetricsQuery = *const fn (*Native, usize, *RenderMetrics, usize) callconv(.c) c_int;
+pub const GazeLatencyQuery = *const fn (*Native, usize, *GazeLatency, usize) callconv(.c) c_int;
 pub const AdaptivePolicy = *const fn (*Native, usize) callconv(.c) c_int;
 pub const CursorPump = *const fn (*Native, usize, *u32) callconv(.c) c_int;
 pub const AdmissionUsage = *const fn (*Native, usize, *u64) callconv(.c) c_int;
@@ -253,6 +262,11 @@ pub const Group = struct {
     pub fn renderMetrics(self: *Group, callback: RenderMetricsQuery, out: *RenderMetrics) !void {
         _ = try self.active();
         try check(callback(&self.native, @sizeOf(Native), out, @sizeOf(RenderMetrics)));
+    }
+
+    pub fn gazeLatency(self: *Group, callback: GazeLatencyQuery, out: *GazeLatency) !void {
+        _ = try self.active();
+        try check(callback(&self.native, @sizeOf(Native), out, @sizeOf(GazeLatency)));
     }
 
     pub fn renderReport(self: *Group, callback: RenderQuery, out: *RenderReport) !void {
