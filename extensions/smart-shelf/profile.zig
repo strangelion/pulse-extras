@@ -82,7 +82,8 @@ test "profile roundtrip preserves hidden bindings and rejects unknown IDs and tr
     try std.testing.expectError(error.InvalidProfile, encode(&cfg, &bytes));
 }
 
-pub const weather_city_count: u32 = 12;
+pub const weather_city_count: u32 = 24;
+pub const monitor_follow_cursor: u32 = 258;
 
 pub const Visual = extern struct {
     motion: u32 = 1, // 0 off, 1 normal, 2 fast, 3 relaxed
@@ -114,14 +115,15 @@ pub const Visual = extern struct {
     widget_clock: u32 = 1, // 0 off, 1 local clock on island
     widget_media: u32 = 1, // 0 off, 1 explicit-click media keys on expanded island
     widget_weather: u32 = 0, // 0 off (default privacy-first), 1 opt-in weather widget
-    weather_city: u32 = 0, // 0..11 fixed coordinate city presets
+    weather_city: u32 = 0, // 0..23 fixed coordinate city presets
     hide_fullscreen: u32 = 1, // 0 always show, 1 auto-hide during fullscreen apps/games
     auto_save: u32 = 0, // 0 manual save, 1 auto-save profile edits
     hover_expand: u32 = 0, // 0 click to expand, 1 hover-peek auto-expand/collapse
     widget_timer: u32 = 0, // 0 off, 1 built-in local focus timer (Pomodoro)
+    auto_hide: u32 = 0, // 0 always visible, 1 tuck to thin top-edge handle when idle
 
     pub fn valid(self: Visual) bool {
-        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 4 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= 257 and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and (self.island_style == 0 or (self.island_style >= 6 and self.island_style <= 9)) and self.render_quality <= 4 and self.lens_refraction <= 20 and self.lens_blur <= 12 and self.lens_dispersion <= 4 and self.lens_highlight <= 200 and self.lens_refresh <= 3 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and self.widget_clock <= 1 and self.widget_media <= 1 and self.widget_weather <= 1 and self.weather_city < weather_city_count and self.hide_fullscreen <= 1 and self.auto_save <= 1 and self.hover_expand <= 1 and self.widget_timer <= 1 and (if (self.trigger == 4) self.hotkey_mods == 0 and (self.hotkey_key == 5 or self.hotkey_key == 6) else validChord(self.hotkey_key, self.hotkey_mods));
+        return self.motion <= 3 and self.theme <= 2 and self.opacity >= 180 and self.opacity <= 255 and self.trigger <= 4 and self.icons <= 1 and self.effect <= 1 and self.confirm <= 3 and self.dwell_ms >= 150 and self.dwell_ms <= 1000 and self.gesture_dip >= 12 and self.gesture_dip <= 64 and self.island_position <= 9 and self.island_monitor <= monitor_follow_cursor and self.island_x <= 1000 and self.island_y <= 1000 and self.island_palette <= 7 and (self.island_style == 0 or (self.island_style >= 6 and self.island_style <= 9)) and self.render_quality <= 4 and self.lens_refraction <= 20 and self.lens_blur <= 12 and self.lens_dispersion <= 4 and self.lens_highlight <= 200 and self.lens_refresh <= 3 and self.island_width <= 150 and self.island_height <= 150 and self.island_radius <= 80 and self.island_width >= 75 and self.island_height >= 75 and self.widget_clock <= 1 and self.widget_media <= 1 and self.widget_weather <= 1 and self.weather_city < weather_city_count and self.hide_fullscreen <= 1 and self.auto_save <= 1 and self.hover_expand <= 1 and self.widget_timer <= 1 and self.auto_hide <= 1 and (if (self.trigger == 4) self.hotkey_mods == 0 and (self.hotkey_key == 5 or self.hotkey_key == 6) else validChord(self.hotkey_key, self.hotkey_mods));
     }
 
     pub fn validChord(key: u32, mods: u32) bool {
@@ -166,6 +168,10 @@ pub const Visual = extern struct {
         self.lens_refresh = c.lens_refresh;
     }
 
+    fn needsV13(self: Visual) bool {
+        return self.auto_hide != 0 or self.island_monitor == monitor_follow_cursor or self.weather_city >= 12;
+    }
+
     fn needsV12(self: Visual) bool {
         return self.hover_expand != 0 or self.widget_timer != 0;
     }
@@ -179,9 +185,11 @@ pub const Full = struct { wheel: dual.Config, visual: Visual = .{} };
 
 pub fn encodeFull(cfg: *const dual.Config, visual: Visual, out: []u8) ![]const u8 {
     if (!visual.valid()) return error.InvalidProfile;
-    const ver: u32 = if (visual.needsV12()) 12 else if (visual.needsV11()) 11 else if (visual.island_style == 9) 10 else if (visual.trigger == 4) 9 else 8;
+    const ver: u32 = if (visual.needsV13()) 13 else if (visual.needsV12()) 12 else if (visual.needsV11()) 11 else if (visual.island_style == 9) 10 else if (visual.trigger == 4) 9 else 8;
     const head = try std.fmt.bufPrint(out, "PULSE-SHELF/{d}\n{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}", .{ ver, visual.motion, visual.theme, visual.opacity, visual.trigger, visual.icons, visual.hotkey_key, visual.hotkey_mods, visual.effect, visual.confirm, visual.dwell_ms, visual.gesture_dip, visual.island_position, visual.island_monitor, visual.island_x, visual.island_y, visual.island_palette, visual.island_style, visual.island_width, visual.island_height, visual.island_radius, visual.render_quality, visual.lens_refraction, visual.lens_blur, visual.lens_dispersion, visual.lens_highlight, visual.lens_refresh });
-    const tail = if (ver == 12)
+    const tail = if (ver == 13)
+        try std.fmt.bufPrint(out[head.len..], ",{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.widget_clock, visual.widget_media, visual.widget_weather, visual.weather_city, visual.hide_fullscreen, visual.auto_save, visual.hover_expand, visual.widget_timer, visual.auto_hide })
+    else if (ver == 12)
         try std.fmt.bufPrint(out[head.len..], ",{d},{d},{d},{d},{d},{d},{d},{d}\n", .{ visual.widget_clock, visual.widget_media, visual.widget_weather, visual.weather_city, visual.hide_fullscreen, visual.auto_save, visual.hover_expand, visual.widget_timer })
     else if (ver == 11)
         try std.fmt.bufPrint(out[head.len..], ",{d},{d},{d},{d},{d},{d}\n", .{ visual.widget_clock, visual.widget_media, visual.widget_weather, visual.weather_city, visual.hide_fullscreen, visual.auto_save })
@@ -201,7 +209,8 @@ pub fn decodeFull(bytes: []const u8) !Full {
     const version5 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/5");
     const version6 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/6");
     const version7 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/7");
-    const version12 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/12");
+    const version13 = std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/13");
+    const version12 = version13 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/12");
     const version11 = version12 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/11");
     const version10 = version11 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/10");
     const version9 = version10 or std.mem.eql(u8, trim(bytes[0..first]), "PULSE-SHELF/9");
@@ -256,6 +265,9 @@ pub fn decodeFull(bytes: []const u8) !Full {
     if (version12) {
         v.hover_expand = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
         v.widget_timer = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
+    }
+    if (version13) {
+        v.auto_hide = std.fmt.parseInt(u32, values.next() orelse return error.InvalidProfile, 10) catch return error.InvalidProfile;
     }
     if (!version10 and v.island_style == 9) return error.InvalidProfile;
     if (v.island_style >= 1 and v.island_style <= 5) v.island_style = 0;
@@ -418,4 +430,17 @@ test "V12 hover-peek and focus timer roundtrip and reject out-of-range values" {
     try std.testing.expectEqualDeep(v, restored.visual);
     try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .hover_expand = 2 }, &buf));
     try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .widget_timer = 2 }, &buf));
+}
+
+test "V13 top-edge auto-hide, follow-cursor monitor, and 24 cities roundtrip cleanly" {
+    const cfg: dual.Config = .{};
+    var buf: [capacity]u8 = undefined;
+    const v: Visual = .{ .auto_hide = 1, .island_monitor = monitor_follow_cursor, .weather_city = 23 };
+    const encoded = try encodeFull(&cfg, v, &buf);
+    try std.testing.expect(std.mem.startsWith(u8, encoded, "PULSE-SHELF/13\n"));
+    const restored = try decodeFull(encoded);
+    try std.testing.expectEqualDeep(v, restored.visual);
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .auto_hide = 2 }, &buf));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .island_monitor = monitor_follow_cursor + 1 }, &buf));
+    try std.testing.expectError(error.InvalidProfile, encodeFull(&cfg, .{ .weather_city = weather_city_count }, &buf));
 }

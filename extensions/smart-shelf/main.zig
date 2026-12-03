@@ -529,6 +529,8 @@ pub const Instance = struct {
     weather_work: weather_job.Job = .{},
     weather_badge_buf: [64]u8 = @splat(0),
     weather_badge_len: usize = 0,
+    weather_detail_buf: [96]u8 = @splat(0),
+    weather_detail_len: usize = 0,
     weather_fetched_ms: u64 = 0,
     weather_city_fetched: u32 = 0xFFFF,
     media_task: ?async_host.Task = null,
@@ -783,6 +785,8 @@ pub const Instance = struct {
             if (state == .completed and self.weather_work.ok and self.visual.widget_weather != 0 and self.weather_work.city_index == self.visual.weather_city) {
                 const badge = weather_job.formatBadge(self.weather_work.city_index, self.weather_work.reading, &self.weather_badge_buf);
                 self.weather_badge_len = badge.len;
+                const detail = weather_job.formatDetail(self.weather_work.city_index, self.weather_work.reading, &self.weather_detail_buf);
+                self.weather_detail_len = detail.len;
                 self.weather_fetched_ms = native.nowMs();
                 self.weather_city_fetched = self.weather_work.city_index;
                 self.setStatus("天气已更新");
@@ -1384,8 +1388,10 @@ pub const Instance = struct {
         }
         if (self.visual.widget_weather != 0 and self.weather_badge_len > 0 and self.weather_city_fetched == self.visual.weather_city) {
             self.island.setWeatherText(self.weather_badge_buf[0..self.weather_badge_len]);
+            self.island.setWeatherDetail(if (self.weather_detail_len > 0) self.weather_detail_buf[0..self.weather_detail_len] else self.weather_badge_buf[0..self.weather_badge_len]);
         } else {
             self.island.setWeatherText("");
+            self.island.setWeatherDetail("");
         }
         // Populate up to 4 visible visual file shelf cards around current selection.
         const total = self.tray_view.items.len;
@@ -2481,7 +2487,7 @@ pub const Instance = struct {
             if (self.destroyed or self.settings_window.window == null) return;
             self.settings_window.label(@intCast(row), abi.slice(node.text.value) orelse "", node.enabled.present == 0 or node.enabled.value != 0);
         }
-        // Extra widget & quick-action controls (80..90)
+        // Extra widget & quick-action controls (80..91)
         self.settings_window.label(80, if (self.visual.widget_clock != 0) "本地时钟：开启" else "本地时钟：关闭", true);
         self.settings_window.label(81, if (self.visual.widget_media != 0) "媒体与音量控制：开启" else "媒体与音量控制：关闭", true);
         self.settings_window.label(82, if (self.visual.widget_weather != 0) "天气显示（联网）：开启" else "天气显示（联网）：关闭", true);
@@ -2493,6 +2499,19 @@ pub const Instance = struct {
         self.settings_window.label(88, "收进暂存托盘 / Collect", self.evaluateAction(action_collect).enabled);
         self.settings_window.label(89, if (self.visual.hover_expand != 0) "悬停自动展开：开启" else "悬停自动展开：关闭", true);
         self.settings_window.label(90, if (self.visual.widget_timer != 0) "专注计时器（25分钟）：开启" else "专注计时器（25分钟）：关闭", true);
+        self.settings_window.label(91, if (self.visual.auto_hide != 0) "顶边防遮挡隐藏：开启" else "顶边防遮挡隐藏：关闭", true);
+        if (self.island.window != null) {
+            const backend = switch (self.island.gpu_backend) {
+                2 => "Vulkan 计算 + D3D11",
+                1 => "D3D11 + DirectComposition",
+                3 => "DWM 系统材质",
+                else => "Direct2D / CPU 分层",
+            };
+            const base_text = if (manager_nodes[1]) |idx| abi.slice(self.panel_frame.nodes[idx].text.value) orelse "" else "";
+            var bbuf: [256]u8 = undefined;
+            const combined = std.fmt.bufPrint(&bbuf, "{s} · 渲染：{s}", .{ base_text, backend }) catch base_text;
+            self.settings_window.label(52, combined, true);
+        }
         // Clarify full quit button on Overview tab
         self.settings_window.label(59, "退出灵动架（关闭岛与热键）", true);
 
@@ -3521,12 +3540,13 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     if (index >= settings_mod.weather_city_first and index < settings_mod.weather_city_first + profile.weather_city_count) {
         self.visual.weather_city = index - settings_mod.weather_city_first;
         self.weather_badge_len = 0;
+        self.weather_detail_len = 0;
         self.weather_fetched_ms = 0;
         self.markProfileEdited();
         if (self.visual.widget_weather != 0) self.startWeatherFetch(true) else self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 11) {
+    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 12) {
         switch (index - settings_mod.extra_cmd_first) {
             0 => {
                 self.visual.widget_clock = 1 - self.visual.widget_clock;
@@ -3552,6 +3572,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
                 } else {
                     self.cancelWeatherFetch();
                     self.weather_badge_len = 0;
+                    self.weather_detail_len = 0;
                     self.setStatus("已关闭天气联网显示");
                     self.refreshPanel();
                 }
@@ -3587,6 +3608,12 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
                 self.setStatus(if (self.visual.widget_timer != 0) "已开启专注计时器（左键启停，右键切 25/5 分钟）" else "已关闭专注计时器");
                 self.refreshPanel();
             },
+            11 => {
+                self.visual.auto_hide = 1 - self.visual.auto_hide;
+                self.markProfileEdited();
+                self.setStatus(if (self.visual.auto_hide != 0) "已开启顶边防遮挡隐藏（顶部居中空闲时收为细条，移入或拖文件自动弹出）" else "已关闭顶边防遮挡隐藏（常驻显示）");
+                self.refreshPanel();
+            },
             else => {},
         }
         return;
@@ -3603,7 +3630,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.monitor_first and index <= settings_mod.monitor_first + 257) {
+    if (index >= settings_mod.monitor_first and index <= settings_mod.monitor_first + profile.monitor_follow_cursor) {
         self.visual.island_monitor = index - settings_mod.monitor_first;
         self.markProfileEdited();
         self.refreshPanel();
@@ -4598,11 +4625,17 @@ test "Wave 2: Lua risk two-step authorization, Dynamic Island Lua widget, and in
     try std.testing.expectEqual(@as(u32, 3), inst.visual.hotkey_mods);
     try std.testing.expectEqual(@as(u32, 'K'), inst.visual.hotkey_key);
 
-    // 2. Hover-expand, Focus timer toggles and wheel slot clear
+    // 2. Hover-expand, Focus timer, Top-edge auto-hide, Follow-cursor monitor, 24 cities, and wheel slot clear
     onSettingsCommand(inst, settings_mod.extra_cmd_first + 9);
     try std.testing.expectEqual(@as(u32, 1), inst.visual.hover_expand);
     onSettingsCommand(inst, settings_mod.extra_cmd_first + 10);
     try std.testing.expectEqual(@as(u32, 1), inst.visual.widget_timer);
+    onSettingsCommand(inst, settings_mod.extra_cmd_first + 11);
+    try std.testing.expectEqual(@as(u32, 1), inst.visual.auto_hide);
+    onSettingsCommand(inst, settings_mod.monitor_first + profile.monitor_follow_cursor);
+    try std.testing.expectEqual(profile.monitor_follow_cursor, inst.visual.island_monitor);
+    onSettingsCommand(inst, settings_mod.weather_city_first + 23);
+    try std.testing.expectEqual(@as(u32, 23), inst.visual.weather_city);
     inst.clearWheelSlot(0);
     try std.testing.expectEqualStrings("", inst.wheel_config.idAt(0));
 

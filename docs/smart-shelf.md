@@ -271,29 +271,44 @@ gesture confirmation settles briefly on the inner ring so fast outward flicks
 reach outer-ring actions reliably, and hovered dwell/gesture candidates display
 a live radial progress fill.
 
-The expanded Dynamic Island includes an inline tray item switcher (`◀` / `▶`),
-inline item removal (`✕`), mouse wheel tray switching / Core Audio volume
-control, a custom unified-style right-click context menu (`island_menu.h`,
-replacing stock Win32 menus), and explicitly toggleable owner-requested modules
-stored in backward-compatible V12 profiles (preserving V1–V11 import):
+The expanded Dynamic Island uses a compact 3-tab layout (`总览` / `暂存架 (N)` /
+`工具`), an inline tray item switcher (`◀` / `▶`), a 2×2 visual file shelf grid
+with asynchronous Windows Shell file thumbnails (`IShellItemImageFactory`,
+`thumb_win32.c` / `thumb_job.zig`), drag-out from any card, explicit tray clear
+(`tray.clearAll`), mouse wheel tray switching / Core Audio volume control, an
+anti-aliased Direct2D per-pixel layered custom right-click context menu
+(`island_menu.h` with vector icons, replacing stock Win32 menus and `SetWindowRgn`),
+and explicitly toggleable owner-requested modules stored in backward-compatible
+V13 profiles (preserving V1–V12 import):
 
 - **Local Clock (`widget_clock`)**: minute-aligned `GetLocalTime` display (`HH:MM`
   in compact pill, date/weekday in expanded header); zero network, no 60 FPS idle
   loop.
-- **Media Player & Live Core Audio (`widget_media`)**: opt-in `⏮`, `⏯`, `⏭`, and
-  live endpoint volume/mute button (`native_audio.h` via `IAudioEndpointVolume`
-  with graceful `SendInput` fallback); scrolling over the Island adjusts volume
-  or switches tray items over the item row.
-- **Focus Timer (`widget_timer`)**: local 25m / 5m Pomodoro countdown on the
-  Island header (left-click start/pause, right-click or context menu to switch
-  mode).
+- **GSMTC Live Media Card, Real Audio Spectrum & Live System HUD (`widget_media`)**:
+  host-managed asynchronous Windows WinRT GSMTC session reader (`media_win32.c` /
+  `media_job.zig`) with WIC 48×48 PBGRA album art, track/artist metadata,
+  interactive click-to-seek progress bar, transport controls (`⏮`, `⏯`, `⏭`),
+  real-time Core Audio peak spectrum (`IAudioMeterInformation` in `native_audio.h`),
+  live endpoint volume/mute HUD (`IAudioEndpointVolume` with `SendInput` fallback),
+  and battery/AC power HUD (`WM_POWERBROADCAST` + `GetSystemPowerStatus`).
+- **Focus Timer (`widget_timer`)**: local Pomodoro countdown on the Island header
+  and Tools tab (`5/15/25/45` min presets, left-click start/pause, right-click or
+  context menu to switch mode, completion HUD + `MessageBeep`).
 - **Hover-Peek (`hover_expand`)**: opt-in hover auto-expand (220 ms) and leave
   auto-collapse (450 ms) unless pinned by an explicit click.
+- **Top-Edge Auto-Hide / Anti-Overlap (`auto_hide`)**: when docked top-center and
+  idle, smoothly tucks into a low-profile 8 DIP top-edge handle so browser/IDE
+  tabs remain unobstructed; glides back out on top-edge hover, file drag-enter,
+  or Live System HUD events.
+- **Multi-Monitor Follow Cursor (`island_monitor == 258`)**: shared
+  `PULSE_MONITOR_FOLLOW_CURSOR` in `shared/render/window_win32.h` debounces cursor
+  screen changes (220 ms) and relocates the Island to the active monitor.
 - **Weather (`widget_weather`, default OFF)**: privacy-first opt-in background
   host task querying only allowlisted `api.open-meteo.com` using a fixed
-  compile-time table of 12 city coordinates (`weather_city`, never
+  compile-time table of 24 city coordinates (`weather_city`, never
   auto-geolocated; no redirects, cookies, or authentication; bounded 4 KiB
-  response).
+  response) with apparent temperature and relative humidity detail in the Tools
+  tab.
 - **Fullscreen Auto-Hide (`hide_fullscreen`)**: automatically hides the topmost
   Island while a fullscreen application occupies the monitor, restoring it when
   exited.
@@ -309,25 +324,31 @@ stored in backward-compatible V12 profiles (preserving V1–V11 import):
 Window Effects (`外观与材质`) unifies theme, palette, opacity, motion, render
 quality, five material preview cards (`纯色`, `亚克力`, `Mica`, `Mica Alt`,
 `液态玻璃`), liquid consent, and optics controls with conditional enablement and
-system dark-mode scroll/combo theming (`DarkMode_Explorer`). Portable style
-configuration and presets live in `shared/render/style_config.{h,zig}` for reuse
-by other applications. Tab 1 provides a full-width Pulse-style keycap shortcut viewer & direct
-in-place recorder supporting keyboard chords, mouse side buttons
-(`XBUTTON1`/`XBUTTON2`), and middle-click without needing the Island open; when
-the Island is active, global mouse side/middle-button modes register event-driven
-Win32 Raw Input (`RIDEV_INPUTSINK`, removed on mode change/close) so the radial
-wheel triggers globally outside the Island as well.
+system dark-mode scroll/combo theming (`DarkMode_Explorer`), while the Overview
+tab displays the active rendering backend (`Vulkan 计算 + D3D11`,
+`D3D11 + DirectComposition`, `DWM 系统材质`, or `Direct2D / CPU 分层`). Portable
+style configuration and presets live in `shared/render/style_config.{h,zig}` for
+reuse by other applications. Tab 1 provides a full-width Pulse-style keycap
+shortcut viewer & direct in-place recorder supporting keyboard chords, mouse side
+buttons (`XBUTTON1`/`XBUTTON2`), and middle-click without needing the Island open;
+when the Island is active, global mouse side/middle-button modes register
+event-driven Win32 Raw Input (`RIDEV_INPUTSINK`, removed on mode change/close) so
+the radial wheel triggers globally outside the Island as well.
 
-Shared renderers (`shared/render/`) and Island chrome address latency, frame
-pacing, and GPU compatibility: Desktop Acrylic omits `WS_SYSMENU`/caption box
-flags so Windows 11 never draws a phantom top-right `×`; animations use QPC
-millisecond clocks (`pulse_window_now_ms`) with C2 quintic easing
-(`pulse_motion_smoother`), frame-paced free-drag throttling, and `SWP_NOREDRAW`
-morph resizing; Liquid Glass raises capture padding to 64 px, isolates its D3D11
-lens pipeline via `ID3D11DeviceContext1::SwapDeviceContextState`, retains the
-last valid refracted frame across transient DXGI/resize waits, avoids hover
-width wobble, and keeps active 16 ms refraction for 350 ms on motion or desktop
-changes; DirectWrite applies `NATURAL_SYMMETRIC` grayscale rendering; Vulkan and
-D3D11 adapt across discrete, UMA/ReBAR iGPU, multi-GPU, and software fallback
-environments. Installed-host acceptance remains deferred and tracked in the
-[final host acceptance record](final-host-acceptance.md).
+Shared renderers (`shared/render/` and `shared/render/vulkan/`) and Island chrome
+address latency, frame pacing, and GPU compatibility: Desktop Acrylic omits
+`WS_SYSMENU`/caption box flags so Windows 11 never draws a phantom top-right `×`;
+animations use QPC millisecond clocks (`pulse_window_now_ms`) with C2 quintic
+easing (`pulse_motion_smoother`), frame-paced free-drag throttling, and
+`SWP_NOREDRAW` morph resizing; Liquid Glass raises capture padding to 64 px,
+isolates its D3D11 lens pipeline via `ID3D11DeviceContext1::SwapDeviceContextState`,
+retains the last valid refracted frame across transient DXGI/resize waits, avoids
+hover width wobble, and keeps active 16 ms refraction for 350 ms on motion or
+desktop changes; DirectWrite applies `NATURAL_SYMMETRIC` grayscale rendering and
+Direct2D draws crisp vector icons (`pulse_d2d_icon`); when built with
+`PULSE_ENABLE_VULKAN`, shared Vulkan Liquid Glass compute is enabled by default
+(opt-out via `PULSE_SHELF_VULKAN=0`, 80 ms stability warm-up) and shared Vulkan 2D
+batching exposes premultiplied BGRA8 texture upload (`pulse_batch_atlas_pbgra` /
+`pulse_vk_scene_upload_pbgra`) for WIC, Shell thumbnail, and D2D interop alongside
+automatic D3D11/CPU fallback. Installed-host acceptance remains deferred (NOT RUN)
+and tracked in the [final host acceptance record](final-host-acceptance.md).

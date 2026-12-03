@@ -43,7 +43,7 @@
 #define SETTINGS_INNER_FIRST 600
 #define SETTINGS_OUTER_FIRST 620
 #define SETTINGS_CITY_FIRST 640
-#define SETTINGS_EXTRA_FIRST 660
+#define SETTINGS_EXTRA_FIRST 700
 #define SETTINGS_SHORTCUT_FIRST 20000u
 #define SETTINGS_SHORTCUT_CARD 9
 #define SETTINGS_GROUPS 5
@@ -71,7 +71,12 @@ static const unsigned optics_max[]={20,12,4,200};
 static const WCHAR *const refresh_names[]={L"背景刷新：自适应",L"背景刷新：经济 (~15Hz)",L"背景刷新：标准 (~30Hz)",L"背景刷新：快速 (~60Hz)"};
 static const WCHAR *const positions[]={L"停靠位置：顶部居中",L"停靠位置：左上",L"停靠位置：右上",L"停靠位置：左侧居中",L"停靠位置：屏幕中央",L"停靠位置：右侧居中",L"停靠位置：左下",L"停靠位置：底部居中",L"停靠位置：右下",L"停靠位置：自由拖动"};
 static const WCHAR *const palettes[]={L"灵动岛配色：跟随轮盘",L"配色：石墨",L"配色：海蓝",L"配色：靛紫",L"配色：青绿",L"配色：玫瑰",L"配色：琥珀",L"配色：象牙白"};
-static const WCHAR *const cities[]={L"天气城市：北京",L"天气城市：上海",L"天气城市：深圳",L"天气城市：广州",L"天气城市：杭州",L"天气城市：成都",L"天气城市：东京",L"天气城市：新加坡",L"天气城市：伦敦",L"天气城市：纽约",L"天气城市：旧金山",L"天气城市：悉尼"};
+static const WCHAR *const cities[]={
+    L"天气城市：北京",L"天气城市：上海",L"天气城市：深圳",L"天气城市：广州",L"天气城市：杭州",L"天气城市：成都",
+    L"天气城市：东京",L"天气城市：新加坡",L"天气城市：伦敦",L"天气城市：纽约",L"天气城市：旧金山",L"天气城市：悉尼",
+    L"天气城市：南京",L"天气城市：武汉",L"天气城市：西安",L"天气城市：重庆",L"天气城市：台北",L"天气城市：香港",
+    L"天气城市：首尔",L"天气城市：大阪",L"天气城市：曼谷",L"天气城市：柏林",L"天气城市：巴黎",L"天气城市：多伦多"
+};
 static const WCHAR *const materials[]={L"纯色",L"亚克力",L"Mica",L"Mica Alt",L"液态玻璃"};
 static const uint32_t material_ids[]={0,6,7,9,8};
 static const WCHAR selection_prop[]=L"PulseExtras.Shelf.SettingsSelection.v1";
@@ -170,6 +175,7 @@ static void refresh_monitors(Settings *s,uint32_t selected){
     SendMessageW(combo,CB_RESETCONTENT,0,0);
     combo_add(combo,L"显示器：打开时光标所在屏幕",0);
     combo_add(combo,L"显示器：主屏幕",1);
+    combo_add(combo,L"显示器：跟随鼠标屏幕",PULSE_MONITOR_FOLLOW_CURSOR);
     EnumDisplayMonitors(NULL,NULL,monitor_option,(LPARAM)combo);
     LRESULT count=SendMessageW(combo,CB_GETCOUNT,0,0);int found=0;
     for(LRESULT i=0;i<count;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)selected)found=1;
@@ -266,8 +272,10 @@ static void layout(Settings *s){
         int rh=(avail-(rows-1)*gap)/rows;
         if(rh<20)rh=20;
         int y=top;
-        place(s,18,x,y,col2,rh);
-        place(s,84,x+col2+gap,y,col2,rh);
+        int col3=(width-2*gap)/3;
+        place(s,18,x,y,col3,rh);
+        place(s,84,x+col3+gap,y,col3,rh);
+        place(s,91,x+2*(col3+gap),y,width-2*(col3+gap),rh);
         y+=rh+gap;
         place(s,89,x,y,col2,rh);
         place(s,90,x+col2+gap,y,col2,rh);
@@ -734,7 +742,7 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_CITY&&HIWORD(wp)==CBN_SELCHANGE&&
                (HWND)lp==s->controls[SETTINGS_CITY]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
-                if(row>=0&&row<12&&s->callback)s->callback(s->user,SETTINGS_CITY_FIRST+(uint32_t)row);
+                if(row>=0&&row<24&&s->callback)s->callback(s->user,SETTINGS_CITY_FIRST+(uint32_t)row);
                 return 0;
             }
             if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_REFRESH&&HIWORD(wp)==CBN_SELCHANGE&&
@@ -760,7 +768,7 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                 LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
                 LRESULT value=row>=0?SendMessageW((HWND)lp,CB_GETITEMDATA,row,0):-1;
                 uint32_t first=code==SETTINGS_FIRST+SETTINGS_MONITOR?SETTINGS_MONITOR_FIRST:SETTINGS_PALETTE_FIRST;
-                int limit=code==SETTINGS_FIRST+SETTINGS_MONITOR?257:7;
+                int limit=code==SETTINGS_FIRST+SETTINGS_MONITOR?(int)PULSE_MONITOR_FOLLOW_CURSOR:7;
                 if(value>=0&&value<=limit&&s->callback)s->callback(s->user,first+(uint32_t)value);
                 return 0;
             }
@@ -824,7 +832,7 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,s->group,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        if(k>=91)continue;
+        if(k>=92)continue;
         if(k>=SETTINGS_EXTRA){
             s->controls[k]=control(w,L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
         }else if(k>=SETTINGS_MANAGER){
@@ -866,7 +874,7 @@ int shelf_settings_open(Settings *s){
     combo_select(s->controls[SETTINGS_OUTER_COMBO],10);
     for(unsigned k=0;k<10;k++)if(!combo_add(s->controls[SETTINGS_POSITION],positions[k],k))goto fail;
     for(unsigned k=0;k<8;k++)if(!combo_add(s->controls[SETTINGS_PALETTE],palettes[k],k))goto fail;
-    for(unsigned k=0;k<12;k++)if(!combo_add(s->controls[SETTINGS_CITY],cities[k],k))goto fail;
+    for(unsigned k=0;k<24;k++)if(!combo_add(s->controls[SETTINGS_CITY],cities[k],k))goto fail;
     for(unsigned k=0;k<5;k++)if(!combo_add(s->controls[SETTINGS_QUALITY],qualities[k],k))goto fail;
     combo_select(s->controls[SETTINGS_QUALITY],0);
     for(unsigned n=0;n<4;n++){

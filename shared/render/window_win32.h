@@ -20,8 +20,9 @@ static inline uint32_t pulse_window_fraction(LONG position,LONG start,LONG trave
     int64_t offset=(int64_t)position-start;
     return pulse_render_fraction(offset>=travel?(uint32_t)travel:(uint32_t)offset,(uint32_t)travel);
 }
-/* 0=current, 1=primary, 2..257=DISPLAY1..256. Session identifiers,
- * not physical monitor serial numbers. */
+/* 0=current, 1=primary, 2..257=DISPLAY1..256, 258=follow cursor monitor.
+ * Session identifiers, not physical monitor serial numbers. */
+#define PULSE_MONITOR_FOLLOW_CURSOR 258u
 static inline uint32_t pulse_window_monitor_key(const WCHAR *p) {
     while(*p&&(*p<L'0'||*p>L'9'))++p;
     uint32_t n=0;
@@ -39,6 +40,11 @@ static inline BOOL CALLBACK pulse_window_find_monitor(HMONITOR monitor,HDC dc,LP
     return TRUE;
 }
 static inline HMONITOR pulse_window_monitor(uint32_t key,HWND window) {
+    if(key==PULSE_MONITOR_FOLLOW_CURSOR){
+        POINT pt={0};
+        if(GetCursorPos(&pt))return MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST);
+        return MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
+    }
     if(!key)return MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
     PulseMonitorQuery q={.key=key};
     if(key>1&&key<=257)EnumDisplayMonitors(NULL,NULL,pulse_window_find_monitor,(LPARAM)&q);

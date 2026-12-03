@@ -33,8 +33,8 @@ typedef PulseMotionTrack ShelfTrack;
 #define shelf_spring_glow pulse_motion_spring_glow
 #define shelf_retarget_mode pulse_motion_retarget_mode
 #define shelf_retarget pulse_motion_retarget
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh,widget_clock,widget_media,widget_weather,weather_city,hide_fullscreen,auto_save,hover_expand,widget_timer; } ShelfVisual;
-_Static_assert(sizeof(ShelfVisual)==136,"visual ABI");
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh,widget_clock,widget_media,widget_weather,weather_city,hide_fullscreen,auto_save,hover_expand,widget_timer,auto_hide; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==140,"visual ABI");
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
 }

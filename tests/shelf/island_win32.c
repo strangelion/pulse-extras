@@ -58,6 +58,11 @@ typedef struct {
     uint64_t shelf_thumb_gen[4];
     const uint8_t *shelf_thumb_bgra[4];
     WCHAR shelf_slot_names[4][40];
+    uint32_t tucked,gpu_backend;
+    ShelfTrack tuck_track;
+    uint64_t follow_since_ms;
+    HMONITOR follow_monitor;
+    WCHAR weather_detail[48];
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -430,6 +435,17 @@ int main(void) {
         CHECK(input.window&&IsWindow(input.window));
     }
     input.active_tab=0;input.expanded=0;input.shelf_slot_count=0;input.shelf_slot_selected=-1;
+    /* Stage 3: top-edge auto-hide anti-overlap tucking + weather detail + follow-cursor monitor */
+    lstrcpynW(input.weather_detail,L"香港 ⛅ 24°C · 体感 22°C · 湿度 58%",48);
+    input.visual.auto_hide=1;input.visual.motion=0;input.visual.island_position=0;
+    input.visual.island_monitor=PULSE_MONITOR_FOLLOW_CURSOR;
+    shelf_island_update(&input);
+    InvalidateRect(input.window,NULL,FALSE);UpdateWindow(input.window);
+    RECT tucked_rc={0};CHECK(GetWindowRect(input.window,&tucked_rc));
+    CHECK(!input.tucked||(tucked_rc.bottom-tucked_rc.top)<shelf_dpi_scale(input.window,20));
+    input.visual.auto_hide=0;input.visual.island_monitor=0;
+    shelf_island_update(&input);
+    CHECK(!input.tucked);
     input.hud_kind=0;input.media_active=0;input.media_playing=0;
     data=shelf_drag_data(source_path,sizeof(source_path)-1);CHECK(data);
     POINTL drop_point={0};DWORD effect=DROPEFFECT_COPY;

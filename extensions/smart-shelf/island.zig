@@ -137,6 +137,13 @@ pub const Island = extern struct {
     shelf_thumb_gen: [4]u64 = @splat(0),
     shelf_thumb_bgra: [4]?[*]const u8 = @splat(null),
     shelf_slot_names: [4][40]u16 = @splat(@splat(0)),
+    // Stage 3: Top-Edge Auto-Hide, Multi-Monitor Follow Cursor, Weather Detail, Active GPU Backend
+    tucked: u32 = 0,
+    gpu_backend: u32 = 0, // 0=D2D/CPU, 1=D3D11, 2=Vulkan+D3D11, 3=DWM System
+    tuck_track: MotionTrack = .{},
+    follow_since_ms: u64 = 0,
+    follow_monitor: ?*anyopaque = null,
+    weather_detail: [48]u16 = @splat(0),
 
     fn encodeUtf16(dest: []u16, text: []const u8) void {
         @memset(dest, 0);
@@ -167,6 +174,10 @@ pub const Island = extern struct {
 
     pub fn setWeatherText(self: *Island, text: []const u8) void {
         encodeUtf16(&self.weather_text, text);
+    }
+
+    pub fn setWeatherDetail(self: *Island, text: []const u8) void {
+        encodeUtf16(&self.weather_detail, text);
     }
 
     pub fn setShelfSlot(self: *Island, idx: usize, item_id: u64, name: []const u8) void {

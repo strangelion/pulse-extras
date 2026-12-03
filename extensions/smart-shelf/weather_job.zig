@@ -25,11 +25,25 @@ pub const cities = [profile.weather_city_count]City{
     .{ .name = "纽约", .lat = "40.71", .lon = "-74.01" },
     .{ .name = "旧金山", .lat = "37.77", .lon = "-122.42" },
     .{ .name = "悉尼", .lat = "-33.87", .lon = "151.21" },
+    .{ .name = "南京", .lat = "32.06", .lon = "118.80" },
+    .{ .name = "武汉", .lat = "30.59", .lon = "114.31" },
+    .{ .name = "西安", .lat = "34.34", .lon = "108.94" },
+    .{ .name = "重庆", .lat = "29.56", .lon = "106.55" },
+    .{ .name = "台北", .lat = "25.03", .lon = "121.57" },
+    .{ .name = "香港", .lat = "22.32", .lon = "114.17" },
+    .{ .name = "首尔", .lat = "37.57", .lon = "126.98" },
+    .{ .name = "大阪", .lat = "34.69", .lon = "135.50" },
+    .{ .name = "曼谷", .lat = "13.76", .lon = "100.50" },
+    .{ .name = "柏林", .lat = "52.52", .lon = "13.41" },
+    .{ .name = "巴黎", .lat = "48.86", .lon = "2.35" },
+    .{ .name = "多伦多", .lat = "43.65", .lon = "-79.38" },
 };
 
 pub const Reading = struct {
     temp_c: i32,
     wmo_code: u32,
+    feels_c: ?i32 = null,
+    humidity_pct: ?u32 = null,
 };
 
 pub fn iconForWmo(code: u32) []const u8 {
@@ -50,6 +64,20 @@ pub fn formatBadge(city_index: u32, reading: Reading, out: []u8) []const u8 {
     return std.fmt.bufPrint(out, "{s} {s} {d}°C", .{ city, iconForWmo(reading.wmo_code), reading.temp_c }) catch "";
 }
 
+pub fn formatDetail(city_index: u32, reading: Reading, out: []u8) []const u8 {
+    const city = if (city_index < cities.len) cities[city_index].name else cities[0].name;
+    if (reading.feels_c != null and reading.humidity_pct != null) {
+        return std.fmt.bufPrint(out, "{s} {s} {d}°C · 体感 {d}°C · 湿度 {d}%", .{
+            city,
+            iconForWmo(reading.wmo_code),
+            reading.temp_c,
+            reading.feels_c.?,
+            reading.humidity_pct.?,
+        }) catch "";
+    }
+    return formatBadge(city_index, reading, out);
+}
+
 /// Parse bounded Open-Meteo `current` JSON snippet without heap allocation.
 pub fn parseOpenMeteo(body: []const u8) ?Reading {
     const current_idx = std.mem.indexOf(u8, body, "\"current\"") orelse return null;
@@ -60,9 +88,19 @@ pub fn parseOpenMeteo(body: []const u8) ?Reading {
     const code = parseJsonNumber(section, "\"weather_code\"") orelse return null;
     if (!std.math.isFinite(temp) or temp < -99.0 or temp > 99.0) return null;
     if (!std.math.isFinite(code) or code < 0.0 or code > 99.0) return null;
+    var feels_c: ?i32 = null;
+    if (parseJsonNumber(section, "\"apparent_temperature\"")) |f| {
+        if (std.math.isFinite(f) and f >= -99.0 and f <= 99.0) feels_c = @intFromFloat(@round(f));
+    }
+    var humidity_pct: ?u32 = null;
+    if (parseJsonNumber(section, "\"relative_humidity_2m\"")) |h| {
+        if (std.math.isFinite(h) and h >= 0.0 and h <= 100.0) humidity_pct = @intFromFloat(@round(h));
+    }
     return .{
         .temp_c = @intFromFloat(@round(temp)),
         .wmo_code = @intFromFloat(@round(code)),
+        .feels_c = feels_c,
+        .humidity_pct = humidity_pct,
     };
 }
 
@@ -119,7 +157,7 @@ pub const Job = struct {
         var path_buf: [256]u8 = undefined;
         const path = std.fmt.bufPrint(
             &path_buf,
-            "/v1/forecast?latitude={s}&longitude={s}&current=temperature_2m,weather_code&timezone=auto",
+            "/v1/forecast?latitude={s}&longitude={s}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code&timezone=auto",
             .{ city.lat, city.lon },
         ) catch return raw.PULSE_TASK_FAILED;
         var out_len: usize = 0;
@@ -135,15 +173,18 @@ pub const Job = struct {
 
 extern fn shelf_weather_fetch([*]const u8, usize, [*]u8, usize, *usize, *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) c_int;
 
-test "Open-Meteo parser extracts temperature and weather code safely and rejects malformed input" {
+test "Open-Meteo parser extracts temperature, humidity, feels-like and weather code safely" {
     const sample =
-        \\{"latitude":39.9,"current_units":{"temperature_2m":"°C"},"current":{"time":"2026-12-01T14:00","interval":900,"temperature_2m":23.6,"weather_code":2}}
+        \\{"latitude":39.9,"current_units":{"temperature_2m":"°C"},"current":{"time":"2026-12-01T14:00","interval":900,"temperature_2m":23.6,"relative_humidity_2m":58,"apparent_temperature":22.2,"weather_code":2}}
     ;
     const r = parseOpenMeteo(sample).?;
     try std.testing.expectEqual(@as(i32, 24), r.temp_c);
     try std.testing.expectEqual(@as(u32, 2), r.wmo_code);
-    var buf: [64]u8 = undefined;
+    try std.testing.expectEqual(@as(?i32, 22), r.feels_c);
+    try std.testing.expectEqual(@as(?u32, 58), r.humidity_pct);
+    var buf: [96]u8 = undefined;
     try std.testing.expectEqualStrings("北京 ⛅ 24°C", formatBadge(0, r, &buf));
+    try std.testing.expectEqualStrings("香港 ⛅ 24°C · 体感 22°C · 湿度 58%", formatDetail(17, r, &buf));
     try std.testing.expect(parseOpenMeteo("{\"current\":{\"temperature_2m\":250.0,\"weather_code\":0}}") == null);
     try std.testing.expect(parseOpenMeteo("not json") == null);
 }

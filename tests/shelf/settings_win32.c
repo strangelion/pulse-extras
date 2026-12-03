@@ -59,14 +59,17 @@ int main(void){
         /* Tab 2: Island & Widgets */
         SendMessageW(s.navigation,LB_SETCURSEL,2,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
-        CHECK(s.group==2&&IsWindowVisible(s.controls[26])&&IsWindowVisible(s.controls[29])&&IsWindowVisible(s.controls[89])&&IsWindowVisible(s.controls[90])&&!IsWindowVisible(s.controls[8]));
+        CHECK(s.group==2&&IsWindowVisible(s.controls[26])&&IsWindowVisible(s.controls[29])&&IsWindowVisible(s.controls[89])&&IsWindowVisible(s.controls[90])&&IsWindowVisible(s.controls[91])&&!IsWindowVisible(s.controls[8]));
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(889,BN_CLICKED),(LPARAM)s.controls[89]);
-        CHECK(result==669);
+        CHECK(result==709);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(890,BN_CLICKED),(LPARAM)s.controls[90]);
-        CHECK(result==670);
+        CHECK(result==710);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(891,BN_CLICKED),(LPARAM)s.controls[91]);
+        CHECK(result==711);
         CHECK(SendMessageW(s.controls[26],CB_GETCOUNT,0,0)==10);
-        CHECK(SendMessageW(s.controls[29],CB_GETCOUNT,0,0)==12);
-        ShelfVisual v={.confirm=1,.island_position=8,.island_monitor=1,.island_palette=7,.island_style=6,.island_width=120,.island_height=90,.island_radius=20,.widget_clock=1,.widget_media=1,.widget_weather=0,.weather_city=3,.hide_fullscreen=1};
+        CHECK(SendMessageW(s.controls[29],CB_GETCOUNT,0,0)==24);
+        CHECK(SendMessageW(s.controls[27],CB_GETITEMDATA,2,0)==PULSE_MONITOR_FOLLOW_CURSOR);
+        ShelfVisual v={.confirm=1,.island_position=8,.island_monitor=1,.island_palette=7,.island_style=6,.island_width=120,.island_height=90,.island_radius=20,.widget_clock=1,.widget_media=1,.widget_weather=0,.weather_city=3,.hide_fullscreen=1,.auto_hide=1};
         shelf_settings_appearance(&s,&v,0,6,10);
         CHECK(SendMessageW(s.controls[28],CB_GETCURSEL,0,0)==7);
         CHECK(SendMessageW(s.controls[32],TBM_GETPOS,0,0)==120);
@@ -78,15 +81,16 @@ int main(void){
         SendMessageW(s.controls[26],CB_SETCURSEL,7,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(826,CBN_SELCHANGE),(LPARAM)s.controls[26]);
         CHECK(result==107);
-        v.island_position=9;v.widget_weather=1;v.island_style=0;v.confirm=2;
+        v.island_position=9;v.widget_weather=1;v.island_style=0;v.confirm=2;v.island_monitor=PULSE_MONITOR_FOLLOW_CURSOR;
         shelf_settings_appearance(&s,&v,0,6,10);
         CHECK(IsWindowEnabled(s.controls[30])&&IsWindowEnabled(s.controls[34])&&IsWindowEnabled(s.controls[29])&&IsWindowEnabled(s.controls[11]));
+        CHECK(SendMessageW(s.controls[27],CB_GETCURSEL,0,0)==2);
         SendMessageW(s.controls[30],TBM_SETPOS,TRUE,700);
         SendMessageW(s.window,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)s.controls[30]);
         CHECK(result==1700);
-        SendMessageW(s.controls[29],CB_SETCURSEL,5,0);
+        SendMessageW(s.controls[29],CB_SETCURSEL,17,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(829,CBN_SELCHANGE),(LPARAM)s.controls[29]);
-        CHECK(result==645);
+        CHECK(result==657);
         /* Tab 3: Unified Appearance, Materials & Optics */
         SendMessageW(s.navigation,LB_SETCURSEL,3,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
