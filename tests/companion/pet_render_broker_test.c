@@ -200,6 +200,16 @@ int main(int argc,char **argv){
     }
     CHECK(cursor==0);
     for(unsigned i=0;i<PET_RENDER_SLOTS;i++)CHECK(visited[i]==1);
+    const pet_render_tile_key keys[2]={{1,2,192,208,255},{3,4,192,208,255}};
+    CHECK(pet_render_tile_find(keys,2,keys[0])==0);
+    CHECK(pet_render_tile_find(keys,2,keys[1])==1);
+    CHECK(pet_render_tile_find(keys,0,keys[0])==0);
+    CHECK(pet_render_tile_find(keys,2,(pet_render_tile_key){1,2,96,104,255})==2);
+    CHECK(pet_render_tile_find(keys,2,(pet_render_tile_key){1,2,192,208,128})==2);
+    CHECK(pet_render_tile_find(keys,2,(pet_render_tile_key){1,4,192,208,255})==2);
+    CHECK(pet_render_retry_wait(100,108)==8&&pet_render_retry_wait(107,108)==1);
+    CHECK(pet_render_retry_wait(108,108)==0&&pet_render_retry_wait(109,108)==0);
+    CHECK(pet_render_retry_wait(0,UINT64_MAX)==8);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH,PET_FRAME_HEIGHT)==2);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH/2,PET_FRAME_HEIGHT/2)==2);
     CHECK(pet_render_batch_factor(2,PET_FRAME_WIDTH+1,PET_FRAME_HEIGHT)==4);

@@ -18,7 +18,7 @@ typedef struct {
     pet_render_mailbox *box;
     PulseVkPresent output;
     PulseCompChain chain;
-    ULONGLONG present_since;
+    ULONGLONG present_since,present_retry_at;
     unsigned failed,copy_ready;
 } BrokerSlot;
 typedef struct {
@@ -55,7 +55,7 @@ static int release_output(BrokerSlot *s){
     }
     if(pulse_vk_present_close(&s->output)!=VK_SUCCESS)return 0;
     pulse_comp_chain_close(&s->chain);
-    s->copy_ready=0;s->present_since=0;
+    s->copy_ready=0;s->present_since=0;s->present_retry_at=0;
     return 1;
 }
 static int release_slot(BrokerSlot *s,pet_render_registration *reg){
@@ -181,7 +181,8 @@ static void batch_expand(BrokerBatch *b,BrokerSlot *slots,PulseVkDxDevice *g,uin
 }
 
 static unsigned batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor,uint64_t requests){
-    PulseBatchItem items[BATCH_LIMIT];uint32_t pinned=0;
+    PulseBatchItem items[BATCH_LIMIT];pet_render_tile_key keys[BATCH_LIMIT];
+    unsigned unique=0;uint32_t pinned=0;
     b->count=0;b->width=0;b->height=0;b->transfers=0;
     uint32_t row_x=0,row_y=0,row_h=0;
     for(unsigned i=0;i<PET_RENDER_SLOTS&&b->count<BATCH_LIMIT;i++){
@@ -196,14 +197,28 @@ static unsigned batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor,ui
         if(opacity>255u){fail_slot(s);continue;}
         /* Two cells per row at maximum scale; compact rows at other
            sizes so the shader dispatch never covers unused capacity. */
-        if(row_x+w>b->scene.width){row_y+=row_h;row_x=0;row_h=0;}
-        if(row_y+h>b->scene.height)break;
+        uint32_t next_x=row_x,next_y=row_y,next_h=row_h;
+        if(next_x+w>b->scene.width){next_y+=next_h;next_x=0;next_h=0;}
+        /* Conservative admission: never claim a request without room for
+         * a distinct tile. Duplicate outputs may leave more room later. */
+        if(next_y+h>b->scene.height)break;
         if(InterlockedCompareExchange(&box->state,PET_RENDER_BUSY,PET_RENDER_REQUEST)!=PET_RENDER_REQUEST)continue;
         PulseBatchRegion region={0};
         if(!cache_region(b,box->rgba,&pinned,&region))ExitProcess(2);
         unsigned n=b->count++;
-        b->slots[n]=index;b->x[n]=row_x;b->y[n]=row_y;
-        items[n]=(PulseBatchItem){.x=(int32_t)row_x,.y=(int32_t)row_y,.w=(int32_t)w,.h=(int32_t)h,
+        b->slots[n]=index;
+        pet_render_tile_key key={region.x,region.y,w,h,opacity};
+        unsigned tile=pet_render_tile_find(keys,unique,key);
+        if(tile<unique){
+            /* Every client still receives its own synchronized crop and
+             * presentation. Only the identical compute output is shared. */
+            b->x[n]=(uint32_t)items[tile].x;b->y[n]=(uint32_t)items[tile].y;
+            continue;
+        }
+        row_x=next_x;row_y=next_y;row_h=next_h;
+        b->x[n]=row_x;b->y[n]=row_y;
+        keys[unique]=key;
+        items[unique++]=(PulseBatchItem){.x=(int32_t)row_x,.y=(int32_t)row_y,.w=(int32_t)w,.h=(int32_t)h,
             .clip_left=(int32_t)row_x,.clip_top=(int32_t)row_y,
             .clip_right=(int32_t)(row_x+w),.clip_bottom=(int32_t)(row_y+h),
             .u=region.x,.v=region.y,.uw=region.w,.vh=region.h,
@@ -213,7 +228,7 @@ static unsigned batch_submit(BrokerBatch *b,BrokerSlot *slots,unsigned cursor,ui
         if(row_y+row_h>b->height)b->height=row_y+row_h;
     }
     if(!b->count)return cursor;
-    if(pulse_vk_scene_submit_extent(&b->scene,b->width,b->height,items,b->count,0)!=VK_SUCCESS)ExitProcess(2);
+    if(pulse_vk_scene_submit_extent(&b->scene,b->width,b->height,items,unique,0)!=VK_SUCCESS)ExitProcess(2);
     b->phase=1;b->since=GetTickCount64();pulse_render_inc(&b->dispatches);b->sprites+=b->count;
     return pet_render_next_cursor(b->slots[b->count-1]);
 }
@@ -249,15 +264,19 @@ static void batch_poll(BrokerBatch *b,BrokerSlot *slots){
 /* A full flip queue delays only its own slot, not the shared output. */
 static void present_chain(BrokerSlot *s,PulseVkDxDevice *g,DWORD *delay){
     if(!s->chain.owner||!s->present_since){fail_slot(s);*delay=0;return;}
-    if(GetTickCount64()-s->present_since>=500u){
+    const ULONGLONG now=GetTickCount64();
+    if(now-s->present_since>=500u){
         InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_PRESENT,WAIT_TIMEOUT));
         fail_slot(s);*delay=0;return;
     }
+    DWORD retry=pet_render_retry_wait(now,s->present_retry_at);
+    if(retry){if(*delay>retry)*delay=retry;return;}
+    s->present_retry_at=0;
     HRESULT hr;
     if(!s->copy_ready){
         ID3D11Texture2D *image=NULL;
         hr=pulse_vk_dx_acquire(&s->output.bridge,&image);
-        if(hr==WAIT_TIMEOUT){if(*delay>8u)*delay=8u;return;}
+        if(hr==WAIT_TIMEOUT){s->present_retry_at=GetTickCount64()+8u;if(*delay>8u)*delay=8u;return;}
         if(hr!=S_OK||!image)goto failed;
         hr=pulse_comp_chain_copy(&s->chain,g->d3d,g->context,image);
         HRESULT release=pulse_vk_dx_release(&s->output.bridge);
@@ -266,7 +285,7 @@ static void present_chain(BrokerSlot *s,PulseVkDxDevice *g,DWORD *delay){
         s->copy_ready=1;
     }
     hr=pulse_comp_chain_present(&s->chain);
-    if(hr==DXGI_ERROR_WAS_STILL_DRAWING){if(*delay>8u)*delay=8u;return;}
+    if(hr==DXGI_ERROR_WAS_STILL_DRAWING){s->present_retry_at=GetTickCount64()+8u;if(*delay>8u)*delay=8u;return;}
     if(hr!=S_OK)goto failed;
     s->copy_ready=0;s->present_since=0;
     pet_render_publish_state(s->box,s->notify,PET_RENDER_FRAME);

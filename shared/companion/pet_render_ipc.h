@@ -78,6 +78,25 @@ static inline DWORD pet_render_completion_poll_ms(BOOL stable_light,BOOL notifie
 static inline BOOL pet_render_metrics_due(uint64_t now,uint64_t last,BOOL published,DWORD wait_ms){
     return !published||now<last||now-last>=100u||wait_ms==INFINITE;
 }
+/* Exact cache tile identity within one pinned compute batch. The source
+ * atlas coordinates identify an already byte-compared, pinned cache cell.
+ * Size and opacity are part of the output identity. */
+typedef struct {
+    uint32_t atlas_x,atlas_y,width,height,opacity;
+} pet_render_tile_key;
+static inline unsigned pet_render_tile_find(const pet_render_tile_key *keys,unsigned count,pet_render_tile_key key){
+    for(unsigned i=0;i<count;i++)
+        if(keys[i].atlas_x==key.atlas_x&&keys[i].atlas_y==key.atlas_y&&
+           keys[i].width==key.width&&keys[i].height==key.height&&keys[i].opacity==key.opacity)return i;
+    return count;
+}
+/* Unrelated broker wakes must not retry a backpressured flip queue early.
+ * Bound the retry by the same existing 8 ms policy. */
+static inline DWORD pet_render_retry_wait(uint64_t now,uint64_t retry_at){
+    if(now>=retry_at)return 0;
+    uint64_t remaining=retry_at-now;
+    return remaining>8u?8u:(DWORD)remaining;
+}
 /* Advance only on successful submission, past the final selected slot.
  * Wakeups, fence polls and empty batches do not consume a turn. */
 static inline unsigned pet_render_next_cursor(unsigned last){
