@@ -9,7 +9,7 @@ const approval = @import("vcs_approval");
 const identity = @import("vcs_identity");
 const windows = @import("vcs_windows_evidence");
 const trust = @import("process_trust");
-const review = @import("git_index_review.zig");
+pub const review = @import("git_index_review.zig");
 
 pub const image_name = "index";
 const lock_name = "index.lock";
@@ -20,6 +20,9 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Action = review.Action;
 pub const Plan = review.Plan;
+pub const PathList = review.PathList;
+pub const BatchPlan = review.BatchPlan;
+pub const max_batch_paths = review.max_batch_paths;
 
 fn fileIdentity(observed: windows.FileIdentity) [12]u8 {
     var bytes: [12]u8 = undefined;
@@ -152,6 +155,46 @@ pub fn editImage(runner: *process.Runner, executable: []const u8, repository: []
     @memcpy(argv_buffer[prefix.len..][0..suffix.len], suffix);
     var outcome = try runner.run(.{
         .argv = argv_buffer[0 .. prefix.len + suffix.len],
+        .cwd = scratch,
+        .environ_map = environment,
+        .timeout_ns = 15 * std.time.ns_per_s,
+        .stdout_limit = 8192,
+        .stderr_limit = 8192,
+    });
+    defer outcome.deinit();
+    if (!outcome.succeeded()) return error.GitIndexCommandFailed;
+}
+
+/// Apply one atomic batch stage or unstage (1..max_batch_paths literal paths)
+/// to an alternate index owned by the confirmed transaction.
+pub fn editImageBatch(runner: *process.Runner, executable: []const u8, repository: []const u8, scratch: []const u8, environment: *const std.process.Environ.Map, action: Action, paths: []const []const u8, head: review.Object) !void {
+    if (runner.policy != .approved_local or !runner.git_index_isolation) return error.UnsupportedGitProfile;
+    if (comptime builtin.os.tag == .windows) {
+        if (runner.tree_policy != .windows_job) return error.UnsupportedGitProfile;
+    }
+    if (paths.len == 0 or paths.len > review.max_batch_paths) return error.InvalidGitPath;
+    for (paths, 0..) |path, i| {
+        if (!contract.safeRelativePath(path)) return error.InvalidGitPath;
+        for (paths[0..i]) |prev| {
+            if (std.ascii.eqlIgnoreCase(prev, path)) return error.AliasedGitPath;
+        }
+    }
+    _ = try review.parseObject(&head);
+    var hooks_buffer: [4096]u8 = undefined;
+    const hooks = try std.fmt.bufPrint(&hooks_buffer, "core.hooksPath={s}" ++ std.fs.path.sep_str ++ "disabled-hooks", .{scratch});
+    var source_buffer: [64]u8 = undefined;
+    const source = try std.fmt.bufPrint(&source_buffer, "--source={s}", .{&head});
+    var argv_buffer: [16 + review.max_batch_paths][]const u8 = undefined;
+    const prefix = [_][]const u8{ executable, "-C", repository, "--literal-pathspecs", "-c", hooks, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false" };
+    const mid: []const []const u8 = switch (action) {
+        .stage => &.{ "add", "--" },
+        .unstage => &.{ "restore", "--staged", source, "--" },
+    };
+    @memcpy(argv_buffer[0..prefix.len], &prefix);
+    @memcpy(argv_buffer[prefix.len..][0..mid.len], mid);
+    @memcpy(argv_buffer[prefix.len + mid.len ..][0..paths.len], paths);
+    var outcome = try runner.run(.{
+        .argv = argv_buffer[0 .. prefix.len + mid.len + paths.len],
         .cwd = scratch,
         .environ_map = environment,
         .timeout_ns = 15 * std.time.ns_per_s,
@@ -308,6 +351,197 @@ noinline fn prepareAndPublish(allocator: std.mem.Allocator, io: std.Io, plan: *c
     }
     try runner.checkDrained();
     const final = try observePlan(io, plan.scope);
+    try plan.revalidate(&final.evidence);
+    try checkCancelled(cancel);
+    try transaction.publish(scratch.dir, approved_image);
+}
+
+/// Capture a multi-file batch write review (1..32 literal paths) without running Git.
+pub noinline fn observeBatchPlan(io: std.Io, scope: BatchPlan.Scope) !BatchPlan {
+    if (comptime builtin.os.tag != .windows) return error.UnsupportedGitProfile;
+    const root = scope.root.slice();
+    const tool = scope.tool.slice();
+    if (!approval.strictPath(root) or !approval.strictPath(tool) or !std.ascii.eqlIgnoreCase(std.fs.path.basename(tool), "git.exe")) return error.InvalidGitPath;
+    if (scope.paths.count == 0 or scope.paths.count > review.max_batch_paths) return error.InvalidGitPath;
+    const git = try joined(root, ".git");
+    const repository_identity = fileIdentity(try windows.observeIdentity(root, true));
+    const git_identity = fileIdentity(try windows.observeIdentity(git.slice(), true));
+    for ([_][]const u8{ ".jj", ".svn", ".hg", ".gitmodules", ".gitattributes" }) |leaf| {
+        const path = try joined(root, leaf);
+        try windows.requireAbsent(path.slice());
+    }
+    for ([_][]const u8{ "commondir", "config.worktree", "worktrees", "modules", "shallow", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "info/attributes", "info/sparse-checkout", "objects/info/alternates", "objects/info/http-alternates", "refs/replace" }) |leaf| {
+        const path = try joined(git.slice(), leaf);
+        try windows.requireAbsent(path.slice());
+    }
+    var files_hash = Sha256.init(.{});
+    for (0..scope.paths.count) |p_idx| {
+        const relative = scope.paths.at(p_idx);
+        if (!contract.safeRelativePath(relative)) return error.InvalidGitPath;
+        for (0..p_idx) |prev| {
+            if (std.ascii.eqlIgnoreCase(scope.paths.at(prev), relative)) return error.AliasedGitPath;
+        }
+        for (relative, 0..) |byte, index| {
+            if (byte != '/') continue;
+            const parent = try joined(root, relative[0..index]);
+            _ = try windows.observeIdentity(parent.slice(), true);
+            for ([_][]const u8{ ".git", ".jj", ".svn", ".hg", ".gitattributes" }) |leaf| {
+                const path = try joined(parent.slice(), leaf);
+                try windows.requireAbsent(path.slice());
+            }
+        }
+        const selected_path = try joined(root, relative);
+        const selected = try observeOptionalFile(selected_path.slice(), 16 * 1024 * 1024);
+        if (scope.action == .stage and selected == null) return error.SelectedGitFileMissing;
+        files_hash.update(relative);
+        files_hash.update(&.{0});
+        if (selected) |s| {
+            files_hash.update(&.{1});
+            files_hash.update(&s.identity);
+            files_hash.update(&s.contents);
+        } else {
+            files_hash.update(&.{0});
+        }
+    }
+    const config_path = try joined(git.slice(), "config");
+    var config_buffer: [4096]u8 = undefined;
+    const config = try readStamped(config_path.slice(), &config_buffer);
+    try windows.validateIndexConfig(config.text);
+    const head_path = try joined(git.slice(), "HEAD");
+    var head_buffer: [256]u8 = undefined;
+    const stored = try readStamped(head_path.slice(), &head_buffer);
+    const pointer = std.mem.trimEnd(u8, stored.text, "\r\n");
+    var reference: ?review.FileStamp = null;
+    const commit = if (std.mem.startsWith(u8, pointer, "ref: ")) blk: {
+        const target = pointer["ref: ".len..];
+        if (!std.mem.startsWith(u8, target, "refs/heads/") or !contract.safeRelativePath(target)) return error.UnsupportedGitProfile;
+        const branch = try joined(git.slice(), target);
+        var reference_buffer: [64]u8 = undefined;
+        const result = try readStamped(branch.slice(), &reference_buffer);
+        reference = result.file;
+        break :blk try review.parseObject(std.mem.trimEnd(u8, result.text, "\r\n"));
+    } else try review.parseObject(pointer);
+    const index_path = try joined(git.slice(), image_name);
+    const index = stamp(try windows.observeFileContents(index_path.slice(), max_index_bytes));
+    const executable_identity = fileIdentity(try windows.observeSessionToolIdentity(tool));
+    const executable = try std.Io.Dir.openFileAbsolute(io, tool, .{ .follow_symlinks = false });
+    defer executable.close(io);
+    const tool_digest = try trust.digestFile(io, executable);
+    if (!std.mem.eql(u8, &executable_identity, &fileIdentity(try windows.observeSessionToolIdentity(tool)))) return error.IndexReviewChanged;
+    return .{
+        .scope = scope,
+        .evidence = .{
+            .tool = .{ .identity = executable_identity, .contents = tool_digest },
+            .repository = repository_identity,
+            .metadata = git_identity,
+            .config = config.file,
+            .head = commit,
+            .head_file = stored.file,
+            .reference = reference,
+            .index = index,
+            .working_files_digest = files_hash.finalResult(),
+        },
+    };
+}
+
+pub noinline fn applyBatchPlan(allocator: std.mem.Allocator, io: std.Io, plan: *const BatchPlan, cancel: ?Cancellation) !void {
+    try checkCancelled(cancel);
+    const current = try observeBatchPlan(io, plan.scope);
+    try plan.revalidate(&current.evidence);
+    const git_path = try joined(plan.scope.root.slice(), ".git");
+    const metadata = try std.Io.Dir.openDirAbsolute(io, git_path.slice(), .{ .follow_symlinks = false });
+    defer metadata.close(io);
+    var transaction = try Transaction.begin(io, metadata, plan.evidence.index.contents);
+    const result = applyBatchLocked(allocator, io, plan, git_path.slice(), &transaction, cancel);
+    transaction.abort() catch {
+        return if (result) |_| error.IndexAppliedCleanupFailed else |_| error.IndexCleanupFailed;
+    };
+    try result;
+}
+
+noinline fn applyBatchLocked(allocator: std.mem.Allocator, io: std.Io, plan: *const BatchPlan, git: []const u8, transaction: *Transaction, cancel: ?Cancellation) !void {
+    const scratch = try Scratch.create(io, transaction.metadata, git);
+    const result = prepareAndPublishBatch(allocator, io, plan, transaction, &scratch, cancel);
+    scratch.cleanup(io, transaction.metadata) catch {
+        return if (result) |_| error.IndexAppliedCleanupFailed else |_| error.IndexCleanupFailed;
+    };
+    try result;
+}
+
+noinline fn queryImageRaw(runner: *process.Runner, tool: []const u8, root: []const u8, scratch: []const u8, env: *const std.process.Environ.Map, arguments: []const []const u8) !process.Outcome {
+    const prefix = [_][]const u8{ tool, "-C", root, "--literal-pathspecs", "-c", "core.fsmonitor=false" };
+    var argv: [16][]const u8 = undefined;
+    @memcpy(argv[0..prefix.len], &prefix);
+    @memcpy(argv[prefix.len..][0..arguments.len], arguments);
+    var result = try runner.run(.{
+        .argv = argv[0 .. prefix.len + arguments.len],
+        .cwd = scratch,
+        .environ_map = env,
+        .timeout_ns = 15 * std.time.ns_per_s,
+        .stdout_limit = 4 * 1024 * 1024,
+        .stderr_limit = 8192,
+    });
+    errdefer result.deinit();
+    if (!result.succeeded()) return error.GitIndexQueryFailed;
+    return result;
+}
+
+noinline fn prepareAndPublishBatch(allocator: std.mem.Allocator, io: std.Io, plan: *const BatchPlan, transaction: *Transaction, scratch: *const Scratch, cancel: ?Cancellation) !void {
+    try transaction.prepare(scratch.dir);
+    try scratch.dir.writeFile(io, .{ .sub_path = process.git_global_config_name, .data = "", .flags = .{ .exclusive = true } });
+    const cwd = scratch.path.slice();
+    const bufs = try allocator.create(PublishBuffers);
+    defer allocator.destroy(bufs);
+    const index = try process.gitIndexPath(cwd, &bufs.index);
+    const config = try process.gitGlobalConfigPath(cwd, &bufs.config);
+    const system = try windows.systemDirectory(&bufs.system);
+    var env = std.process.Environ.Map.init(allocator);
+    defer env.deinit();
+    const names = [_][]const u8{ "SystemRoot", "WINDIR", "HOME", "XDG_CONFIG_HOME", "TEMP", "TMP", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_GLOBAL", "GIT_INDEX_FILE", "GIT_ATTR_NOSYSTEM", "GIT_NO_LAZY_FETCH" };
+    const values = [_][]const u8{ system, system, cwd, cwd, cwd, cwd, "1", "0", "0", config, index, "1", "1" };
+    for (names, values) |key, value| try env.put(key, value);
+    var runner = process.Runner.init(allocator, io);
+    try runner.configureApproved(.{ .path = plan.scope.tool.slice(), .digest = plan.evidence.tool.contents }, 15 * std.time.ns_per_s);
+    try runner.configureTree(.windows_job);
+    try runner.configureGitIndexIsolation();
+
+    var path_slices: [review.max_batch_paths][]const u8 = undefined;
+    const targets = plan.scope.paths.slices(&path_slices);
+    const before = blk: {
+        var result = try queryImageRaw(&runner, plan.scope.tool.slice(), plan.scope.root.slice(), cwd, &env, &.{ "ls-files", "--stage", "-z" });
+        defer result.deinit();
+        break :blk try review.indexBatch(result.stdout, targets);
+    };
+    var expected: [review.max_batch_paths]?review.Entry = @splat(null);
+    for (targets, 0..) |path, i| {
+        expected[i] = switch (plan.scope.action) {
+            .stage => blk: {
+                var result = try queryImageRaw(&runner, plan.scope.tool.slice(), plan.scope.root.slice(), cwd, &env, &.{ "hash-object", "--no-filters", "--", path });
+                defer result.deinit();
+                break :blk .{
+                    .object = try review.parseObject(std.mem.trimEnd(u8, result.stdout, "\r\n")),
+                    .mode = if (before.selected[i]) |entry| entry.mode else .regular,
+                };
+            },
+            .unstage => blk: {
+                var result = try queryImageRaw(&runner, plan.scope.tool.slice(), plan.scope.root.slice(), cwd, &env, &.{ "ls-tree", "-z", &plan.evidence.head, "--", path });
+                defer result.deinit();
+                break :blk try review.tree(result.stdout, path);
+            },
+        };
+    }
+    const current = try observeBatchPlan(io, plan.scope);
+    try plan.revalidate(&current.evidence);
+    try checkCancelled(cancel);
+    try editImageBatch(&runner, plan.scope.tool.slice(), plan.scope.root.slice(), cwd, &env, plan.scope.action, targets, plan.evidence.head);
+    const approved_image = try observe(io, scratch.dir);
+    {
+        var result = try queryImageRaw(&runner, plan.scope.tool.slice(), plan.scope.root.slice(), cwd, &env, &.{ "ls-files", "--stage", "-z" });
+        defer result.deinit();
+        try review.verifyBatch(before, try review.indexBatch(result.stdout, targets), expected[0..targets.len]);
+    }
+    try runner.checkDrained();
+    const final = try observeBatchPlan(io, plan.scope);
     try plan.revalidate(&final.evidence);
     try checkCancelled(cancel);
     try transaction.publish(scratch.dir, approved_image);
@@ -620,6 +854,114 @@ test "Git stage and unstage publish one index entry under the native writer lock
         try std.testing.expectEqualSlices(u8, original_head, current_head);
         var buffer: [32]u8 = undefined;
         try std.testing.expectEqualStrings("changed\n", try repository.dir.readFile(io, "selected.txt", &buffer));
+    }
+    try runner.checkDrained();
+}
+
+test "Git batch stage and unstage publish multiple paths atomically while keeping unrelated index entries untouched" {
+    const cli = @import("vcs_cli");
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var repository = std.testing.tmpDir(.{});
+    defer repository.cleanup();
+    var scratch = std.testing.tmpDir(.{});
+    defer scratch.cleanup();
+    const base = try repository.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const scratch_path = try scratch.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(scratch_path);
+    var index_buffer: [trust.max_git_config_path_bytes]u8 = undefined;
+    const index_path = try process.gitIndexPath(scratch_path, &index_buffer);
+    var config_buffer: [trust.max_git_config_path_bytes]u8 = undefined;
+    const config_path = try process.gitGlobalConfigPath(scratch_path, &config_buffer);
+    try scratch.dir.writeFile(io, .{ .sub_path = process.git_global_config_name, .data = "" });
+    var inherited = try std.testing.environ.createMap(allocator);
+    defer inherited.deinit();
+    var tool_path: [4096]u8 = undefined;
+    const search_path = inherited.get("PATH") orelse inherited.get("Path") orelse "";
+    const executable = cli.locateCandidate(io, .git, search_path, &tool_path) orelse return cli.integrationUnavailable(.git);
+    const binary = try std.Io.Dir.openFileAbsolute(io, executable.slice(), .{ .follow_symlinks = false });
+    defer binary.close(io);
+    const digest = try trust.digestFile(io, binary);
+    var runner = process.Runner.init(allocator, io);
+    try runner.configureApproved(.{ .path = executable.slice(), .digest = digest }, 15 * std.time.ns_per_s);
+    try runner.configureGitIndexIsolation();
+    if (comptime builtin.os.tag == .windows) try runner.configureTree(.windows_job);
+    var env = std.process.Environ.Map.init(allocator);
+    defer env.deinit();
+    if (comptime builtin.os.tag == .windows) {
+        const system = inherited.get("SystemRoot") orelse return error.MissingSystemRoot;
+        try env.put("SystemRoot", system);
+    }
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", config_path);
+    try env.put("GIT_ATTR_NOSYSTEM", "1");
+    try env.put("GIT_TERMINAL_PROMPT", "0");
+    try env.put("GIT_OPTIONAL_LOCKS", "0");
+    try env.put("GIT_NO_LAZY_FETCH", "1");
+    try env.put("HOME", scratch_path);
+    try env.put("XDG_CONFIG_HOME", scratch_path);
+
+    allocator.free(try fixtureGit(&env, base, &.{ "init", "-q" }, true));
+    try repository.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "a0\n" });
+    try repository.dir.writeFile(io, .{ .sub_path = "b.txt", .data = "b0\n" });
+    try repository.dir.writeFile(io, .{ .sub_path = "keep.txt", .data = "k0\n" });
+    allocator.free(try fixtureGit(&env, base, &.{ "add", "--", "a.txt", "b.txt", "keep.txt" }, true));
+    allocator.free(try fixtureGit(&env, base, &.{ "-c", "user.name=Pulse Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base" }, true));
+
+    try repository.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "a1\n" });
+    try repository.dir.writeFile(io, .{ .sub_path = "b.txt", .data = "b1\n" });
+    try repository.dir.writeFile(io, .{ .sub_path = "keep.txt", .data = "k1\n" });
+    allocator.free(try fixtureGit(&env, base, &.{ "add", "--", "keep.txt" }, true));
+
+    const original_head = try fixtureGit(&env, base, &.{ "rev-parse", "HEAD" }, true);
+    defer allocator.free(original_head);
+    const head = try review.parseObject(std.mem.trimEnd(u8, original_head, "\r\n"));
+    const hash_a = try fixtureGit(&env, base, &.{ "hash-object", "--no-filters", "--", "a.txt" }, true);
+    defer allocator.free(hash_a);
+    const hash_b = try fixtureGit(&env, base, &.{ "hash-object", "--no-filters", "--", "b.txt" }, true);
+    defer allocator.free(hash_b);
+    const head_a = try fixtureGit(&env, base, &.{ "ls-tree", "-z", "HEAD", "--", "a.txt" }, true);
+    defer allocator.free(head_a);
+    const head_b = try fixtureGit(&env, base, &.{ "ls-tree", "-z", "HEAD", "--", "b.txt" }, true);
+    defer allocator.free(head_b);
+
+    const targets = [_][]const u8{ "a.txt", "b.txt" };
+    const expected_stage = [_]?review.Entry{
+        .{ .object = try review.parseObject(std.mem.trimEnd(u8, hash_a, "\r\n")), .mode = .regular },
+        .{ .object = try review.parseObject(std.mem.trimEnd(u8, hash_b, "\r\n")), .mode = .regular },
+    };
+    const expected_unstage = [_]?review.Entry{
+        try review.tree(head_a, "a.txt"),
+        try review.tree(head_b, "b.txt"),
+    };
+
+    const metadata = try repository.dir.openDir(io, ".git", .{ .follow_symlinks = false });
+    defer metadata.close(io);
+
+    // Reject duplicate / case-aliased batch targets up front.
+    try std.testing.expectError(error.AliasedGitPath, editImageBatch(&runner, executable.slice(), base, scratch_path, &env, .stage, &.{ "a.txt", "A.TXT" }, head));
+
+    // Batch stage then batch unstage atomically under exclusive index.lock.
+    for ([_]Action{ .stage, .unstage }, [_][]const ?review.Entry{ &expected_stage, &expected_unstage }) |action, exp| {
+        const reviewed = try observe(io, metadata);
+        const before = try fixtureGit(&env, base, &.{ "ls-files", "--stage", "-z" }, true);
+        defer allocator.free(before);
+        var tx = try Transaction.begin(io, metadata, reviewed);
+        errdefer tx.abort() catch {};
+        try tx.prepare(scratch.dir);
+        try env.put("GIT_INDEX_FILE", index_path);
+        try editImageBatch(&runner, executable.slice(), base, scratch_path, &env, action, &targets, head);
+        const after = try fixtureGit(&env, base, &.{ "ls-files", "--stage", "-z" }, true);
+        defer allocator.free(after);
+        try review.verifyBatch(try review.indexBatch(before, &targets), try review.indexBatch(after, &targets), exp);
+        _ = env.swapRemove("GIT_INDEX_FILE");
+        try tx.publish(scratch.dir, try observe(io, scratch.dir));
+        try scratch.dir.deleteFile(io, image_name);
+
+        const staged = try fixtureGit(&env, base, &.{ "diff", "--cached", "--name-only", "-z" }, true);
+        defer allocator.free(staged);
+        try std.testing.expectEqualStrings(if (action == .stage) "a.txt\x00b.txt\x00keep.txt\x00" else "keep.txt\x00", staged);
     }
     try runner.checkDrained();
 }

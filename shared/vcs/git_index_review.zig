@@ -117,6 +117,150 @@ pub fn tree(output: []const u8, target: []const u8) !?Entry {
     return .{ .object = try parseObject(output[12..52]), .mode = try mode(output[0..6]) };
 }
 
+pub const max_batch_paths: usize = 32;
+
+pub const BatchState = struct {
+    selected: [max_batch_paths]?Entry = @splat(null),
+    count: usize = 0,
+    other_entries: [32]u8,
+};
+
+pub fn indexBatch(output: []const u8, targets: []const []const u8) !BatchState {
+    if (targets.len == 0 or targets.len > max_batch_paths) return error.InvalidGitPath;
+    for (targets, 0..) |target, i| {
+        for (targets[0..i]) |prev| {
+            if (std.ascii.eqlIgnoreCase(prev, target)) return error.AliasedGitPath;
+        }
+    }
+    var hash = Sha256.init(.{});
+    var state: BatchState = .{ .count = targets.len, .other_entries = undefined };
+    var rest = output;
+    while (rest.len != 0) {
+        const end = std.mem.indexOfScalar(u8, rest, 0) orelse return error.TruncatedGitIndex;
+        const row = rest[0..end];
+        const tab = std.mem.indexOfScalar(u8, row, '\t') orelse return error.InvalidGitIndex;
+        if (tab != 49 or row[6] != ' ' or row[47] != ' ' or tab + 1 == row.len) return error.InvalidGitIndex;
+        if (row[48] != '0') return error.ConflictedGitIndex;
+        const path = row[tab + 1 ..];
+        var matched: ?usize = null;
+        for (targets, 0..) |target, i| {
+            if (std.mem.eql(u8, path, target)) {
+                if (state.selected[i] != null) return error.InvalidGitIndex;
+                state.selected[i] = .{ .object = try parseObject(row[7..47]), .mode = try mode(row[0..6]) };
+                matched = i;
+                break;
+            }
+            if (std.ascii.eqlIgnoreCase(path, target)) return error.AliasedGitPath;
+        }
+        if (matched == null) hash.update(rest[0 .. end + 1]);
+        rest = rest[end + 1 ..];
+    }
+    state.other_entries = hash.finalResult();
+    return state;
+}
+
+pub fn verifyBatch(before: BatchState, after: BatchState, expected: []const ?Entry) !void {
+    if (before.count != after.count or before.count != expected.len) return error.UnexpectedIndexEntry;
+    if (!std.mem.eql(u8, &before.other_entries, &after.other_entries)) return error.UnrelatedIndexChange;
+    for (expected, 0..) |exp, i| {
+        if (exp) |entry| {
+            const actual = after.selected[i] orelse return error.UnexpectedIndexEntry;
+            if (!entry.eql(actual)) return error.UnexpectedIndexEntry;
+        } else if (after.selected[i] != null) return error.UnexpectedIndexEntry;
+    }
+}
+
+/// Compact list of 1..max_batch_paths normalized relative paths (<= 4 KiB total).
+pub const PathList = struct {
+    pub const capacity: usize = 4096;
+    bytes: [capacity]u8 = undefined,
+    offsets: [max_batch_paths + 1]u16 = @splat(0),
+    count: u8 = 0,
+
+    pub fn parse(raw: []const u8, validator: *const fn ([]const u8) bool) !PathList {
+        var list: PathList = .{};
+        var used: usize = 0;
+        var it = std.mem.tokenizeAny(u8, raw, ",\r\n");
+        while (it.next()) |piece| {
+            const trimmed = std.mem.trim(u8, piece, " \t");
+            if (trimmed.len == 0) continue;
+            if (list.count >= max_batch_paths) return error.InvalidGitPath;
+            if (used + trimmed.len > capacity) return error.InvalidGitPath;
+            const dest = list.bytes[used .. used + trimmed.len];
+            for (trimmed, 0..) |b, i| dest[i] = if (b == '\\') '/' else b;
+            if (!validator(dest)) return error.InvalidGitPath;
+            for (0..list.count) |i| {
+                if (std.ascii.eqlIgnoreCase(list.at(i), dest)) return error.AliasedGitPath;
+            }
+            list.offsets[list.count] = @intCast(used);
+            used += trimmed.len;
+            list.count += 1;
+            list.offsets[list.count] = @intCast(used);
+        }
+        if (list.count == 0) return error.InvalidGitPath;
+        return list;
+    }
+
+    pub fn at(self: *const PathList, idx: usize) []const u8 {
+        return self.bytes[self.offsets[idx]..self.offsets[idx + 1]];
+    }
+
+    pub fn eql(self: *const PathList, other: *const PathList) bool {
+        if (self.count != other.count) return false;
+        const total = self.offsets[self.count];
+        if (total != other.offsets[other.count]) return false;
+        return std.mem.eql(u8, self.bytes[0..total], other.bytes[0..total]) and
+            std.mem.eql(u16, self.offsets[0 .. self.count + 1], other.offsets[0 .. other.count + 1]);
+    }
+
+    pub fn slices(self: *const PathList, out: *[max_batch_paths][]const u8) []const []const u8 {
+        for (0..self.count) |i| out[i] = self.at(i);
+        return out[0..self.count];
+    }
+};
+
+pub const BatchPlan = struct {
+    scope: Scope,
+    evidence: Evidence,
+
+    pub const Scope = struct {
+        root: identity.Path,
+        tool: identity.Path,
+        paths: PathList,
+        action: Action,
+        generation: u64,
+
+        fn eql(self: *const Scope, other: *const Scope) bool {
+            return self.generation == other.generation and self.action == other.action and
+                self.root.eql(other.root.slice()) and self.tool.eql(other.tool.slice()) and
+                self.paths.eql(&other.paths);
+        }
+    };
+
+    pub const Evidence = struct {
+        tool: FileStamp,
+        repository: [12]u8,
+        metadata: [12]u8,
+        config: FileStamp,
+        head: Object,
+        head_file: FileStamp,
+        reference: ?FileStamp,
+        index: FileStamp,
+        working_files_digest: [32]u8,
+    };
+
+    pub fn consume(slot: *?BatchPlan, scope: *const Scope) !BatchPlan {
+        const plan = slot.* orelse return error.IndexReviewMissing;
+        slot.* = null;
+        if (!plan.scope.eql(scope)) return error.IndexReviewChanged;
+        return plan;
+    }
+
+    pub fn revalidate(self: *const BatchPlan, current: *const Evidence) !void {
+        if (!std.meta.eql(self.evidence, current.*)) return error.IndexReviewChanged;
+    }
+};
+
 pub fn verify(before: State, after: State, expected: ?Entry) !void {
     if (!std.mem.eql(u8, &before.other_entries, &after.other_entries)) return error.UnrelatedIndexChange;
     if (expected) |entry| {

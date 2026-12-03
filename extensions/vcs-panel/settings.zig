@@ -20,6 +20,7 @@ const project_route = @import("project_route.zig");
 const evidence = @import("vcs_windows_evidence");
 const forge = @import("forge.zig");
 const git_index = @import("vcs_git_index_transaction");
+const git_commit = @import("vcs_git_commit_transaction");
 
 const max_projects = 64;
 const page_size = 12;
@@ -28,7 +29,7 @@ const keys = [_][]const u8{ "tool.git", "tool.jj", "tool.svn", "tool.hg" };
 const names = [_][]const u8{ "Git", "Jujutsu", "Subversion", "Mercurial" };
 const tools = [_]cli.Tool{ .git, .jj, .svn, .hg };
 const fields = [_][]const u8{ "settings.git", "settings.jj", "settings.svn", "settings.hg" };
-const commands = [_][]const u8{ "vcs.settings.reload", "vcs.settings.save-git", "vcs.settings.save-jj", "vcs.settings.save-svn", "vcs.settings.browse-git", "vcs.settings.browse-jj", "vcs.settings.browse-svn", "vcs.projects.current", "vcs.projects.save", "vcs.projects.remove", "vcs.projects.website", "vcs.projects.check", "vcs.settings.locale-auto", "vcs.settings.locale-en", "vcs.settings.locale-zh", "vcs.projects.new", "vcs.projects.edit", "vcs.projects.update", "vcs.projects.favorite", "vcs.projects.search", "vcs.projects.prev", "vcs.projects.next", "vcs.projects.jump", "vcs.projects.browse", "vcs.projects.cancel-jump", "vcs.projects.cancel-identity", "vcs.projects.inspect-grants", "vcs.projects.revoke-git", "vcs.projects.revoke-jj", "vcs.projects.revoke-svn", "vcs.forge.issues", "vcs.forge.reviews", "vcs.forge.ci", "vcs.forge.releases", "vcs.forge.discover", "vcs.forge.remote.0", "vcs.forge.remote.1", "vcs.forge.remote.2", "vcs.forge.remote.3", "vcs.forge.remote.4", "vcs.forge.remote.5", "vcs.forge.metadata", "vcs.client.save-code", "vcs.client.save-svn", "vcs.client.review-code", "vcs.client.review-svn", "vcs.client.confirm", "vcs.client.cancel", "vcs.integration.cancel", "vcs.projects.local-summary", "vcs.projects.clear-summary", "vcs.settings.save-hg", "vcs.settings.browse-hg", "vcs.projects.revoke-hg", "vcs.git-index.review-stage", "vcs.git-index.review-unstage", "vcs.git-index.confirm", "vcs.git-index.cancel", "vcs.settings.tab-projects", "vcs.settings.tab-tools", "vcs.settings.tab-general", "vcs.projects.clear-search", "vcs.projects.cycle-kind", "vcs.client.browse-code", "vcs.client.browse-svn" };
+const commands = [_][]const u8{ "vcs.settings.reload", "vcs.settings.save-git", "vcs.settings.save-jj", "vcs.settings.save-svn", "vcs.settings.browse-git", "vcs.settings.browse-jj", "vcs.settings.browse-svn", "vcs.projects.current", "vcs.projects.save", "vcs.projects.remove", "vcs.projects.website", "vcs.projects.check", "vcs.settings.locale-auto", "vcs.settings.locale-en", "vcs.settings.locale-zh", "vcs.projects.new", "vcs.projects.edit", "vcs.projects.update", "vcs.projects.favorite", "vcs.projects.search", "vcs.projects.prev", "vcs.projects.next", "vcs.projects.jump", "vcs.projects.browse", "vcs.projects.cancel-jump", "vcs.projects.cancel-identity", "vcs.projects.inspect-grants", "vcs.projects.revoke-git", "vcs.projects.revoke-jj", "vcs.projects.revoke-svn", "vcs.forge.issues", "vcs.forge.reviews", "vcs.forge.ci", "vcs.forge.releases", "vcs.forge.discover", "vcs.forge.remote.0", "vcs.forge.remote.1", "vcs.forge.remote.2", "vcs.forge.remote.3", "vcs.forge.remote.4", "vcs.forge.remote.5", "vcs.forge.metadata", "vcs.client.save-code", "vcs.client.save-svn", "vcs.client.review-code", "vcs.client.review-svn", "vcs.client.confirm", "vcs.client.cancel", "vcs.integration.cancel", "vcs.projects.local-summary", "vcs.projects.clear-summary", "vcs.settings.save-hg", "vcs.settings.browse-hg", "vcs.projects.revoke-hg", "vcs.git-index.review-stage", "vcs.git-index.review-unstage", "vcs.git-index.confirm", "vcs.git-index.cancel", "vcs.settings.tab-projects", "vcs.settings.tab-tools", "vcs.settings.tab-general", "vcs.projects.clear-search", "vcs.projects.cycle-kind", "vcs.client.browse-code", "vcs.client.browse-svn", "vcs.git-commit.review-create", "vcs.git-commit.review-amend", "vcs.git-commit.confirm", "vcs.git-commit.cancel" };
 const clients = [_]forge.Client{ .vscode, .tortoise_svn };
 const client_keys = [_][]const u8{ "client.vscode", "client.tortoise_svn" };
 const client_fields = [_][]const u8{ "settings.client.vscode", "settings.client.tortoise_svn" };
@@ -39,6 +40,7 @@ const name_key = "settings.project.name";
 const tags_key = "settings.project.tags";
 const search_key = "settings.project.search";
 const index_path_key = "settings.git-index.path";
+const commit_msg_key = "settings.git-commit.message";
 const project_prefix = "project.";
 const key_len = project_prefix.len + 32;
 
@@ -137,6 +139,13 @@ const Status = enum {
     index_cleanup_failed,
     index_not_applied,
     index_cancelled,
+    commit_preparing,
+    commit_review_ready,
+    commit_applying,
+    commit_applied,
+    commit_cleanup_failed,
+    commit_not_applied,
+    commit_cancelled,
 
     fn label(self: Status, lang: vcs_panel.Language) []const u8 {
         return switch (self) {
@@ -153,13 +162,20 @@ const Status = enum {
             .picker_candidate => tr(lang, "Candidate filled in; review and save (not verified)", "已填入候选路径；请确认文件名并保存（尚未验证）"),
             .picking => tr(lang, "Selecting tool folder", "正在选择工具目录"),
             .browser_pending => tr(lang, "Browser task submitted; check result", "已提交浏览器任务；可检查结果"),
-            .index_preparing => tr(lang, "Reading the local Git index and selected file", "正在检查本地 Git 索引与指定文件"),
-            .index_review_ready => tr(lang, "Review the repository, file, Git executable and HEAD before confirming", "确认前请核对仓库、文件、Git 程序及 HEAD"),
+            .index_preparing => tr(lang, "Reading the local Git index and selected file(s)", "正在检查本地 Git 索引与指定文件"),
+            .index_review_ready => tr(lang, "Review the repository, file(s), Git executable and HEAD before confirming", "确认前请核对仓库、文件、Git 程序及 HEAD"),
             .index_applying => tr(lang, "Updating the reviewed Git index; check the result", "正在更新已审核的 Git 索引；请检查结果"),
             .index_applied => tr(lang, "Git index updated. Refresh the VCS panel for the latest status.", "Git 索引已更新。刷新 VCS 面板可查看最新状态。"),
             .index_cleanup_failed => tr(lang, "Git index updated. Temporary-file cleanup needs attention.", "Git 索引已更新，临时文件清理需要检查"),
             .index_not_applied => tr(lang, "Git index update could not complete. Review the current status before retrying.", "Git 索引操作未完成。请先核对当前状态再重试。"),
             .index_cancelled => tr(lang, "Cancelled before publishing the index", "已取消，正式索引未更新"),
+            .commit_preparing => tr(lang, "Checking local Git HEAD, branch, author and index before commit review", "正在检查本地 Git HEAD、分支、作者与索引"),
+            .commit_review_ready => tr(lang, "Review branch, HEAD, author and commit message before confirming", "确认前请核对分支、HEAD、作者及提交说明"),
+            .commit_applying => tr(lang, "Creating local Git commit (hooks disabled); check the result", "正在执行本地 Git 提交（已禁用钩子）；请检查结果"),
+            .commit_applied => tr(lang, "Local Git commit created. Refresh the VCS panel to view the new HEAD.", "本地 Git 提交已完成。刷新 VCS 面板可查看最新 HEAD。"),
+            .commit_cleanup_failed => tr(lang, "Local Git commit created. Temporary-file cleanup needs attention.", "本地 Git 提交已完成，临时文件清理需要检查。"),
+            .commit_not_applied => tr(lang, "Local Git commit could not complete. Check staged changes, branch state and local [user] config.", "本地 Git 提交未完成。请检查暂存内容、分支状态及本地 [user] 配置。"),
+            .commit_cancelled => tr(lang, "Cancelled before creating the local Git commit", "已取消本地 Git 提交"),
             .browser_opened => tr(lang, "Handed off to the browser; page load not verified", "已交给默认浏览器；不代表网页加载成功"),
             .website_select_project => tr(lang, "Select a project row before opening a repository page.", "请先在项目库中选中一行。"),
             .website_missing_remote => tr(lang, "This project has no saved remote. Detect local Git remotes or edit the project to add an address.", "此项目尚未保存远程地址。请检查本地 Git 远程，或编辑项目并填写地址。"),
@@ -470,6 +486,10 @@ const Scope = struct {
 };
 const ClientReview = struct { scope: Scope, client: forge.Client, executable: identity.Path };
 const IndexReview = struct { scope: Scope, plan: git_index.Plan };
+const BatchIndexRequest = struct { scope: Scope, request: git_index.BatchPlan.Scope };
+const BatchIndexReview = struct { scope: Scope, plan: git_index.BatchPlan };
+const CommitRequest = struct { scope: Scope, request: git_commit.Plan.Scope };
+const CommitReview = struct { scope: Scope, plan: git_commit.Plan };
 const IndexResult = enum { applied, cleanup_failed, not_applied, cancelled };
 const ExternalJob = union(enum) {
     website: struct { scope: Scope, page: forge.Page, sidebar: bool = false },
@@ -478,6 +498,10 @@ const ExternalJob = union(enum) {
     client: ClientReview,
     index_review: struct { scope: Scope, request: git_index.Plan.Scope },
     index_apply: IndexReview,
+    batch_index_review: *BatchIndexRequest,
+    batch_index_apply: *BatchIndexReview,
+    commit_review: *CommitRequest,
+    commit_apply: *CommitReview,
 
     fn scope(self: *const ExternalJob) *const Scope {
         return switch (self.*) {
@@ -487,7 +511,22 @@ const ExternalJob = union(enum) {
             .client => |*job| &job.scope,
             .index_review => |*job| &job.scope,
             .index_apply => |*job| &job.scope,
+            .batch_index_review => |job| &job.scope,
+            .batch_index_apply => |job| &job.scope,
+            .commit_review => |job| &job.scope,
+            .commit_apply => |job| &job.scope,
         };
+    }
+
+    fn deinitHeap(self: ExternalJob) void {
+        const allocator = std.heap.page_allocator;
+        switch (self) {
+            .batch_index_review => |ptr| allocator.destroy(ptr),
+            .batch_index_apply => |ptr| allocator.destroy(ptr),
+            .commit_review => |ptr| allocator.destroy(ptr),
+            .commit_apply => |ptr| allocator.destroy(ptr),
+            else => {},
+        }
     }
 };
 const RemoteReview = struct { scope: Scope, value: forge.Remotes };
@@ -502,13 +541,13 @@ fn countLabel(buffer: []u8, value: u32, availability: contract.Availability) []c
 const Section = enum { projects, tools, general };
 
 const Content = struct {
-    pool: [256]ui.Node = undefined,
+    pool: [288]ui.Node = undefined,
     pool_len: usize = 0,
-    scratch_page: [16]ui.Node = undefined,
-    scratch_items: [16]ui.Node = undefined,
+    scratch_page: [18]ui.Node = undefined,
+    scratch_items: [20]ui.Node = undefined,
     scratch_btns: [6]ui.Node = undefined,
     root: ui.Node = undefined,
-    states: [14]ui.State = undefined,
+    states: [15]ui.State = undefined,
     vocabulary: [commands.len]abi.StringView = undefined,
     rows: [page_size]raw.PulseUiModelRow = undefined,
     cells: [page_size][8]abi.StringView = undefined,
@@ -522,6 +561,10 @@ const Content = struct {
     meta_label: [256]u8 = undefined,
     local_label: [256]u8 = undefined,
     local_counts: [6][16]u8 = undefined,
+    batch_label: [128]u8 = undefined,
+    batch_preview: [384]u8 = undefined,
+    commit_meta_label: [384]u8 = undefined,
+    commit_author_label: [320]u8 = undefined,
     client_command: [2 * identity.max_path_bytes + 128]u8 = undefined,
 
     fn allocNodes(self: *Content, slice: []const ui.Node) []const ui.Node {
@@ -591,7 +634,7 @@ const Content = struct {
         return node;
     }
 
-    noinline fn buildProjectList(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildProjectList(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         const visible = owner.visible();
         const list_items = &self.scratch_items;
         var list_len: usize = 0;
@@ -711,16 +754,25 @@ const Content = struct {
             list_items[list_len] = self.gridNode("settings.project.integrations", 3, 6, tool_btns[0..tool_len]);
             list_len += 1;
 
-            // Windows Git single-file index review.
+            // Windows Git index (single or comma-separated batch) & local commit review.
             if (comptime builtin.os.tag == .windows) {
                 if (owner.stored.tools[0] != null) {
                     const idx_btns = [_]ui.Node{
-                        buttonNode(54, tr(lang, "Review staging file", "审核暂存文件"), external_idle, "standard"),
-                        buttonNode(55, tr(lang, "Review unstaging file", "审核取消暂存"), external_idle, "standard"),
+                        buttonNode(54, tr(lang, "Review staging", "审核暂存"), external_idle, "standard"),
+                        buttonNode(55, tr(lang, "Review unstaging", "审核取消暂存"), external_idle, "standard"),
                     };
-                    list_items[list_len] = inputNode(index_path_key, tr(lang, "Git file path relative to selected project", "相对于选中 Git 项目的文件路径"), external_idle);
+                    list_items[list_len] = inputNode(index_path_key, tr(lang, "Git relative path(s), comma-separated (1-32 files)", "相对于选中 Git 项目的路径（逗号分隔，1-32 个）"), external_idle);
                     list_len += 1;
                     list_items[list_len] = self.stackNode("settings.git-index.bar", true, 8, &idx_btns);
+                    list_len += 1;
+
+                    const commit_btns = [_]ui.Node{
+                        buttonNode(65, tr(lang, "Review local commit", "审核本地提交"), external_idle, "primary"),
+                        buttonNode(66, tr(lang, "Review amend HEAD", "审核修订 HEAD"), external_idle, "standard"),
+                    };
+                    list_items[list_len] = inputNode(commit_msg_key, tr(lang, "Local Git commit message (hooks disabled)", "本地 Git 提交说明（禁用钩子）"), external_idle);
+                    list_len += 1;
+                    list_items[list_len] = self.stackNode("settings.git-commit.bar", true, 8, &commit_btns);
                     list_len += 1;
                 }
             }
@@ -740,7 +792,7 @@ const Content = struct {
         page_len.* += 1;
     }
 
-    noinline fn buildRemoteReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildRemoteReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         // Inline transient review cards (bordered groups, only rendered when active).
         if (owner.remote_review) |*review| {
             const r_items = &self.scratch_items;
@@ -771,7 +823,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildLocalSummary(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildLocalSummary(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         if (owner.local_summary) |*review| {
             const value = &review.value;
             const c = value.changes;
@@ -802,7 +854,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildMetadataReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildMetadataReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, page_items: *[18]ui.Node, page_len: *usize) void {
         if (owner.metadata_review) |*review| {
             var m_items: [5]ui.Node = undefined;
             var m_len: usize = 0;
@@ -839,7 +891,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildClientReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildClientReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         if (owner.client_review) |*review| {
             var c_items: [6]ui.Node = undefined;
             var c_len: usize = 0;
@@ -865,7 +917,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildIndexReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildIndexReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         if (owner.index_review) |*review| {
             const plan = &review.plan;
             const i_btns = [_]ui.Node{
@@ -882,10 +934,76 @@ const Content = struct {
             };
             page_items[page_len.*] = self.groupNode("settings.git-index.card", tr(lang, "Git Index Review", "Git 索引写入审核"), &i_items);
             page_len.* += 1;
+        } else if (owner.batch_index_review) |review| {
+            const plan = &review.plan;
+            const summary = std.fmt.bufPrint(&self.batch_label, "{s} ({d})", .{
+                if (plan.scope.action == .stage) tr(lang, "Stage multiple files atomically to the local Git index", "原子批量暂存多个文件到本地 Git 索引") else tr(lang, "Restore multiple staged files to the reviewed HEAD entries", "原子批量取消暂存多个文件到已审核的 HEAD"),
+                plan.scope.paths.count,
+            }) catch "";
+            var used: usize = 0;
+            for (0..plan.scope.paths.count) |i| {
+                const path = plan.scope.paths.at(i);
+                const sep: []const u8 = if (i == 0) "" else ", ";
+                if (used + sep.len + path.len + 4 > self.batch_preview.len) {
+                    const tail = " ...";
+                    if (used + tail.len <= self.batch_preview.len) {
+                        @memcpy(self.batch_preview[used .. used + tail.len], tail);
+                        used += tail.len;
+                    }
+                    break;
+                }
+                @memcpy(self.batch_preview[used .. used + sep.len], sep);
+                used += sep.len;
+                @memcpy(self.batch_preview[used .. used + path.len], path);
+                used += path.len;
+            }
+            const i_btns = [_]ui.Node{
+                buttonNode(56, tr(lang, "Confirm this Git batch index update", "确认这一次 Git 批量索引写入"), idle, "primary"),
+                buttonNode(57, tr(lang, "Cancel index review", "取消索引审核"), idle, "standard"),
+            };
+            const i_items = [_]ui.Node{
+                textNode("settings.git-index.action", summary, null),
+                textNode("settings.git-index.root", plan.scope.root.slice(), "caption"),
+                textNode("settings.git-index.target", self.batch_preview[0..used], null),
+                textNode("settings.git-index.tool", plan.scope.tool.slice(), "caption"),
+                textNode("settings.git-index.head", &plan.evidence.head, "caption"),
+                self.stackNode("settings.git-index.actions", true, 8, &i_btns),
+            };
+            page_items[page_len.*] = self.groupNode("settings.git-index.card", tr(lang, "Git Batch Index Review", "Git 批量索引写入审核"), &i_items);
+            page_len.* += 1;
         }
     }
 
-    noinline fn buildGrantReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildCommitReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+        if (owner.commit_review) |review| {
+            const plan = &review.plan;
+            const meta = std.fmt.bufPrint(&self.commit_meta_label, "{s}: {s} @ {s}", .{
+                if (plan.scope.mode == .create) tr(lang, "Create commit on branch", "在分支上创建提交") else tr(lang, "Amend HEAD commit on branch", "修订分支的 HEAD 提交"),
+                plan.evidence.branch_ref.branchName(),
+                plan.evidence.head[0..12],
+            }) catch "";
+            const author = std.fmt.bufPrint(&self.commit_author_label, "{s} <{s}>", .{
+                plan.evidence.author.name.slice(),
+                plan.evidence.author.email.slice(),
+            }) catch "";
+            const c_btns = [_]ui.Node{
+                buttonNode(67, tr(lang, "Confirm local Git commit (hooks disabled)", "确认本地 Git 提交（禁用钩子）"), idle, "primary"),
+                buttonNode(68, tr(lang, "Cancel commit review", "取消提交审核"), idle, "standard"),
+            };
+            const c_items = [_]ui.Node{
+                textNode("settings.git-commit.action", meta, null),
+                textNode("settings.git-commit.root", plan.scope.root.slice(), "caption"),
+                textNode("settings.git-commit.author", author, "caption"),
+                textNode("settings.git-commit.summary", plan.scope.message.firstLine(), null),
+                textNode("settings.git-commit.tool", plan.scope.tool.slice(), "caption"),
+                self.stackNode("settings.git-commit.actions", true, 8, &c_btns),
+            };
+            page_items[page_len.*] = self.groupNode("settings.git-commit.card", tr(lang, "Local Git Commit Review", "本地 Git 提交审核"), &c_items);
+            page_len.* += 1;
+        }
+    }
+
+    noinline fn buildGrantReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         if (owner.grant_review) |*review| {
             const g_items = &self.scratch_items;
             var g_len: usize = 0;
@@ -920,7 +1038,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildProjectForm(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildProjectForm(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         // Project Bookmark Add/Edit Form card.
         const form_items = &self.scratch_items;
         var form_len: usize = 0;
@@ -974,7 +1092,7 @@ const Content = struct {
         page_len.* += 1;
     }
 
-    noinline fn buildTools(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildTools(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         const tool_rows = &self.scratch_items;
         var tr_len: usize = 0;
         tool_rows[tr_len] = textNode("settings.tools", tr(lang, "Review auto-detected paths before saving. Saving a path does not authorize it.", "自动检测到的路径会填入空白字段。请核对后保存，保存路径不会授予执行权限。"), "caption");
@@ -1028,7 +1146,7 @@ const Content = struct {
         page_len.* += 1;
     }
 
-    noinline fn buildGeneral(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[16]ui.Node, page_len: *usize) void {
+    noinline fn buildGeneral(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
         const locale_btns = [_]ui.Node{
             buttonNode(12, tr(lang, "System language (Auto)", "跟随系统 (Auto)"), idle and owner.stored.locale != .auto, if (owner.stored.locale == .auto) "primary" else "standard"),
             buttonNode(13, "English", idle and owner.stored.locale != .en, if (owner.stored.locale == .en) "primary" else "standard"),
@@ -1066,6 +1184,7 @@ const Content = struct {
         var page_len: usize = 0;
 
         self.states[13] = .{ .key = abi.view("settings.status"), .value = abi.view(owner.statusText()) };
+        self.states[14] = .{ .key = abi.view(commit_msg_key), .value = abi.view("") };
 
         // Top 3-tab navigation bar.
         const nav_buttons = &self.scratch_btns;
@@ -1111,6 +1230,7 @@ const Content = struct {
                 self.buildMetadataReview(owner, lang, page_items, &page_len);
                 self.buildClientReview(owner, lang, idle, page_items, &page_len);
                 self.buildIndexReview(owner, lang, idle, page_items, &page_len);
+                self.buildCommitReview(owner, lang, idle, page_items, &page_len);
                 self.buildGrantReview(owner, lang, idle, page_items, &page_len);
                 self.buildProjectForm(owner, lang, idle, page_items, &page_len);
             },
@@ -1187,7 +1307,12 @@ pub const Settings = struct {
     client_review: ?ClientReview = null,
     index_review: ?IndexReview = null,
     index_review_result: ?git_index.Plan = null,
+    batch_index_review: ?*BatchIndexReview = null,
+    batch_index_review_result: ?*git_index.BatchPlan = null,
     index_result: ?IndexResult = null,
+    commit_review: ?*CommitReview = null,
+    commit_review_result: ?*git_commit.Plan = null,
+    commit_result: ?IndexResult = null,
     remote_result: ?forge.Remotes = null,
     metadata_result: ?forge.Metadata = null,
     project_task: ?async_host.Task = null,
@@ -1704,6 +1829,7 @@ pub const Settings = struct {
         self.local_summary = null;
         self.client_review = null;
         self.index_review = null;
+        self.clearHeapReviews();
         if (!self.active) return;
         if (reply.*.status != abi.ok or reply.*.operation != operation) {
             self.status = .conflict;
@@ -2053,6 +2179,7 @@ pub const Settings = struct {
         self.remote_review = null;
         self.client_review = null;
         self.index_review = null;
+        self.clearHeapReviews();
         // The host validates retained selection against the replacement rows.
         // Clear it against the old table before paging/filtering/removal.
         try self.resetSelectionState();
@@ -2271,13 +2398,100 @@ pub const Settings = struct {
                 self.index_result = .applied;
                 diag.event("vcs-git-index-applied");
             },
+            .batch_index_review => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                const plan = allocator.create(git_index.BatchPlan) catch return @backingInt(async_host.TaskState.failed);
+                plan.* = git_index.observeBatchPlan(io.io(), request.request) catch |err| {
+                    allocator.destroy(plan);
+                    diag.status("vcs-git-batch-index-review", @intFromError(err));
+                    return @backingInt(async_host.TaskState.failed);
+                };
+                self.batch_index_review_result = plan;
+            },
+            .batch_index_apply => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                git_index.applyBatchPlan(allocator, io.io(), &request.plan, .{ .check = cancelled, .context = context.*.context }) catch |err| {
+                    self.index_result = switch (err) {
+                        error.IndexAppliedCleanupFailed => .cleanup_failed,
+                        error.Cancelled => .cancelled,
+                        else => .not_applied,
+                    };
+                    diag.status("vcs-git-batch-index-apply", @intFromError(err));
+                    return @backingInt(if (err == error.Cancelled) async_host.TaskState.cancelled else async_host.TaskState.failed);
+                };
+                self.index_result = .applied;
+                diag.event("vcs-git-batch-index-applied");
+            },
+            .commit_review => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                const plan = allocator.create(git_commit.Plan) catch return @backingInt(async_host.TaskState.failed);
+                plan.* = git_commit.observePlan(io.io(), &request.request) catch |err| {
+                    allocator.destroy(plan);
+                    diag.status("vcs-git-commit-review", @intFromError(err));
+                    return @backingInt(async_host.TaskState.failed);
+                };
+                self.commit_review_result = plan;
+            },
+            .commit_apply => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                _ = git_commit.applyPlan(allocator, io.io(), &request.plan, .{ .check = cancelled, .context = context.*.context }) catch |err| {
+                    self.commit_result = switch (err) {
+                        error.CommitAppliedCleanupFailed => .cleanup_failed,
+                        error.Cancelled => .cancelled,
+                        else => .not_applied,
+                    };
+                    diag.status("vcs-git-commit-apply", @intFromError(err));
+                    return @backingInt(if (err == error.Cancelled) async_host.TaskState.cancelled else async_host.TaskState.failed);
+                };
+                self.commit_result = .applied;
+                diag.event("vcs-git-commit-applied");
+            },
         }
         return @backingInt(async_host.TaskState.completed);
     }
 
+    fn clearHeapReviews(self: *Settings) void {
+        const allocator = std.heap.page_allocator;
+        if (self.batch_index_review) |ptr| {
+            allocator.destroy(ptr);
+            self.batch_index_review = null;
+        }
+        if (self.commit_review) |ptr| {
+            allocator.destroy(ptr);
+            self.commit_review = null;
+        }
+    }
+
+    fn clearHeapResults(self: *Settings) void {
+        const allocator = std.heap.page_allocator;
+        if (self.batch_index_review_result) |ptr| {
+            allocator.destroy(ptr);
+            self.batch_index_review_result = null;
+        }
+        if (self.commit_review_result) |ptr| {
+            allocator.destroy(ptr);
+            self.commit_review_result = null;
+        }
+    }
+
     fn startExternal(self: *Settings, job: ExternalJob) !void {
-        const task = if (self.browser) |*value| value else return error.Unavailable;
-        if (task.occupied()) return error.State;
+        const task = if (self.browser) |*value| value else {
+            job.deinitHeap();
+            return error.Unavailable;
+        };
+        if (task.occupied()) {
+            job.deinitHeap();
+            return error.State;
+        }
+        if (self.external_job) |old| old.deinitHeap();
         self.external_job = job;
         if (job != .website or !job.website.sidebar) self.sidebar_website = null;
         self.website_feedback = job == .website and !job.website.sidebar;
@@ -2287,6 +2501,8 @@ pub const Settings = struct {
         self.metadata_result = null;
         self.index_review_result = null;
         self.index_result = null;
+        self.commit_result = null;
+        self.clearHeapResults();
         const descriptor: async_host.Descriptor = .{
             .size = async_host.descriptor_v1_size,
             .title = abi.view("Explicit project integration"),
@@ -2295,6 +2511,7 @@ pub const Settings = struct {
             .user = self,
         };
         errdefer if (!task.occupied()) {
+            if (self.external_job) |old| old.deinitHeap();
             self.external_job = null;
         };
         try task.start(&descriptor);
@@ -2447,24 +2664,135 @@ pub const Settings = struct {
         };
     }
 
-    fn reviewIndex(self: *Settings, action: git_index.Action) !void {
+    noinline fn batchIndexPaths(self: *Settings, project: *const Project) !git_index.PathList {
+        if (comptime builtin.os.tag != .windows) return error.Unavailable;
+        if (project.kind) |kind| if (kind != .git) return error.Argument;
+        const buffer = try std.heap.page_allocator.alloc(u8, git_index.PathList.capacity + 1);
+        defer std.heap.page_allocator.free(buffer);
+        const raw_paths = try self.read(index_path_key, buffer);
+        return git_index.PathList.parse(raw_paths, contract.safeRelativePath);
+    }
+
+    noinline fn reviewIndex(self: *Settings, action: git_index.Action) !void {
         self.index_review = null;
+        if (self.batch_index_review) |ptr| {
+            std.heap.page_allocator.destroy(ptr);
+            self.batch_index_review = null;
+        }
         const project = try self.selected();
         const scope = Scope.from(project, self.stored.version);
-        try self.startExternal(.{ .index_review = .{ .scope = scope, .request = try self.indexScope(project, action) } });
+        const paths = try self.batchIndexPaths(project);
+        if (paths.count == 1) {
+            try self.startExternal(.{ .index_review = .{
+                .scope = scope,
+                .request = .{
+                    .root = project.root,
+                    .tool = self.stored.tools[0] orelse return error.Argument,
+                    .path = try identity.Path.init(paths.at(0)),
+                    .action = action,
+                    .generation = self.stored.version,
+                },
+            } });
+        } else {
+            const req = try std.heap.page_allocator.create(BatchIndexRequest);
+            req.* = .{
+                .scope = scope,
+                .request = .{
+                    .root = project.root,
+                    .tool = self.stored.tools[0] orelse {
+                        std.heap.page_allocator.destroy(req);
+                        return error.Argument;
+                    },
+                    .paths = paths,
+                    .action = action,
+                    .generation = self.stored.version,
+                },
+            };
+            try self.startExternal(.{ .batch_index_review = req });
+        }
         self.status = .index_preparing;
     }
 
-    fn confirmIndex(self: *Settings) !void {
-        const review = self.index_review orelse return error.State;
-        self.index_review = null;
+    noinline fn confirmIndex(self: *Settings) !void {
+        if (self.index_review) |review| {
+            self.index_review = null;
+            const project = try self.selected();
+            if (!review.scope.matches(project, self.stored.version)) return error.State;
+            const current = try self.indexScope(project, review.plan.scope.action);
+            var pending: ?git_index.Plan = review.plan;
+            const approved = try git_index.Plan.consume(&pending, &current);
+            try self.startExternal(.{ .index_apply = .{ .scope = review.scope, .plan = approved } });
+            self.status = .index_applying;
+            return;
+        }
+        const review = self.batch_index_review orelse return error.State;
+        self.batch_index_review = null;
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(review);
         const project = try self.selected();
         if (!review.scope.matches(project, self.stored.version)) return error.State;
-        const current = try self.indexScope(project, review.plan.scope.action);
-        var pending: ?git_index.Plan = review.plan;
-        const approved = try git_index.Plan.consume(&pending, &current);
-        try self.startExternal(.{ .index_apply = .{ .scope = review.scope, .plan = approved } });
+        const paths = try self.batchIndexPaths(project);
+        const tool = self.stored.tools[0] orelse return error.Argument;
+        const current: git_index.BatchPlan.Scope = .{
+            .root = project.root,
+            .tool = tool,
+            .paths = paths,
+            .action = review.plan.scope.action,
+            .generation = self.stored.version,
+        };
+        var pending: ?git_index.BatchPlan = review.plan;
+        review.plan = try git_index.BatchPlan.consume(&pending, &current);
+        transferred = true;
+        try self.startExternal(.{ .batch_index_apply = review });
         self.status = .index_applying;
+    }
+
+    noinline fn fillCommitScope(self: *Settings, project: *const Project, mode: git_commit.Mode, out: *git_commit.Plan.Scope) !void {
+        if (comptime builtin.os.tag != .windows) return error.Unavailable;
+        if (project.kind) |kind| if (kind != .git) return error.Argument;
+        const buffer = try std.heap.page_allocator.alloc(u8, git_commit.max_message_bytes + 1);
+        defer std.heap.page_allocator.free(buffer);
+        const raw_msg = try self.read(commit_msg_key, buffer);
+        const message = try git_commit.Message.init(raw_msg);
+        out.* = .{
+            .root = project.root,
+            .tool = self.stored.tools[0] orelse return error.Argument,
+            .mode = mode,
+            .message = message,
+            .generation = self.stored.version,
+        };
+    }
+
+    noinline fn reviewCommit(self: *Settings, mode: git_commit.Mode) !void {
+        if (self.commit_review) |ptr| {
+            std.heap.page_allocator.destroy(ptr);
+            self.commit_review = null;
+        }
+        const project = try self.selected();
+        const req = try std.heap.page_allocator.create(CommitRequest);
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(req);
+        req.scope = Scope.from(project, self.stored.version);
+        try self.fillCommitScope(project, mode, &req.request);
+        transferred = true;
+        try self.startExternal(.{ .commit_review = req });
+        self.status = .commit_preparing;
+    }
+
+    noinline fn confirmCommit(self: *Settings) !void {
+        const review = self.commit_review orelse return error.State;
+        self.commit_review = null;
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(review);
+        const project = try self.selected();
+        if (!review.scope.matches(project, self.stored.version)) return error.State;
+        const current = try std.heap.page_allocator.create(git_commit.Plan.Scope);
+        defer std.heap.page_allocator.destroy(current);
+        try self.fillCommitScope(project, review.plan.scope.mode, current);
+        if (!review.plan.scope.eql(current)) return error.CommitReviewChanged;
+        transferred = true;
+        try self.startExternal(.{ .commit_apply = review });
+        self.status = .commit_applying;
     }
 
     fn cancelExternal(self: *Settings) !void {
@@ -2480,19 +2808,31 @@ pub const Settings = struct {
         const state = (try task.pollReleasedTerminal()) orelse return;
         const job = self.external_job orelse return error.State;
         defer {
+            job.deinitHeap();
             self.external_job = null;
             self.external_discard = false;
             self.remote_result = null;
             self.metadata_result = null;
             self.index_review_result = null;
             self.index_result = null;
+            self.commit_result = null;
+            self.clearHeapResults();
         }
-        if (job == .index_apply) {
+        if (job == .index_apply or job == .batch_index_apply) {
             self.status = switch (self.index_result orelse if (state == .cancelled) IndexResult.cancelled else .not_applied) {
                 .applied => .index_applied,
                 .cleanup_failed => .index_cleanup_failed,
                 .not_applied => .index_not_applied,
                 .cancelled => .index_cancelled,
+            };
+            return;
+        }
+        if (job == .commit_apply) {
+            self.status = switch (self.commit_result orelse if (state == .cancelled) IndexResult.cancelled else .not_applied) {
+                .applied => .commit_applied,
+                .cleanup_failed => .commit_cleanup_failed,
+                .not_applied => .commit_not_applied,
+                .cancelled => .commit_cancelled,
             };
             return;
         }
@@ -2551,7 +2891,39 @@ pub const Settings = struct {
                 }
                 self.status = .index_not_applied;
             },
-            .index_apply => unreachable,
+            .batch_index_review => |req| {
+                if (state == .completed) {
+                    if (self.batch_index_review_result) |plan_ptr| {
+                        const review = std.heap.page_allocator.create(BatchIndexReview) catch {
+                            self.status = .index_not_applied;
+                            return;
+                        };
+                        review.* = .{ .scope = req.scope, .plan = plan_ptr.* };
+                        if (self.batch_index_review) |old| std.heap.page_allocator.destroy(old);
+                        self.batch_index_review = review;
+                        self.status = .index_review_ready;
+                        return;
+                    }
+                }
+                self.status = .index_not_applied;
+            },
+            .commit_review => |req| {
+                if (state == .completed) {
+                    if (self.commit_review_result) |plan_ptr| {
+                        const review = std.heap.page_allocator.create(CommitReview) catch {
+                            self.status = .commit_not_applied;
+                            return;
+                        };
+                        review.* = .{ .scope = req.scope, .plan = plan_ptr.* };
+                        if (self.commit_review) |old| std.heap.page_allocator.destroy(old);
+                        self.commit_review = review;
+                        self.status = .commit_review_ready;
+                        return;
+                    }
+                }
+                self.status = .commit_not_applied;
+            },
+            .index_apply, .batch_index_apply, .commit_apply => unreachable,
         }
     }
 
@@ -2671,6 +3043,10 @@ pub const Settings = struct {
                 56 => self.confirmIndex(),
                 57 => {
                     self.index_review = null;
+                    if (self.batch_index_review) |ptr| {
+                        std.heap.page_allocator.destroy(ptr);
+                        self.batch_index_review = null;
+                    }
                     self.status = .index_cancelled;
                 },
                 61 => self.clearSearch(),
@@ -2678,6 +3054,16 @@ pub const Settings = struct {
                     self.cycleKind();
                 },
                 63...64 => self.browse(tools.len + 1 + (index - 63)),
+                65 => self.reviewCommit(.create),
+                66 => self.reviewCommit(.amend),
+                67 => self.confirmCommit(),
+                68 => {
+                    if (self.commit_review) |ptr| {
+                        std.heap.page_allocator.destroy(ptr);
+                        self.commit_review = null;
+                    }
+                    self.status = .commit_cancelled;
+                },
                 else => return,
             };
             result catch |err| {
@@ -2762,6 +3148,7 @@ pub const Settings = struct {
         }
         if (pending_err) |err| return err;
         self.browser = null;
+        if (self.external_job) |job| job.deinitHeap();
         self.external_job = null;
         self.external_discard = false;
         self.remote_result = null;
@@ -2771,6 +3158,8 @@ pub const Settings = struct {
         self.local_summary = null;
         self.client_review = null;
         self.index_review = null;
+        self.clearHeapReviews();
+        self.clearHeapResults();
         self.project_task = null;
         self.checked_project = null;
         self.grant_job = null;
@@ -2799,6 +3188,7 @@ pub const Settings = struct {
         self.route.retire();
         if (self.browser) |*task| task.retireAtHostDestroy();
         self.browser = null;
+        if (self.external_job) |job| job.deinitHeap();
         self.external_job = null;
         self.external_discard = false;
         self.remote_result = null;
@@ -2808,6 +3198,8 @@ pub const Settings = struct {
         self.local_summary = null;
         self.client_review = null;
         self.index_review = null;
+        self.clearHeapReviews();
+        self.clearHeapResults();
         if (self.project_task) |*task| task.retireAtHostDestroy();
         self.project_task = null;
         self.checked_project = null;
@@ -2910,6 +3302,7 @@ const SettingsFixture = struct {
     fail_update: bool = false,
     input: []const u8,
     index_input: []const u8 = "",
+    commit_input: []const u8 = "",
 
     task_state: async_host.TaskState = .running,
     task_starts: usize = 0,
@@ -3020,7 +3413,8 @@ const SettingsFixture = struct {
 
     fn getState(user: ?*anyopaque, _: u64, key: abi.StringView, bytes: [*c]u8, capacity: u32, needed: [*c]u32) callconv(.c) abi.Status {
         const self: *SettingsFixture = @ptrCast(@alignCast(user orelse return abi.error_argument));
-        const input = if (std.mem.eql(u8, abi.slice(key) orelse "", index_path_key)) self.index_input else self.input;
+        const k = abi.slice(key) orelse "";
+        const input = if (std.mem.eql(u8, k, index_path_key)) self.index_input else if (std.mem.eql(u8, k, commit_msg_key)) self.commit_input else self.input;
         if (input.len >= capacity) return abi.error_argument;
         @memcpy(bytes[0..input.len], input);
         needed.* = @intCast(input.len);
@@ -3755,4 +4149,102 @@ test "side preview label IDs are deterministic, distinct per text, and skip empt
     try std.testing.expect(std.mem.startsWith(u8, id0, "vcs.preview.total."));
     try std.testing.expectEqualStrings(id0, id1);
     try std.testing.expect(!std.mem.eql(u8, id0, id2));
+}
+
+test "Git commit and batch index reviews consume on drift and retain published result after cancellation" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    const project = try Project.make("C:\\work\\repo", "");
+    var fixture: SettingsFixture = .{ .input = &project.key, .index_input = "a.txt, b.txt", .commit_input = "feat: commit v1" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .render_ok = true,
+        .page = 7,
+        .panel = .{ .id = 7, .table = .{ .context = &fixture, .update = &SettingsFixture.update, .get_state = &SettingsFixture.getState } },
+        .browser = try async_host.Task.init(fixture.taskTable()),
+    };
+    defer owner.retireAtHostDestroy();
+    owner.stored.projects[0] = project;
+    owner.stored.count = 1;
+    owner.stored.version = 5;
+    owner.stored.tools[0] = try identity.Path.init("C:\\tools\\git.exe");
+
+    // 1. Batch index review (2 paths) -> confirm -> cancel-after-applied keeps applied status.
+    try owner.reviewIndex(.stage);
+    try std.testing.expect(owner.external_job.? == .batch_index_review);
+    const batch_plan = try std.heap.page_allocator.create(git_index.BatchPlan);
+    batch_plan.* = .{ .scope = owner.external_job.?.batch_index_review.request, .evidence = std.mem.zeroes(git_index.BatchPlan.Evidence) };
+    owner.batch_index_review_result = batch_plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.index_review_ready, owner.status);
+    try std.testing.expect(owner.batch_index_review != null);
+    try owner.confirmIndex();
+    try std.testing.expect(owner.external_job.? == .batch_index_apply and owner.batch_index_review == null);
+    owner.index_result = .applied;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.index_applied, owner.status);
+
+    // 2. Commit review -> drift in message consumes and rejects confirm.
+    try owner.reviewCommit(.create);
+    try std.testing.expect(owner.external_job.? == .commit_review);
+    const commit_plan = try std.heap.page_allocator.create(git_commit.Plan);
+    commit_plan.* = .{ .scope = owner.external_job.?.commit_review.request, .evidence = .{
+        .tool = .{ .identity = @splat(1), .contents = @splat(2) },
+        .repository = @splat(3),
+        .metadata = @splat(4),
+        .config = .{ .identity = @splat(5), .contents = @splat(6) },
+        .branch_ref = try git_commit.RefPath.init("refs/heads/main"),
+        .head = @splat('a'),
+        .head_file = .{ .identity = @splat(7), .contents = @splat(8) },
+        .reference = .{ .identity = @splat(9), .contents = @splat(10) },
+        .index = .{ .identity = @splat(11), .contents = @splat(12) },
+        .author = try git_commit.Author.init("Pulse Dev", "dev@example.invalid"),
+    } };
+    owner.commit_review_result = commit_plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.commit_review_ready, owner.status);
+    try std.testing.expect(owner.commit_review != null);
+    owner.render();
+    try std.testing.expect(owner.render_ok);
+
+    fixture.commit_input = "changed message";
+    try std.testing.expectError(error.CommitReviewChanged, owner.confirmCommit());
+    try std.testing.expect(!owner.externalBusy() and owner.commit_review == null);
+
+    // 3. Amend review -> confirm -> cancel after commit applied keeps commit_applied.
+    fixture.commit_input = "feat: amended";
+    try owner.reviewCommit(.amend);
+    const amend_plan = try std.heap.page_allocator.create(git_commit.Plan);
+    amend_plan.* = .{ .scope = owner.external_job.?.commit_review.request, .evidence = .{
+        .tool = .{ .identity = @splat(1), .contents = @splat(2) },
+        .repository = @splat(3),
+        .metadata = @splat(4),
+        .config = .{ .identity = @splat(5), .contents = @splat(6) },
+        .branch_ref = try git_commit.RefPath.init("refs/heads/main"),
+        .head = @splat('b'),
+        .head_file = .{ .identity = @splat(7), .contents = @splat(8) },
+        .reference = .{ .identity = @splat(9), .contents = @splat(10) },
+        .index = .{ .identity = @splat(11), .contents = @splat(12) },
+        .author = try git_commit.Author.init("Pulse Dev", "dev@example.invalid"),
+    } };
+    owner.commit_review_result = amend_plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try owner.confirmCommit();
+    try std.testing.expect(owner.external_job.? == .commit_apply and owner.commit_review == null);
+    try owner.cancelExternal();
+    owner.commit_result = .applied;
+    fixture.task_state = .cancelled;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.commit_applied, owner.status);
+    try std.testing.expect(!owner.externalBusy());
 }

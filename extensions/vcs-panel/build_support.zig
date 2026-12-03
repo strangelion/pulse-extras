@@ -8,6 +8,7 @@ pub const test_sources = [_][]const u8{
     "shared/vcs/capabilities.zig",
     "shared/vcs/identity.zig",
     "shared/vcs/git_index_transaction.zig",
+    "shared/vcs/git_commit_transaction.zig",
     "shared/vcs/risk.zig",
     "shared/vcs/detect.zig",
     "shared/vcs/provider.zig",
