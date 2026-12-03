@@ -785,6 +785,12 @@ test "real Git commit and amend enforce safety guards, disable hooks, and verify
     defer allocator.free(subject2);
     try std.testing.expectEqualStrings("feat: stage v1 (amended)\n", subject2);
 
+    // The hostile hook has served its purpose: the reviewed create and amend
+    // both succeeded without running it. Remove it before ordinary fixture
+    // commits; Git for Windows treats this script as executable even when
+    // the POSIX executable bit is absent.
+    try repository.dir.deleteFile(io, ".git/hooks/pre-commit");
+
     // 4. Refuse detached HEAD.
     allocator.free(try fixtureGit(&env, base, &.{ "checkout", "-q", "--detach", "HEAD" }, true));
     try std.testing.expectError(
