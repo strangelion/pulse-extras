@@ -40,6 +40,16 @@ typedef struct {
     WCHAR weather_text[32];
     WCHAR lua_badge[32];
     WCHAR lua_detail[64];
+    uint32_t media_active,media_playing,media_art_valid,media_art_w,media_art_h,spectrum_phase;
+    uint64_t media_art_gen,media_pos_ms,media_dur_ms,media_seek_target_ms,media_updated_ms;
+    const uint8_t *media_art_bgra;
+    WCHAR media_title[64];
+    WCHAR media_artist[64];
+    float audio_peak;
+    float spectrum[5];
+    uint32_t hud_kind,hud_value,hud_aux,prev_ac_line,prev_bat_pct,power_init;
+    uint64_t hud_until_ms;
+    WCHAR hud_text[48];
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -390,6 +400,16 @@ int main(void) {
     SendMessageW(input.menu_window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(24,20));
     SendMessageW(input.menu_window,WM_LBUTTONUP,0,MAKELPARAM(24,20));
     CHECK(input.menu_window==NULL&&input_event==1);
+    /* GSMTC Now Playing card & Live HUD rendering */
+    input.visual.widget_media=1;
+    input.media_active=1;input.media_playing=1;input.media_pos_ms=45000;input.media_dur_ms=180000;
+    lstrcpynW(input.media_title,L"Test Track",64);
+    lstrcpynW(input.media_artist,L"Test Artist",64);
+    shelf_island_update(&input);
+    InvalidateRect(input.window,NULL,FALSE);UpdateWindow(input.window);
+    input.hud_kind=1;input.hud_value=64;input.hud_until_ms=shelf_now_ms()+1500;
+    InvalidateRect(input.window,NULL,FALSE);UpdateWindow(input.window);
+    input.hud_kind=0;input.media_active=0;input.media_playing=0;
     data=shelf_drag_data(source_path,sizeof(source_path)-1);CHECK(data);
     POINTL drop_point={0};DWORD effect=DROPEFFECT_COPY;
     CHECK(IDropTarget_Drop((IDropTarget *)input.target,&data->iface,0,drop_point,&effect)==S_OK);

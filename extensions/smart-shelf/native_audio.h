@@ -89,4 +89,42 @@ static inline int shelf_audio_toggle_mute(uint32_t *out_percent, uint32_t *out_m
     if (out_muted) *out_muted = muted ? 1u : 0u;
     return 1;
 }
+
+/* Minimal IAudioMeterInformation COM vtable (IID c02216f6-8c67-4b5b-9d00-d008e73e0064). */
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(void *);
+    ULONG (STDMETHODCALLTYPE *Release)(void *);
+    HRESULT (STDMETHODCALLTYPE *GetPeakValue)(void *, float *);
+} ShelfAudioMeterVtbl;
+typedef struct { const ShelfAudioMeterVtbl *lpVtbl; } ShelfAudioMeter;
+
+static inline int shelf_audio_peak(float *out_peak) {
+    if (!out_peak) return 0;
+    *out_peak = 0.0f;
+    static const GUID clsid_enum = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+    static const GUID iid_enum = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+    static const GUID iid_meter = {0xc02216f6, 0x8c67, 0x4b5b, {0x9d, 0x00, 0xd0, 0x08, 0xe7, 0x3e, 0x00, 0x64}};
+    IMMDeviceEnumerator *enumerator = NULL;
+    IMMDevice *device = NULL;
+    ShelfAudioMeter *meter = NULL;
+    int ok = 0;
+    if (FAILED(CoCreateInstance(&clsid_enum, NULL, CLSCTX_ALL, &iid_enum, (void **)&enumerator)) || !enumerator)
+        return 0;
+    if (SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device)) && device) {
+        if (SUCCEEDED(device->lpVtbl->Activate(device, &iid_meter, CLSCTX_ALL, NULL, (void **)&meter)) && meter) {
+            float peak = 0.0f;
+            if (SUCCEEDED(meter->lpVtbl->GetPeakValue(meter, &peak))) {
+                if (peak < 0.0f) peak = 0.0f;
+                if (peak > 1.0f) peak = 1.0f;
+                *out_peak = peak;
+                ok = 1;
+            }
+            meter->lpVtbl->Release(meter);
+        }
+        device->lpVtbl->Release(device);
+    }
+    enumerator->lpVtbl->Release(enumerator);
+    return ok;
+}
 #endif

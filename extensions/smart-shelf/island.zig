@@ -102,6 +102,31 @@ pub const Island = extern struct {
     weather_text: [32]u16 = @splat(0),
     lua_badge: [32]u16 = @splat(0),
     lua_detail: [64]u16 = @splat(0),
+    // Stage 1: Windows GSMTC Live Media + Audio Spectrum + Live System HUD
+    media_active: u32 = 0,
+    media_playing: u32 = 0,
+    media_art_valid: u32 = 0,
+    media_art_w: u32 = 0,
+    media_art_h: u32 = 0,
+    spectrum_phase: u32 = 0,
+    media_art_gen: u64 = 0,
+    media_pos_ms: u64 = 0,
+    media_dur_ms: u64 = 0,
+    media_seek_target_ms: u64 = 0,
+    media_updated_ms: u64 = 0,
+    media_art_bgra: ?[*]const u8 = null,
+    media_title: [64]u16 = @splat(0),
+    media_artist: [64]u16 = @splat(0),
+    audio_peak: f32 = 0,
+    spectrum: [5]f32 = @splat(0),
+    hud_kind: u32 = 0,
+    hud_value: u32 = 0,
+    hud_aux: u32 = 0,
+    prev_ac_line: u32 = 0,
+    prev_bat_pct: u32 = 0,
+    power_init: u32 = 0,
+    hud_until_ms: u64 = 0,
+    hud_text: [48]u16 = @splat(0),
 
     fn encodeUtf16(dest: []u16, text: []const u8) void {
         @memset(dest, 0);
@@ -144,6 +169,20 @@ pub const Island = extern struct {
         @memset(&self.lua_badge, 0);
         @memset(&self.lua_detail, 0);
         self.lua_active = 0;
+    }
+
+    pub fn clearMedia(self: *Island) void {
+        self.media_active = 0;
+        self.media_playing = 0;
+        self.media_art_valid = 0;
+        self.media_art_w = 0;
+        self.media_art_h = 0;
+        self.media_pos_ms = 0;
+        self.media_dur_ms = 0;
+        self.media_updated_ms = 0;
+        self.media_art_bgra = null;
+        @memset(&self.media_title, 0);
+        @memset(&self.media_artist, 0);
     }
 
     pub fn open(self: *Island) bool {

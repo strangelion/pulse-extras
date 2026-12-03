@@ -50,6 +50,16 @@ typedef struct {
     WCHAR weather_text[32];
     WCHAR lua_badge[32];
     WCHAR lua_detail[64];
+    uint32_t media_active,media_playing,media_art_valid,media_art_w,media_art_h,spectrum_phase;
+    uint64_t media_art_gen,media_pos_ms,media_dur_ms,media_seek_target_ms,media_updated_ms;
+    const uint8_t *media_art_bgra;
+    WCHAR media_title[64];
+    WCHAR media_artist[64];
+    float audio_peak;
+    float spectrum[5];
+    uint32_t hud_kind,hud_value,hud_aux,prev_ac_line,prev_bat_pct,power_init;
+    uint64_t hud_until_ms;
+    WCHAR hud_text[48];
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -57,26 +67,94 @@ typedef struct {
     Island *owner;
 } Target;
 _Static_assert(sizeof(View)==16 && offsetof(View,length)==8,"view ABI");
-static const UINT_PTR island_timer=91,liquid_timer=92,aux_timer=93,hover_timer=95;
+static const UINT_PTR island_timer=91,liquid_timer=92,aux_timer=93,hover_timer=95,spectrum_timer=96;
 #define LIQUID_INTERVAL_PROP L"PulseExtras.Render.LensInterval.v1"
 static void stop_liquid_timer(HWND w){RemovePropW(w,LIQUID_INTERVAL_PROP);KillTimer(w,liquid_timer);}
 static void arm_liquid_timer(HWND w,uint32_t ms){
     if((uintptr_t)GetPropW(w,LIQUID_INTERVAL_PROP)==ms)return;
     if(SetTimer(w,liquid_timer,ms,NULL))SetPropW(w,LIQUID_INTERVAL_PROP,(HANDLE)(uintptr_t)ms);
 }
-static int island_refresh_audio(Island *s){
+static void island_show_hud(Island *s,HWND w,uint32_t kind,uint32_t value,uint32_t aux,const WCHAR *label,uint32_t duration_ms){
+    if(!s||s->closing)return;
+    s->hud_kind=kind;
+    s->hud_value=value>100u?100u:value;
+    s->hud_aux=aux;
+    s->hud_until_ms=shelf_now_ms()+duration_ms;
+    if(label)lstrcpynW(s->hud_text,label,48);
+    else s->hud_text[0]=0;
+    if(w&&IsWindow(w)&&!s->fullscreen_hidden)InvalidateRect(w,NULL,FALSE);
+}
+static int island_refresh_audio(Island *s,HWND w,int emit_hud){
     if(!s->visual.widget_media)return 0;
     uint32_t pct=0,muted=0;
     uint32_t valid=(uint32_t)shelf_audio_query(&pct,&muted);
+    int had=s->volume_valid!=0;
     int changed=(valid!=s->volume_valid)||(valid&&(pct!=s->volume_percent||muted!=s->volume_muted));
     s->volume_valid=valid;
     if(valid){s->volume_percent=pct;s->volume_muted=muted;}
+    if(emit_hud&&had&&valid&&changed){
+        WCHAR buf[48]={0};
+        if(muted)lstrcpynW(buf,L"静音",48);
+        else swprintf(buf,48,L"音量 %u%%",pct);
+        island_show_hud(s,w,1u,muted?0u:pct,muted,buf,1800u);
+    }
     return changed;
 }
+static void island_refresh_power(Island *s,HWND w,int emit_hud){
+    SYSTEM_POWER_STATUS ps={0};
+    if(!GetSystemPowerStatus(&ps))return;
+    if(ps.BatteryFlag==128||ps.BatteryFlag==255)return;
+    uint32_t ac=(ps.ACLineStatus==1)?1u:0u;
+    uint32_t pct=(ps.BatteryLifePercent<=100)?(uint32_t)ps.BatteryLifePercent:100u;
+    if(!s->power_init){
+        s->prev_ac_line=ac;s->prev_bat_pct=pct;s->power_init=1;
+        return;
+    }
+    if(emit_hud){
+        if(ac!=s->prev_ac_line){
+            WCHAR buf[48]={0};
+            if(ac)swprintf(buf,48,L"已接通电源 %u%%",pct);
+            else swprintf(buf,48,L"使用电池 %u%%",pct);
+            island_show_hud(s,w,2u,pct,ac,buf,2200u);
+        }else if(!ac&&pct<=20u&&s->prev_bat_pct>20u){
+            WCHAR buf[48]={0};
+            swprintf(buf,48,L"电量偏低 %u%%",pct);
+            island_show_hud(s,w,2u,pct,0u,buf,2600u);
+        }
+    }
+    s->prev_ac_line=ac;s->prev_bat_pct=pct;
+}
+static void sync_spectrum_timer(Island *s,HWND w){
+    int want=(!s->closing&&!s->fullscreen_hidden&&s->visual.widget_media&&s->media_active&&s->media_playing&&shelf_visual_motion(s->visual));
+    if(want)(void)SetTimer(w,spectrum_timer,55u,NULL);
+    else {
+        KillTimer(w,spectrum_timer);
+        for(int i=0;i<5;i++)s->spectrum[i]*=0.2f;
+    }
+}
+static void island_step_spectrum(Island *s){
+    float peak=0.0f;
+    if(shelf_audio_peak(&peak))s->audio_peak=peak;
+    else s->audio_peak=s->media_playing?0.42f:0.0f;
+    float base=s->media_playing?(s->audio_peak>0.03f?s->audio_peak:0.22f):0.0f;
+    s->spectrum_phase=(s->spectrum_phase+1u)%360u;
+    static const float weights[5]={0.68f,0.95f,1.0f,0.88f,0.62f};
+    static const float shifts[5]={0.0f,1.25f,2.45f,3.80f,5.05f};
+    float t=(float)s->spectrum_phase*0.24f;
+    for(int i=0;i<5;i++){
+        float wave=0.58f+0.42f*sinf(t*(1.0f+0.13f*(float)i)+shifts[i]);
+        float target=base*weights[i]*wave;
+        if(s->media_playing&&target<0.14f)target=0.14f;
+        if(target>1.0f)target=1.0f;
+        s->spectrum[i]=s->spectrum[i]*0.48f+target*0.52f;
+    }
+}
 static void sync_aux_timer(Island *s,HWND w){
-    if(!s->closing&&(s->visual.widget_clock||s->visual.hide_fullscreen||s->visual.widget_timer||(s->expanded&&s->visual.widget_media)))
-        (void)SetTimer(w,aux_timer,1000u,NULL);
-    else KillTimer(w,aux_timer);
+    if(!s->closing&&(s->visual.widget_clock||s->visual.hide_fullscreen||s->visual.widget_timer||s->visual.widget_media)){
+        uint32_t ms=(!s->fullscreen_hidden&&s->visual.widget_media)?350u:1000u;
+        (void)SetTimer(w,aux_timer,ms,NULL);
+    }else KillTimer(w,aux_timer);
+    sync_spectrum_timer(s,w);
 }
 static void island_send_media_key(WORD vk){
     INPUT inputs[2]={0};
@@ -241,18 +319,22 @@ static int diameter(Island *s,HWND w,int width,int height) {
 typedef struct {
     RECT header,weather_btn,timer_btn;
     RECT prev_btn,item_box,next_btn,remove_btn;
+    RECT media_card,media_art,media_title,media_artist,media_spec;
+    RECT media_seek,media_time_l,media_time_r;
     RECT media[4];
     RECT lua_box;
     RECT actions[3];
-    int has_media,has_weather,has_timer,has_remove,has_lua;
+    int has_media,has_media_card,has_weather,has_timer,has_remove,has_lua;
 } IslandLayout;
 static int island_expanded_height_dip(const Island *s){
-    int h=s->visual.widget_media?176:142;
+    int h=142;
+    if(s->visual.widget_media)h=(s->media_active?240:178);
     if(s->lua_active)h+=36;
     return h;
 }
 static int island_compact_width_dip(const Island *s){
     int base=224;
+    if(s->visual.widget_media&&s->media_active&&s->media_playing)base=276;
     if(s->visual.widget_clock)base+=46;
     if(s->visual.widget_timer)base+=56;
     if(s->visual.widget_weather&&s->weather_text[0])base+=68;
@@ -292,8 +374,32 @@ static IslandLayout island_compute_layout(Island *s,HWND w,int width,int height,
     l.item_box=(RECT){l.prev_btn.right+gap,item_top,l.next_btn.left-gap,item_bot};
     int cur_y=r1+scaled(w,2)*q;
     l.has_media=(s->visual.widget_media!=0);
+    l.has_media_card=(s->visual.widget_media!=0&&s->media_active!=0);
+    if(l.has_media_card){
+        int card_h=vertical(s,w,60)*q;
+        l.media_card=(RECT){pad,cur_y,width-pad,cur_y+card_h};
+        int art_s=scaled(w,40)*q;
+        if(art_s>card_h-scaled(w,8)*q)art_s=card_h-scaled(w,8)*q;
+        int art_y=cur_y+(card_h-art_s)/2;
+        l.media_art=(RECT){pad+scaled(w,6)*q,art_y,pad+scaled(w,6)*q+art_s,art_y+art_s};
+        int spec_w=scaled(w,28)*q;
+        int tx0=l.media_art.right+scaled(w,8)*q;
+        int tx1=l.media_card.right-scaled(w,8)*q;
+        int top_h=vertical(s,w,20)*q;
+        int mid_h=vertical(s,w,16)*q;
+        l.media_title=(RECT){tx0,cur_y+scaled(w,4)*q,tx1-spec_w-scaled(w,4)*q,cur_y+scaled(w,4)*q+top_h};
+        l.media_spec=(RECT){tx1-spec_w,cur_y+scaled(w,6)*q,tx1,cur_y+scaled(w,4)*q+top_h};
+        l.media_artist=(RECT){tx0,l.media_title.bottom,tx1,l.media_title.bottom+mid_h};
+        int seek_top=l.media_artist.bottom+scaled(w,2)*q;
+        int seek_bot=l.media_card.bottom-scaled(w,3)*q;
+        int time_w=scaled(w,36)*q;
+        l.media_time_l=(RECT){tx0,seek_top,tx0+time_w,seek_bot};
+        l.media_time_r=(RECT){tx1-time_w,seek_top,tx1,seek_bot};
+        l.media_seek=(RECT){l.media_time_l.right+scaled(w,4)*q,seek_top,l.media_time_r.left-scaled(w,4)*q,seek_bot};
+        cur_y=l.media_card.bottom+scaled(w,5)*q;
+    }
     if(l.has_media){
-        int m_top=cur_y,m_bot=m_top+vertical(s,w,36)*q;
+        int m_top=cur_y,m_bot=m_top+vertical(s,w,34)*q;
         int avail=width-pad*2-gap*3;
         int mw=avail>0?avail/4:0;
         for(int i=0;i<4;i++){
@@ -323,7 +429,7 @@ enum {
     IBTN_NONE=0,IBTN_HEADER=1,IBTN_PREV=2,IBTN_NEXT=3,
     IBTN_MEDIA_PREV=4,IBTN_MEDIA_PLAY=5,IBTN_MEDIA_NEXT=6,IBTN_MEDIA_MUTE=7,
     IBTN_WHEEL=8,IBTN_SETTINGS=9,IBTN_CLOSE=10,IBTN_WEATHER=11,
-    IBTN_REMOVE=12,IBTN_TIMER=13,IBTN_LUA=14
+    IBTN_REMOVE=12,IBTN_TIMER=13,IBTN_LUA=14,IBTN_MEDIA_SEEK=15
 };
 static int pt_in(RECT r,int x,int y){return r.right>r.left&&r.bottom>r.top&&x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;}
 static uint32_t island_hit_btn(Island *s,HWND w,int x,int y){
@@ -338,6 +444,7 @@ static uint32_t island_hit_btn(Island *s,HWND w,int x,int y){
     if(s->shown_count>0&&pt_in(l.prev_btn,x,y))return IBTN_PREV;
     if(s->shown_count>0&&pt_in(l.next_btn,x,y))return IBTN_NEXT;
     if(l.has_remove&&pt_in(l.remove_btn,x,y))return IBTN_REMOVE;
+    if(l.has_media_card&&s->media_dur_ms>0&&pt_in(l.media_seek,x,y))return IBTN_MEDIA_SEEK;
     if(l.has_media){
         for(int i=0;i<4;i++)if(pt_in(l.media[i],x,y))return (uint32_t)(IBTN_MEDIA_PREV+i);
     }
@@ -422,6 +529,11 @@ static void island_text(PulseD2D *d,HDC dc,const WCHAR *text,RECT box,COLORREF c
     SetTextColor(dc,color);
     DrawTextW(dc,text,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
 }
+static void island_text_left(PulseD2D *d,HDC dc,const WCHAR *text,RECT box,COLORREF color) {
+    if(d){pulse_d2d_text_left(d,text,box,color);return;}
+    SetTextColor(dc,color);
+    DrawTextW(dc,text,-1,&box,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
 static void island_round(PulseD2D *d,HDC dc,RECT box,int diameter,COLORREF color,int stroke) {
     if(d){pulse_d2d_round(d,box,(float)diameter*.5f,color,(float)stroke);return;}
     HGDIOBJ shape=stroke?(HGDIOBJ)CreatePen(PS_SOLID,stroke,color):(HGDIOBJ)CreateSolidBrush(color);
@@ -430,6 +542,51 @@ static void island_round(PulseD2D *d,HDC dc,RECT box,int diameter,COLORREF color
     HGDIOBJ brush=SelectObject(dc,stroke?GetStockObject(NULL_BRUSH):shape);
     RoundRect(dc,box.left,box.top,box.right,box.bottom,diameter,diameter);
     SelectObject(dc,brush);SelectObject(dc,pen);DeleteObject(shape);
+}
+static uint64_t island_live_pos_ms(const Island *s,uint64_t now){
+    uint64_t pos=s->media_pos_ms;
+    if(s->media_playing&&s->media_updated_ms&&now>s->media_updated_ms){
+        pos+=(now-s->media_updated_ms);
+    }
+    if(s->media_dur_ms>0&&pos>s->media_dur_ms)pos=s->media_dur_ms;
+    return pos;
+}
+static void island_fmt_mmss(uint64_t ms,WCHAR *buf,size_t cap){
+    unsigned total=(unsigned)(ms/1000u);
+    unsigned mins=total/60u,secs=total%60u;
+    if(mins>99u)mins=99u;
+    swprintf(buf,cap,L"%02u:%02u",mins,secs);
+}
+static void island_draw_spectrum(PulseD2D *d,HDC dc,HWND w,int q,RECT box,const float bars[5],COLORREF color){
+    int bw=box.right-box.left,bh=box.bottom-box.top;
+    if(bw<10||bh<6)return;
+    int gap=scaled(w,2)*q;if(gap<1)gap=1;
+    int bar_w=(bw-gap*4)/5;if(bar_w<2)bar_w=2;
+    int start_x=box.left+(bw-(bar_w*5+gap*4))/2;
+    int mid_y=(box.top+box.bottom)/2;
+    for(int i=0;i<5;i++){
+        float lvl=bars[i];
+        if(lvl<0.12f)lvl=0.12f;
+        if(lvl>1.0f)lvl=1.0f;
+        int h=(int)((float)bh*lvl);
+        if(h<bar_w)h=bar_w;
+        int x0=start_x+i*(bar_w+gap);
+        RECT br={x0,mid_y-h/2,x0+bar_w,mid_y+(h+1)/2};
+        island_round(d,dc,br,bar_w,color,0);
+    }
+}
+static void island_draw_art(PulseD2D *d,HDC dc,HWND w,int q,const Island *s,RECT box,COLORREF bg,COLORREF accent,COLORREF ink,float alpha){
+    if(box.right<=box.left||box.bottom<=box.top)return;
+    float rad=(float)(scaled(w,8)*q);
+    if(d&&s->media_art_valid&&s->media_art_bgra&&s->media_art_w>0&&s->media_art_h>0){
+        if(pulse_d2d_draw_bgra(d,0,s->media_art_bgra,(int)s->media_art_w,(int)s->media_art_h,s->media_art_gen,box,rad,alpha)){
+            island_round(d,dc,box,(int)(rad*2.0f),shelf_blend(bg,accent,.42f),q);
+            return;
+        }
+    }
+    island_round(d,dc,box,(int)(rad*2.0f),shelf_blend(bg,accent,.30f*alpha),0);
+    if(d)pulse_d2d_icon(d,PULSE_ICON_MUSIC,box,shelf_blend(bg,ink,alpha),(float)q*1.4f);
+    else island_text(NULL,dc,L"♪",box,shelf_blend(bg,ink,alpha));
 }
 static void island_draw_pill(PulseD2D *d,HDC dc,HWND w,int q,RECT box,const WCHAR *label,COLORREF bg,COLORREF accent,COLORREF ink,float alpha,int active,int pressed,int high){
     if(box.bottom<=box.top||box.right<=box.left)return;
@@ -442,6 +599,35 @@ static void island_draw_pill(PulseD2D *d,HDC dc,HWND w,int q,RECT box,const WCHA
     island_round(d,dc,box,scaled(w,12)*q,fill,0);
     if(active||pressed)island_round(d,dc,box,scaled(w,12)*q,shelf_blend(bg,accent,.65f),q);
     island_text(d,dc,label,box,shelf_blend(bg,ink,alpha));
+}
+static void island_draw_pill_icon(PulseD2D *d,HDC dc,HWND w,int q,RECT box,int icon,const WCHAR *label,const WCHAR *fallback,COLORREF bg,COLORREF accent,COLORREF ink,float alpha,int active,int pressed,int high){
+    if(box.bottom<=box.top||box.right<=box.left)return;
+    if(high||!d){
+        island_draw_pill(d,dc,w,q,box,fallback?fallback:(label?label:L""),bg,accent,ink,alpha,active,pressed,high);
+        return;
+    }
+    float mix=pressed?.46f:active?.34f:.16f;
+    COLORREF fill=shelf_blend(bg,shelf_blend(bg,accent,mix),alpha);
+    island_round(d,dc,box,scaled(w,12)*q,fill,0);
+    if(active||pressed)island_round(d,dc,box,scaled(w,12)*q,shelf_blend(bg,accent,.65f),q);
+    COLORREF fg=shelf_blend(bg,ink,alpha);
+    int bh=box.bottom-box.top,bw=box.right-box.left;
+    int ic=scaled(w,15)*q;
+    if(ic>bh-scaled(w,6)*q)ic=bh-scaled(w,6)*q;
+    if(!label||!label[0]){
+        RECT ib={(box.left+box.right-ic)/2,(box.top+box.bottom-ic)/2,(box.left+box.right+ic)/2,(box.top+box.bottom+ic)/2};
+        pulse_d2d_icon(d,icon,ib,fg,(float)q*1.5f);
+    }else{
+        int pad=scaled(w,8)*q;
+        if(bw<ic+pad*2){
+            island_text(d,dc,label,box,fg);
+            return;
+        }
+        RECT ib={box.left+pad,(box.top+box.bottom-ic)/2,box.left+pad+ic,(box.top+box.bottom+ic)/2};
+        RECT tb={ib.right+scaled(w,4)*q,box.top,box.right-scaled(w,4)*q,box.bottom};
+        pulse_d2d_icon(d,icon,ib,fg,(float)q*1.45f);
+        island_text_left(d,dc,label,tb,fg);
+    }
 }
 static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseLiquid *liquid) {
     rc.right*=q;rc.bottom*=q;
@@ -521,41 +707,102 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
     if(s->visual.widget_timer){
         unsigned mins=(unsigned)(s->timer_seconds/60u),secs=(unsigned)(s->timer_seconds%60u);
         if(s->timer_seconds==0)swprintf(timer_buf,24,L"✓ 完成");
-        else if(s->expanded)swprintf(timer_buf,24,L"%ls %02u:%02u",s->timer_running?L"⏸":L"▶",mins,secs);
+        else if(s->expanded)swprintf(timer_buf,24,L"%02u:%02u",mins,secs);
         else swprintf(timer_buf,24,L"⏱ %02u:%02u",mins,secs);
     }
     COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):pulse_window_rgb(material.ink);
     COLORREF muted=high?GetSysColor(COLOR_WINDOWTEXT):shelf_blend(background,ink,.72f);
-    int text_clip=0;
-    COLORREF current_ink=ink;
-    if(!high&&s->count_track.active){
-        if(d){pulse_d2d_push_clip(d,top);text_clip=1;}
-        else {text_clip=SaveDC(dc);if(text_clip)IntersectClipRect(dc,top.left,top.top,top.right,top.bottom);}
-    }
-    if(text_clip){
-        float p=shelf_smoother(s->count_track.current);
-        RECT previous=top;previous.top-=(int)((scaled(w,8)*q)*p);previous.bottom=previous.top+l.header.bottom;
-        swprintf(text,160,L"%ls · %u 项",status,s->previous_count);
-        island_text(d,dc,text,previous,shelf_blend(background,ink,1.0f-p));
-        top.top+=(int)((scaled(w,8)*q)*(1.0f-p));top.bottom+=top.top;
-        current_ink=shelf_blend(background,ink,p);
-    }
-    if(s->recording){
-        swprintf(text,160,L"%ls",status);
+    int hud_live=(!s->expanded&&!s->recording&&!s->drag_active&&s->hud_kind!=0&&now<s->hud_until_ms);
+    int compact_media=(!s->expanded&&!hud_live&&!s->recording&&!s->drag_active&&!s->task_active&&s->visual.widget_media&&s->media_active&&s->media_playing);
+    if(hud_live){
+        int pad=scaled(w,12)*q;
+        int ic=scaled(w,16)*q;
+        int cy=(top.top+top.bottom)/2;
+        RECT ib={pad,cy-ic/2,pad+ic,cy+ic/2};
+        int icon_id=s->hud_kind==1u?(s->hud_aux?PULSE_ICON_MUTE:PULSE_ICON_VOLUME):
+                    s->hud_kind==2u?(s->hud_aux?PULSE_ICON_BOLT:PULSE_ICON_BATTERY):PULSE_ICON_TIMER;
+        COLORREF hud_col=(s->hud_kind==2u&&!s->hud_aux&&s->hud_value<=20u)?RGB(235,105,105):
+                         (s->hud_kind==2u&&s->hud_aux)?RGB(82,205,148):accent;
+        if(d)pulse_d2d_icon(d,icon_id,ib,high?ink:hud_col,(float)q*1.6f);
+        if(s->hud_kind==1u||s->hud_kind==2u){
+            int rw=scaled(w,52)*q;
+            RECT rtxt={rc.right-pad-rw,top.top,rc.right-pad,top.bottom};
+            WCHAR ptxt[24]={0};
+            if(s->hud_kind==1u&&s->hud_aux)lstrcpynW(ptxt,L"静音",24);
+            else swprintf(ptxt,24,L"%u%%",s->hud_value);
+            island_text(d,dc,ptxt,rtxt,ink);
+            int bar_x0=ib.right+scaled(w,10)*q,bar_x1=rtxt.left-scaled(w,8)*q;
+            int bar_h=scaled(w,6)*q;
+            if(bar_x1>bar_x0+scaled(w,12)*q){
+                RECT track={bar_x0,cy-bar_h/2,bar_x1,cy+bar_h/2};
+                island_round(d,dc,track,bar_h,high?GetSysColor(COLOR_BTNFACE):shelf_blend(background,ink,.18f),0);
+                int fw=(int)((float)(bar_x1-bar_x0)*((float)s->hud_value/100.0f));
+                if(fw>0){
+                    if(fw<bar_h)fw=bar_h;
+                    RECT fill={bar_x0,cy-bar_h/2,bar_x0+fw,cy+bar_h/2};
+                    island_round(d,dc,fill,bar_h,high?GetSysColor(COLOR_HIGHLIGHT):hud_col,0);
+                }
+            }
+        }else{
+            RECT lbox={ib.right+scaled(w,8)*q,top.top,rc.right-pad,top.bottom};
+            island_text_left(d,dc,s->hud_text[0]?s->hud_text:L"已完成",lbox,ink);
+        }
+    }else if(compact_media){
+        int pad=scaled(w,9)*q;
+        int art_s=scaled(w,24)*q;
+        if(art_s>top.bottom-top.top-scaled(w,8)*q)art_s=top.bottom-top.top-scaled(w,8)*q;
+        int ay=(top.top+top.bottom-art_s)/2;
+        RECT art={pad,ay,pad+art_s,ay+art_s};
+        island_draw_art(d,dc,w,q,s,art,background,accent,ink,1.0f);
+        int spec_w=scaled(w,26)*q,spec_h=scaled(w,14)*q;
+        int sy=(top.top+top.bottom-spec_h)/2;
+        RECT spec={rc.right-pad-spec_w,sy,rc.right-pad,sy+spec_h};
+        island_draw_spectrum(d,dc,w,q,spec,s->spectrum,high?ink:accent);
+        int text_r=spec.left-scaled(w,6)*q;
+        if(s->visual.widget_clock&&clock_buf[0]){
+            int cw=scaled(w,42)*q;
+            if(text_r-cw>art.right+scaled(w,60)*q){
+                RECT cbox={text_r-cw,top.top,text_r,top.bottom};
+                island_text(d,dc,clock_buf,cbox,muted);
+                text_r=cbox.left-scaled(w,4)*q;
+            }
+        }
+        RECT tbox={art.right+scaled(w,8)*q,top.top,text_r,top.bottom};
+        const WCHAR *mt=s->media_title[0]?s->media_title:L"正在播放";
+        island_text_left(d,dc,mt,tbox,ink);
     }else{
-        int pos=swprintf(text,160,L"%ls · %u 项",status,s->shown_count);
-        if(pos<0)pos=0;
-        if(s->visual.widget_clock&&pos<126)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",clock_buf);
-        if(!s->expanded&&s->visual.widget_timer&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",timer_buf);
-        if(!s->expanded&&s->visual.widget_weather&&s->weather_text[0]&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",s->weather_text);
-        if(!s->expanded&&s->lua_active&&s->lua_badge[0]&&pos<136)(void)swprintf(text+pos,(size_t)(160-pos),L"  ⚡%ls",s->lua_badge);
+        int text_clip=0;
+        COLORREF current_ink=ink;
+        if(!high&&s->count_track.active){
+            if(d){pulse_d2d_push_clip(d,top);text_clip=1;}
+            else {text_clip=SaveDC(dc);if(text_clip)IntersectClipRect(dc,top.left,top.top,top.right,top.bottom);}
+        }
+        if(text_clip){
+            float p=shelf_smoother(s->count_track.current);
+            RECT previous=top;previous.top-=(int)((scaled(w,8)*q)*p);previous.bottom=previous.top+l.header.bottom;
+            swprintf(text,160,L"%ls · %u 项",status,s->previous_count);
+            island_text(d,dc,text,previous,shelf_blend(background,ink,1.0f-p));
+            top.top+=(int)((scaled(w,8)*q)*(1.0f-p));top.bottom+=top.top;
+            current_ink=shelf_blend(background,ink,p);
+        }
+        if(s->recording){
+            swprintf(text,160,L"%ls",status);
+        }else{
+            int pos=swprintf(text,160,L"%ls · %u 项",status,s->shown_count);
+            if(pos<0)pos=0;
+            if(s->visual.widget_clock&&pos<126)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",clock_buf);
+            if(!s->expanded&&s->visual.widget_timer&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",timer_buf);
+            if(!s->expanded&&s->visual.widget_weather&&s->weather_text[0]&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",s->weather_text);
+            if(!s->expanded&&s->lua_active&&s->lua_badge[0]&&pos<136)(void)swprintf(text+pos,(size_t)(160-pos),L"  ⚡%ls",s->lua_badge);
+        }
+        island_text(d,dc,text,top,current_ink);
+        if(text_clip){if(d)pulse_d2d_pop_clip(d);else RestoreDC(dc,text_clip);}
     }
-    island_text(d,dc,text,top,current_ink);
-    if(text_clip){if(d)pulse_d2d_pop_clip(d);else RestoreDC(dc,text_clip);}
     if(s->expanded&&l.has_timer){
         float ta=shelf_smoother((s->expansion.current-.25f)/.55f);
         int active=(s->hover_btn==IBTN_TIMER)||(s->focus_part==8)||s->timer_running;
-        island_draw_pill(d,dc,w,q,l.timer_btn,timer_buf,background,accent,ink,ta,active,s->press_btn==IBTN_TIMER,high);
+        int ticon=s->timer_seconds==0?PULSE_ICON_TIMER:(s->timer_running?PULSE_ICON_PAUSE:PULSE_ICON_PLAY);
+        island_draw_pill_icon(d,dc,w,q,l.timer_btn,ticon,timer_buf,timer_buf,background,accent,ink,ta,active,s->press_btn==IBTN_TIMER,high);
     }
     if(s->expanded&&l.has_weather){
         float wa=shelf_smoother((s->expansion.current-.25f)/.55f);
@@ -598,9 +845,9 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         float item_a=shelf_smoother((s->expansion.current-.12f)/.62f);
         /* Row 1: Tray item switcher + drag-out preview card + inline remove */
         if(s->shown_count>0){
-            island_draw_pill(d,dc,w,q,l.prev_btn,L"◀",background,accent,ink,item_a,s->hover_btn==IBTN_PREV||s->focus_part==4,s->press_btn==IBTN_PREV,high);
-            island_draw_pill(d,dc,w,q,l.next_btn,L"▶",background,accent,ink,item_a,s->hover_btn==IBTN_NEXT||s->focus_part==5,s->press_btn==IBTN_NEXT,high);
-            if(l.has_remove)island_draw_pill(d,dc,w,q,l.remove_btn,L"✕",background,accent,ink,item_a,s->hover_btn==IBTN_REMOVE||s->focus_part==6,s->press_btn==IBTN_REMOVE,high);
+            island_draw_pill_icon(d,dc,w,q,l.prev_btn,PULSE_ICON_CHEV_L,NULL,L"◀",background,accent,ink,item_a,s->hover_btn==IBTN_PREV||s->focus_part==4,s->press_btn==IBTN_PREV,high);
+            island_draw_pill_icon(d,dc,w,q,l.next_btn,PULSE_ICON_CHEV_R,NULL,L"▶",background,accent,ink,item_a,s->hover_btn==IBTN_NEXT||s->focus_part==5,s->press_btn==IBTN_NEXT,high);
+            if(l.has_remove)island_draw_pill_icon(d,dc,w,q,l.remove_btn,PULSE_ICON_CLOSE,NULL,L"✕",background,accent,ink,item_a,s->hover_btn==IBTN_REMOVE||s->focus_part==6,s->press_btn==IBTN_REMOVE,high);
         }
         if(!high&&l.item_box.right>l.item_box.left&&l.item_box.bottom>l.item_box.top){
             island_round(d,dc,l.item_box,scaled(w,10)*q,shelf_blend(background,shelf_blend(background,ink,.07f),item_a),0);
@@ -617,30 +864,76 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
             swprintf(text,160,L"已选 %u 项 · 滚轮或 ◀ ▶ 切换",selected);
         }
         island_text(d,dc,text,l.item_box,high?ink:shelf_blend(background,s->shown_count?ink:muted,item_a));
-        /* Row 2: Opt-in Media Player & Real Volume Controls */
+        /* Row 2a: GSMTC Real Media Now Playing Card (Album Art + Track + Spectrum + Seek Bar) */
+        if(l.has_media_card&&rc.bottom>=l.media_card.bottom){
+            float ca=shelf_smoother((s->expansion.current-.28f)/.50f);
+            if(!high){
+                island_round(d,dc,l.media_card,scaled(w,12)*q,shelf_blend(background,shelf_blend(background,ink,.08f),ca),0);
+            }
+            island_draw_art(d,dc,w,q,s,l.media_art,background,accent,ink,ca);
+            const WCHAR *mt=s->media_title[0]?s->media_title:(s->media_playing?L"正在播放":L"已暂停");
+            const WCHAR *ma_txt=s->media_artist[0]?s->media_artist:(s->media_playing?L"系统媒体会话":L"点击播放继续");
+            island_text_left(d,dc,mt,l.media_title,high?ink:shelf_blend(background,ink,ca));
+            island_text_left(d,dc,ma_txt,l.media_artist,high?ink:shelf_blend(background,muted,ca));
+            island_draw_spectrum(d,dc,w,q,l.media_spec,s->spectrum,high?ink:shelf_blend(background,s->media_playing?accent:muted,ca));
+            uint64_t live_pos=island_live_pos_ms(s,now);
+            WCHAR tl[16]={0},tr[16]={0};
+            island_fmt_mmss(live_pos,tl,16);
+            island_fmt_mmss(s->media_dur_ms,tr,16);
+            island_text_left(d,dc,tl,l.media_time_l,high?ink:shelf_blend(background,muted,ca));
+            island_text(d,dc,tr,l.media_time_r,high?ink:shelf_blend(background,muted,ca));
+            int sw=l.media_seek.right-l.media_seek.left;
+            if(sw>scaled(w,12)*q){
+                int cy=(l.media_seek.top+l.media_seek.bottom)/2;
+                int th=scaled(w,4)*q;if(th<2)th=2;
+                RECT track={l.media_seek.left,cy-th/2,l.media_seek.right,cy+(th+1)/2};
+                island_round(d,dc,track,th,high?GetSysColor(COLOR_BTNFACE):shelf_blend(background,ink,.18f*ca),0);
+                float frac=s->media_dur_ms>0?(float)live_pos/(float)s->media_dur_ms:0.0f;
+                if(frac<0.0f)frac=0.0f;
+                if(frac>1.0f)frac=1.0f;
+                int fw=(int)((float)sw*frac);
+                if(fw>0){
+                    if(fw<th)fw=th;
+                    RECT fill={l.media_seek.left,cy-th/2,l.media_seek.left+fw,cy+(th+1)/2};
+                    island_round(d,dc,fill,th,high?GetSysColor(COLOR_HIGHLIGHT):shelf_blend(background,accent,ca),0);
+                }
+                if(s->media_dur_ms>0&&(s->hover_btn==IBTN_MEDIA_SEEK||s->press_btn==IBTN_MEDIA_SEEK)){
+                    int knob=scaled(w,9)*q;
+                    int kx=l.media_seek.left+fw;
+                    RECT kb={kx-knob/2,cy-knob/2,kx+(knob+1)/2,cy+(knob+1)/2};
+                    island_round(d,dc,kb,knob,high?ink:RGB(255,255,255),0);
+                }
+            }
+        }
+        /* Row 2b: Opt-in Media Player & Real Volume Controls (Crisp Vector Icons) */
         if(l.has_media&&rc.bottom>=l.media[0].bottom){
             float ma=shelf_smoother((s->expansion.current-.38f)/.48f);
-            WCHAR vol_buf[24]=L"🔇";
+            WCHAR vol_lbl[16]=L"静音";
+            WCHAR vol_fb[24]=L"🔇";
             if(s->volume_valid){
-                if(s->volume_muted)swprintf(vol_buf,24,L"🔇 静音");
-                else swprintf(vol_buf,24,L"🔊 %u%%",s->volume_percent);
+                if(s->volume_muted){lstrcpynW(vol_lbl,L"静音",16);lstrcpynW(vol_fb,L"🔇 静音",24);}
+                else {swprintf(vol_lbl,16,L"%u%%",s->volume_percent);swprintf(vol_fb,24,L"🔊 %u%%",s->volume_percent);}
             }
-            const WCHAR *mlabels[4]={L"⏮",L"⏯",L"⏭",vol_buf};
+            int play_icon=(s->media_active&&s->media_playing)?PULSE_ICON_PAUSE:PULSE_ICON_PLAY;
+            int vol_icon=(!s->volume_valid||s->volume_muted)?PULSE_ICON_MUTE:PULSE_ICON_VOLUME;
+            const int micons[4]={PULSE_ICON_PREV,play_icon,PULSE_ICON_NEXT,vol_icon};
+            const WCHAR *mlabels[4]={NULL,NULL,NULL,vol_lbl};
+            const WCHAR *mfb[4]={L"⏮",s->media_playing?L"⏸":L"▶",L"⏭",vol_fb};
             for(int i=0;i<4;i++){
                 uint32_t bid=(uint32_t)(IBTN_MEDIA_PREV+i);
                 int active=(s->hover_btn==bid)||(s->focus_part==(uint32_t)(9+i));
-                island_draw_pill(d,dc,w,q,l.media[i],mlabels[i],background,accent,ink,ma,active,s->press_btn==bid,high);
+                island_draw_pill_icon(d,dc,w,q,l.media[i],micons[i],mlabels[i],mfb[i],background,accent,ink,ma,active,s->press_btn==bid,high);
             }
         }
         /* Optional Row: Lua Extension Widget Pill */
         if(l.has_lua&&rc.bottom>=l.lua_box.bottom){
             float la=shelf_smoother((s->expansion.current-.48f)/.44f);
             WCHAR ltxt[96]={0};
-            if(s->lua_detail[0])swprintf(ltxt,96,L"⚡ %ls",s->lua_detail);
-            else if(s->lua_badge[0])swprintf(ltxt,96,L"⚡ %ls",s->lua_badge);
-            else lstrcpynW(ltxt,L"⚡ Lua 拓展挂件",96);
+            if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
+            else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
+            else lstrcpynW(ltxt,L"Lua 拓展挂件",96);
             int active=(s->hover_btn==IBTN_LUA)||(s->focus_part==13);
-            island_draw_pill(d,dc,w,q,l.lua_box,ltxt,background,accent,ink,la,active,s->press_btn==IBTN_LUA,high);
+            island_draw_pill_icon(d,dc,w,q,l.lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,la,active,s->press_btn==IBTN_LUA,high);
         }
         /* Primary Action Bar (Wheel / Settings / Close) */
         if(rc.bottom>=l.actions[0].bottom&&l.actions[0].bottom>l.actions[0].top) {
@@ -649,11 +942,13 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
                 RECT actions={l.actions[0].left,l.actions[0].top,l.actions[2].right,l.actions[2].bottom};
                 island_text(d,dc,s->focus_part==3?L"轮盘 | 设置 | [关闭]":s->focus_part==2?L"轮盘 | [设置] | 关闭":s->focus_part==1?L"[轮盘] | 设置 | 关闭":L"轮盘 | 设置 | 关闭",actions,ink);
             }else{
-                static const WCHAR *const alabels[3]={L"◎ 轮盘",L"⚙ 设置",L"✕ 关闭"};
+                static const int aicons[3]={PULSE_ICON_WHEEL,PULSE_ICON_GEAR,PULSE_ICON_CLOSE};
+                static const WCHAR *const alabels[3]={L"轮盘",L"设置",L"关闭"};
+                static const WCHAR *const afb[3]={L"◎ 轮盘",L"⚙ 设置",L"✕ 关闭"};
                 for(int n=0;n<3;n++){
                     uint32_t bid=(uint32_t)(IBTN_WHEEL+n);
                     int active=(s->hover_btn==bid)||(s->focus_part==(uint32_t)(n+1));
-                    island_draw_pill(d,dc,w,q,l.actions[n],alabels[n],background,accent,ink,a,active,s->press_btn==bid,high);
+                    island_draw_pill_icon(d,dc,w,q,l.actions[n],aicons[n],alabels[n],afb[n],background,accent,ink,a,active,s->press_btn==bid,high);
                 }
             }
         }
@@ -825,7 +1120,7 @@ static void invoke_event(Island *s,uint32_t code){
 }
 static void set_expanded(Island *s,HWND w,uint32_t expanded) {
     s->expanded=expanded?1u:0u;s->focus_part=0;s->hover_btn=IBTN_NONE;s->press_btn=IBTN_NONE;
-    if(s->expanded)(void)island_refresh_audio(s);
+    if(s->expanded)(void)island_refresh_audio(s,w,0);
     sync_aux_timer(s,w);
     shelf_retarget_mode(&s->expansion,s->expanded?1.0f:0.0f,shelf_now_ms(),shelf_duration(s->visual,s->visual.effect?320:210),shelf_visual_motion(s->visual),s->visual.effect!=0);
     schedule(s,w);
@@ -855,6 +1150,10 @@ static void island_switch_timer_mode(Island *s,HWND w){
 static void island_toggle_mute(Island *s,HWND w){
     if(shelf_audio_toggle_mute(&s->volume_percent,&s->volume_muted)){
         s->volume_valid=1;
+        WCHAR buf[48]={0};
+        if(s->volume_muted)lstrcpynW(buf,L"静音",48);
+        else swprintf(buf,48,L"音量 %u%%",s->volume_percent);
+        island_show_hud(s,w,1u,s->volume_muted?0u:s->volume_percent,s->volume_muted,buf,1800u);
         InvalidateRect(w,NULL,FALSE);
     }else{
         island_send_media_key(VK_VOLUME_MUTE);
@@ -896,9 +1195,22 @@ static void island_invoke_action(Island *s,HWND w,LONG action){
         case 6: if(s->shown_count>0)invoke_event(s,12); break;
         case 7: if(s->visual.widget_weather)invoke_event(s,11); break;
         case 8: if(s->visual.widget_timer)island_toggle_timer(s,w); break;
-        case 9: island_send_media_key(VK_MEDIA_PREV_TRACK);signal_feedback(s,2); break;
-        case 10: island_send_media_key(VK_MEDIA_PLAY_PAUSE);signal_feedback(s,2); break;
-        case 11: island_send_media_key(VK_MEDIA_NEXT_TRACK);signal_feedback(s,2); break;
+        case 9:
+            if(s->media_active)invoke_event(s,15);
+            else island_send_media_key(VK_MEDIA_PREV_TRACK);
+            signal_feedback(s,2); break;
+        case 10:
+            if(s->media_active){
+                s->media_playing=!s->media_playing;
+                s->media_updated_ms=shelf_now_ms();
+                sync_spectrum_timer(s,w);
+                invoke_event(s,16);
+            }else island_send_media_key(VK_MEDIA_PLAY_PAUSE);
+            signal_feedback(s,2); break;
+        case 11:
+            if(s->media_active)invoke_event(s,17);
+            else island_send_media_key(VK_MEDIA_NEXT_TRACK);
+            signal_feedback(s,2); break;
         case 12: island_toggle_mute(s,w); break;
         case 13: if(s->lua_active)invoke_event(s,13); break;
         default: break;
@@ -955,7 +1267,7 @@ static void begin_close(Island *s,HWND w) {
     /* Revoke input and OLE before a decorative exit; hard close stays immediate. */
     shelf_menu_close(&s->menu_window);
     s->closing=1;s->recording=0;s->drop_ready=0;s->task_active=0;s->drag_armed=0;s->hover_intent=0;
-    s->liquid_allowed=0;revoke_liquid(w);KillTimer(w,aux_timer);KillTimer(w,hover_timer);
+    s->liquid_allowed=0;revoke_liquid(w);KillTimer(w,aux_timer);KillTimer(w,hover_timer);KillTimer(w,spectrum_timer);
     if(GetCapture()==w)ReleaseCapture();
     RemovePropW(w,shelf_drag_prop);
     shelf_access_close(&s->access);
@@ -986,11 +1298,23 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             return HTCLIENT;
         case WM_PAINT:paint(s,w);return 0;
         case WM_ERASEBKGND:return 1;
+        case WM_POWERBROADCAST:
+            if(wp==PBT_APMPOWERSTATUSCHANGE&&!s->closing)island_refresh_power(s,w,1);
+            return TRUE;
         case WM_SHOWWINDOW:
             if(wp&&pulse_liquid_enabled(w))arm_liquid_timer(w,pulse_render_lens_interval_active(s->visual.lens_refresh,s->visual.render_quality,0,0,1));
             else {stop_liquid_timer(w);ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);}
             break;
         case WM_TIMER:
+            if(wp==spectrum_timer){
+                if(s->closing||s->fullscreen_hidden||!s->visual.widget_media||!s->media_active||!s->media_playing||!shelf_visual_motion(s->visual)){
+                    KillTimer(w,spectrum_timer);
+                }else{
+                    island_step_spectrum(s);
+                    InvalidateRect(w,NULL,FALSE);
+                }
+                return 0;
+            }
             if(wp==liquid_timer){
                 if(!s->closing&&pulse_liquid_admitted(w)){
                     uint64_t now=shelf_now_ms();
@@ -1018,31 +1342,45 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             }
             if(wp==aux_timer){
                 if(s->closing)return 0;
+                uint64_t now=shelf_now_ms();
                 int dirty=0;
                 if(s->visual.hide_fullscreen&&!s->recording&&!s->moving&&!s->dragging){
                     int fs=island_fullscreen_active(w);
-                    if(fs&&!s->fullscreen_hidden){s->fullscreen_hidden=1;ShowWindow(w,SW_HIDE);}
-                    else if(!fs&&s->fullscreen_hidden){s->fullscreen_hidden=0;ShowWindow(w,SW_SHOWNOACTIVATE);}
+                    if(fs&&!s->fullscreen_hidden){s->fullscreen_hidden=1;ShowWindow(w,SW_HIDE);sync_spectrum_timer(s,w);}
+                    else if(!fs&&s->fullscreen_hidden){s->fullscreen_hidden=0;ShowWindow(w,SW_SHOWNOACTIVATE);sync_spectrum_timer(s,w);}
                 }else if(s->fullscreen_hidden){
-                    s->fullscreen_hidden=0;ShowWindow(w,SW_SHOWNOACTIVATE);
+                    s->fullscreen_hidden=0;ShowWindow(w,SW_SHOWNOACTIVATE);sync_spectrum_timer(s,w);
                 }
-                if(s->visual.widget_timer&&s->timer_running){
+                static const WCHAR sec_prop[]=L"PulseExtras.Shelf.SecTick.v1";
+                uintptr_t prev_sec=(uintptr_t)GetPropW(w,sec_prop);
+                uintptr_t cur_sec=(uintptr_t)(now/1000u);
+                int one_sec=(prev_sec!=cur_sec);
+                if(one_sec)(void)SetPropW(w,sec_prop,(HANDLE)cur_sec);
+                if(one_sec&&s->visual.widget_timer&&s->timer_running){
                     if(s->timer_seconds>0){
                         --s->timer_seconds;
                         dirty=1;
                         if(s->timer_seconds==0){
                             s->timer_running=0;
+                            MessageBeep(MB_OK);
+                            island_show_hud(s,w,3u,100u,0u,L"✓ 专注计时已完成",2600u);
                             signal_feedback(s,2);
                         }
                     }else s->timer_running=0;
                 }
+                if(s->hud_kind!=0&&now>=s->hud_until_ms){
+                    s->hud_kind=0;
+                    dirty=1;
+                }
                 if(!s->fullscreen_hidden){
-                    if(s->visual.widget_clock){
+                    if(one_sec&&s->visual.widget_clock){
                         SYSTEMTIME st={0};GetLocalTime(&st);
                         uint32_t minute=(uint32_t)(st.wHour*60u+st.wMinute);
                         if(minute!=s->clock_minute)dirty=1;
                     }
-                    if(s->expanded&&s->visual.widget_media&&island_refresh_audio(s))dirty=1;
+                    if(s->visual.widget_media&&island_refresh_audio(s,w,1))dirty=1;
+                    if(one_sec&&s->expanded&&s->visual.widget_media&&s->media_active&&s->media_playing)dirty=1;
+                    if(one_sec)island_refresh_power(s,w,1);
                     if(dirty)InvalidateRect(w,NULL,FALSE);
                 }
                 return 0;
@@ -1171,6 +1509,10 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(s->visual.widget_media){
                 if(shelf_audio_step(delta>0?4:-4,&s->volume_percent,&s->volume_muted)){
                     s->volume_valid=1;
+                    WCHAR buf[48]={0};
+                    if(s->volume_muted)lstrcpynW(buf,L"静音",48);
+                    else swprintf(buf,48,L"音量 %u%%",s->volume_percent);
+                    island_show_hud(s,w,1u,s->volume_muted?0u:s->volume_percent,s->volume_muted,buf,1800u);
                     InvalidateRect(w,NULL,FALSE);
                 }else{
                     island_send_media_key(delta>0?VK_VOLUME_UP:VK_VOLUME_DOWN);
@@ -1197,6 +1539,25 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                     case IBTN_PREV: island_invoke_action(s,w,4); break;
                     case IBTN_NEXT: island_invoke_action(s,w,5); break;
                     case IBTN_REMOVE: island_invoke_action(s,w,6); break;
+                    case IBTN_MEDIA_SEEK: {
+                        RECT rc={0};
+                        if(s->media_active&&s->media_dur_ms>0&&GetClientRect(w,&rc)){
+                            IslandLayout l=island_compute_layout(s,w,rc.right,rc.bottom,1);
+                            int span=l.media_seek.right-l.media_seek.left;
+                            if(span>0){
+                                float frac=(float)(px-l.media_seek.left)/(float)span;
+                                if(frac<0.0f)frac=0.0f;
+                                if(frac>1.0f)frac=1.0f;
+                                uint64_t target=(uint64_t)((double)frac*(double)s->media_dur_ms+0.5);
+                                s->media_seek_target_ms=target;
+                                s->media_pos_ms=target;
+                                s->media_updated_ms=shelf_now_ms();
+                                invoke_event(s,18);
+                                InvalidateRect(w,NULL,FALSE);
+                            }
+                        }
+                        break;
+                    }
                     case IBTN_MEDIA_PREV: island_invoke_action(s,w,9); break;
                     case IBTN_MEDIA_PLAY: island_invoke_action(s,w,10); break;
                     case IBTN_MEDIA_NEXT: island_invoke_action(s,w,11); break;
@@ -1315,6 +1676,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             stop_liquid_timer(w);
             KillTimer(w,aux_timer);
             KillTimer(w,hover_timer);
+            KillTimer(w,spectrum_timer);
             shelf_cache_destroy(w);
             RemovePropW(w,PULSE_LIQUID_PROP);
             RemovePropW(w,PULSE_LIQUID_ERROR_PROP);
@@ -1322,6 +1684,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             RemovePropW(w,PULSE_BACKDROP_PROP);
             RemovePropW(w,presented_material_prop);
             RemovePropW(w,shelf_drag_prop);
+            RemovePropW(w,L"PulseExtras.Shelf.SecTick.v1");
             if(s->dragging)retain_module();
             shelf_access_close(&s->access);
             if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
@@ -1418,8 +1781,10 @@ int shelf_island_close(Island *s) {
     revoke_liquid(w);
     KillTimer(w,aux_timer);
     KillTimer(w,hover_timer);
+    KillTimer(w,spectrum_timer);
     shelf_stop_animation_timer(w,island_timer);
     RemovePropW(w,shelf_drag_prop);
+    RemovePropW(w,L"PulseExtras.Shelf.SecTick.v1");
     shelf_access_close(&s->access);
     if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
     if(s->raw_mouse_registered) {RAWINPUTDEVICE rid={0x01,0x02,RIDEV_REMOVE,NULL};(void)RegisterRawInputDevices(&rid,1,sizeof(rid));s->raw_mouse_registered=0;}
@@ -1443,8 +1808,10 @@ int shelf_island_open(Island *s) {
     s->layer_mode=0;s->layer_alpha=0;s->moving=0;s->region_diameter=0;s->resizing=0;
     s->hovered=0;s->hover_btn=IBTN_NONE;s->press_btn=IBTN_NONE;s->fullscreen_hidden=0;s->clock_minute=0xFFFFu;
     s->hover_pinned=0;s->hover_intent=0;s->raw_mouse_registered=0;s->last_move_ms=0;s->last_raw_trigger_ms=0;s->menu_window=NULL;
+    s->hud_kind=0;s->hud_until_ms=0;s->power_init=0;
     if(s->timer_seconds==0&&!s->timer_running)s->timer_seconds=s->timer_mode?300u:1500u;
-    (void)island_refresh_audio(s);
+    (void)island_refresh_audio(s,w,0);
+    island_refresh_power(s,w,0);
     s->shown_count=s->count;s->shown_selected=s->selected;s->previous_count=s->count;s->previous_selected=s->selected;
     shelf_snap(&s->hover_track,0.0f);shelf_snap(&s->drop_track,0.0f);shelf_snap(&s->count_track,1.0f);shelf_snap(&s->wheel_track,0.0f);
     shelf_snap(&s->feedback_track,0.0f);
