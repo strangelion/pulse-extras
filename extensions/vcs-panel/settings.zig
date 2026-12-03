@@ -21,6 +21,7 @@ const evidence = @import("vcs_windows_evidence");
 const forge = @import("forge.zig");
 const git_index = @import("vcs_git_index_transaction");
 const git_commit = @import("vcs_git_commit_transaction");
+const git_work = @import("vcs_git_workspace_transaction");
 
 const max_projects = 64;
 const page_size = 12;
@@ -29,7 +30,7 @@ const keys = [_][]const u8{ "tool.git", "tool.jj", "tool.svn", "tool.hg" };
 const names = [_][]const u8{ "Git", "Jujutsu", "Subversion", "Mercurial" };
 const tools = [_]cli.Tool{ .git, .jj, .svn, .hg };
 const fields = [_][]const u8{ "settings.git", "settings.jj", "settings.svn", "settings.hg" };
-const commands = [_][]const u8{ "vcs.settings.reload", "vcs.settings.save-git", "vcs.settings.save-jj", "vcs.settings.save-svn", "vcs.settings.browse-git", "vcs.settings.browse-jj", "vcs.settings.browse-svn", "vcs.projects.current", "vcs.projects.save", "vcs.projects.remove", "vcs.projects.website", "vcs.projects.check", "vcs.settings.locale-auto", "vcs.settings.locale-en", "vcs.settings.locale-zh", "vcs.projects.new", "vcs.projects.edit", "vcs.projects.update", "vcs.projects.favorite", "vcs.projects.search", "vcs.projects.prev", "vcs.projects.next", "vcs.projects.jump", "vcs.projects.browse", "vcs.projects.cancel-jump", "vcs.projects.cancel-identity", "vcs.projects.inspect-grants", "vcs.projects.revoke-git", "vcs.projects.revoke-jj", "vcs.projects.revoke-svn", "vcs.forge.issues", "vcs.forge.reviews", "vcs.forge.ci", "vcs.forge.releases", "vcs.forge.discover", "vcs.forge.remote.0", "vcs.forge.remote.1", "vcs.forge.remote.2", "vcs.forge.remote.3", "vcs.forge.remote.4", "vcs.forge.remote.5", "vcs.forge.metadata", "vcs.client.save-code", "vcs.client.save-svn", "vcs.client.review-code", "vcs.client.review-svn", "vcs.client.confirm", "vcs.client.cancel", "vcs.integration.cancel", "vcs.projects.local-summary", "vcs.projects.clear-summary", "vcs.settings.save-hg", "vcs.settings.browse-hg", "vcs.projects.revoke-hg", "vcs.git-index.review-stage", "vcs.git-index.review-unstage", "vcs.git-index.confirm", "vcs.git-index.cancel", "vcs.settings.tab-projects", "vcs.settings.tab-tools", "vcs.settings.tab-general", "vcs.projects.clear-search", "vcs.projects.cycle-kind", "vcs.client.browse-code", "vcs.client.browse-svn", "vcs.git-commit.review-create", "vcs.git-commit.review-amend", "vcs.git-commit.confirm", "vcs.git-commit.cancel" };
+const commands = [_][]const u8{ "vcs.settings.reload", "vcs.settings.save-git", "vcs.settings.save-jj", "vcs.settings.save-svn", "vcs.settings.browse-git", "vcs.settings.browse-jj", "vcs.settings.browse-svn", "vcs.projects.current", "vcs.projects.save", "vcs.projects.remove", "vcs.projects.website", "vcs.projects.check", "vcs.settings.locale-auto", "vcs.settings.locale-en", "vcs.settings.locale-zh", "vcs.projects.new", "vcs.projects.edit", "vcs.projects.update", "vcs.projects.favorite", "vcs.projects.search", "vcs.projects.prev", "vcs.projects.next", "vcs.projects.jump", "vcs.projects.browse", "vcs.projects.cancel-jump", "vcs.projects.cancel-identity", "vcs.projects.inspect-grants", "vcs.projects.revoke-git", "vcs.projects.revoke-jj", "vcs.projects.revoke-svn", "vcs.forge.issues", "vcs.forge.reviews", "vcs.forge.ci", "vcs.forge.releases", "vcs.forge.discover", "vcs.forge.remote.0", "vcs.forge.remote.1", "vcs.forge.remote.2", "vcs.forge.remote.3", "vcs.forge.remote.4", "vcs.forge.remote.5", "vcs.forge.metadata", "vcs.client.save-code", "vcs.client.save-svn", "vcs.client.review-code", "vcs.client.review-svn", "vcs.client.confirm", "vcs.client.cancel", "vcs.integration.cancel", "vcs.projects.local-summary", "vcs.projects.clear-summary", "vcs.settings.save-hg", "vcs.settings.browse-hg", "vcs.projects.revoke-hg", "vcs.git-index.review-stage", "vcs.git-index.review-unstage", "vcs.git-index.confirm", "vcs.git-index.cancel", "vcs.settings.tab-projects", "vcs.settings.tab-tools", "vcs.settings.tab-general", "vcs.projects.clear-search", "vcs.projects.cycle-kind", "vcs.client.browse-code", "vcs.client.browse-svn", "vcs.git-commit.review-create", "vcs.git-commit.review-amend", "vcs.git-commit.confirm", "vcs.git-commit.cancel", "vcs.git-work.branch-create", "vcs.git-work.branch-switch", "vcs.git-work.branch-delete", "vcs.git-work.stash-save", "vcs.git-work.stash-apply", "vcs.git-work.stash-pop", "vcs.git-work.discard-file", "vcs.git-work.confirm", "vcs.git-work.cancel" };
 const clients = [_]forge.Client{ .vscode, .tortoise_svn };
 const client_keys = [_][]const u8{ "client.vscode", "client.tortoise_svn" };
 const client_fields = [_][]const u8{ "settings.client.vscode", "settings.client.tortoise_svn" };
@@ -41,6 +42,7 @@ const tags_key = "settings.project.tags";
 const search_key = "settings.project.search";
 const index_path_key = "settings.git-index.path";
 const commit_msg_key = "settings.git-commit.message";
+const work_target_key = "settings.git-work.target";
 const project_prefix = "project.";
 const key_len = project_prefix.len + 32;
 
@@ -146,6 +148,13 @@ const Status = enum {
     commit_cleanup_failed,
     commit_not_applied,
     commit_cancelled,
+    work_preparing,
+    work_review_ready,
+    work_applying,
+    work_applied,
+    work_cleanup_failed,
+    work_not_applied,
+    work_cancelled,
 
     fn label(self: Status, lang: vcs_panel.Language) []const u8 {
         return switch (self) {
@@ -176,6 +185,13 @@ const Status = enum {
             .commit_cleanup_failed => tr(lang, "Local Git commit created. Temporary-file cleanup needs attention.", "本地 Git 提交已完成，临时文件清理需要检查。"),
             .commit_not_applied => tr(lang, "Local Git commit could not complete. Check staged changes, branch state and local [user] config.", "本地 Git 提交未完成。请检查暂存内容、分支状态及本地 [user] 配置。"),
             .commit_cancelled => tr(lang, "Cancelled before creating the local Git commit", "已取消本地 Git 提交"),
+            .work_preparing => tr(lang, "Checking local Git branch, HEAD and index before workspace review", "正在检查本地 Git 分支、HEAD 与索引"),
+            .work_review_ready => tr(lang, "Review the exact Git branch/stash/discard target before confirming", "确认前请核对 Git 分支、暂存栈或丢弃目标"),
+            .work_applying => tr(lang, "Running reviewed local Git branch/stash/discard operation; check the result", "正在执行已审核的 Git 分支/暂存栈/丢弃操作；请检查结果"),
+            .work_applied => tr(lang, "Local Git workspace operation completed. Refresh the VCS panel for updated status.", "本地 Git 操作已完成。刷新 VCS 面板可查看最新状态。"),
+            .work_cleanup_failed => tr(lang, "Local Git workspace operation completed. Temporary-file cleanup needs attention.", "本地 Git 操作已完成，临时文件清理需要检查。"),
+            .work_not_applied => tr(lang, "Local Git workspace operation could not complete. Verify clean worktree, target name/ref and branch state.", "本地 Git 操作未完成。请检查工作区是否干净、目标名称/引用及分支状态。"),
+            .work_cancelled => tr(lang, "Cancelled before running the local Git workspace operation", "已取消本地 Git 工作区操作"),
             .browser_opened => tr(lang, "Handed off to the browser; page load not verified", "已交给默认浏览器；不代表网页加载成功"),
             .website_select_project => tr(lang, "Select a project row before opening a repository page.", "请先在项目库中选中一行。"),
             .website_missing_remote => tr(lang, "This project has no saved remote. Detect local Git remotes or edit the project to add an address.", "此项目尚未保存远程地址。请检查本地 Git 远程，或编辑项目并填写地址。"),
@@ -490,6 +506,8 @@ const BatchIndexRequest = struct { scope: Scope, request: git_index.BatchPlan.Sc
 const BatchIndexReview = struct { scope: Scope, plan: git_index.BatchPlan };
 const CommitRequest = struct { scope: Scope, request: git_commit.Plan.Scope };
 const CommitReview = struct { scope: Scope, plan: git_commit.Plan };
+const WorkspaceRequest = struct { scope: Scope, request: git_work.Plan.Scope };
+const WorkspaceReview = struct { scope: Scope, plan: git_work.Plan };
 const IndexResult = enum { applied, cleanup_failed, not_applied, cancelled };
 const ExternalJob = union(enum) {
     website: struct { scope: Scope, page: forge.Page, sidebar: bool = false },
@@ -502,6 +520,8 @@ const ExternalJob = union(enum) {
     batch_index_apply: *BatchIndexReview,
     commit_review: *CommitRequest,
     commit_apply: *CommitReview,
+    work_review: *WorkspaceRequest,
+    work_apply: *WorkspaceReview,
 
     fn scope(self: *const ExternalJob) *const Scope {
         return switch (self.*) {
@@ -515,6 +535,8 @@ const ExternalJob = union(enum) {
             .batch_index_apply => |job| &job.scope,
             .commit_review => |job| &job.scope,
             .commit_apply => |job| &job.scope,
+            .work_review => |job| &job.scope,
+            .work_apply => |job| &job.scope,
         };
     }
 
@@ -525,6 +547,8 @@ const ExternalJob = union(enum) {
             .batch_index_apply => |ptr| allocator.destroy(ptr),
             .commit_review => |ptr| allocator.destroy(ptr),
             .commit_apply => |ptr| allocator.destroy(ptr),
+            .work_review => |ptr| allocator.destroy(ptr),
+            .work_apply => |ptr| allocator.destroy(ptr),
             else => {},
         }
     }
@@ -541,13 +565,13 @@ fn countLabel(buffer: []u8, value: u32, availability: contract.Availability) []c
 const Section = enum { projects, tools, general };
 
 const Content = struct {
-    pool: [288]ui.Node = undefined,
+    pool: [336]ui.Node = undefined,
     pool_len: usize = 0,
-    scratch_page: [18]ui.Node = undefined,
-    scratch_items: [20]ui.Node = undefined,
-    scratch_btns: [6]ui.Node = undefined,
+    scratch_page: [20]ui.Node = undefined,
+    scratch_items: [24]ui.Node = undefined,
+    scratch_btns: [8]ui.Node = undefined,
     root: ui.Node = undefined,
-    states: [15]ui.State = undefined,
+    states: [16]ui.State = undefined,
     vocabulary: [commands.len]abi.StringView = undefined,
     rows: [page_size]raw.PulseUiModelRow = undefined,
     cells: [page_size][8]abi.StringView = undefined,
@@ -565,6 +589,7 @@ const Content = struct {
     batch_preview: [384]u8 = undefined,
     commit_meta_label: [384]u8 = undefined,
     commit_author_label: [320]u8 = undefined,
+    work_meta_label: [384]u8 = undefined,
     client_command: [2 * identity.max_path_bytes + 128]u8 = undefined,
 
     fn allocNodes(self: *Content, slice: []const ui.Node) []const ui.Node {
@@ -634,7 +659,7 @@ const Content = struct {
         return node;
     }
 
-    noinline fn buildProjectList(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildProjectList(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         const visible = owner.visible();
         const list_items = &self.scratch_items;
         var list_len: usize = 0;
@@ -774,6 +799,24 @@ const Content = struct {
                     list_len += 1;
                     list_items[list_len] = self.stackNode("settings.git-commit.bar", true, 8, &commit_btns);
                     list_len += 1;
+
+                    const branch_btns = [_]ui.Node{
+                        buttonNode(69, tr(lang, "New branch", "新建分支"), external_idle, "standard"),
+                        buttonNode(70, tr(lang, "Switch branch", "切换分支"), external_idle, "standard"),
+                        buttonNode(71, tr(lang, "Safe delete (-d)", "安全删除分支 (-d)"), external_idle, "standard"),
+                    };
+                    const stash_btns = [_]ui.Node{
+                        buttonNode(72, tr(lang, "Stash save", "暂存修改 (Stash)"), external_idle, "standard"),
+                        buttonNode(73, tr(lang, "Stash apply", "应用 Stash"), external_idle, "standard"),
+                        buttonNode(74, tr(lang, "Stash pop", "弹出 Stash"), external_idle, "standard"),
+                        buttonNode(75, tr(lang, "Discard file…", "丢弃文件修改…"), external_idle, "danger"),
+                    };
+                    list_items[list_len] = inputNode(work_target_key, tr(lang, "Branch name / stash message or stash@{0} / tracked file path to discard", "分支名 / Stash 说明或 stash@{0} / 要丢弃的已跟踪文件路径"), external_idle);
+                    list_len += 1;
+                    list_items[list_len] = self.stackNode("settings.git-work.branch-bar", true, 8, &branch_btns);
+                    list_len += 1;
+                    list_items[list_len] = self.stackNode("settings.git-work.stash-bar", true, 8, &stash_btns);
+                    list_len += 1;
                 }
             }
 
@@ -792,7 +835,7 @@ const Content = struct {
         page_len.* += 1;
     }
 
-    noinline fn buildRemoteReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildRemoteReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         // Inline transient review cards (bordered groups, only rendered when active).
         if (owner.remote_review) |*review| {
             const r_items = &self.scratch_items;
@@ -823,7 +866,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildLocalSummary(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildLocalSummary(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         if (owner.local_summary) |*review| {
             const value = &review.value;
             const c = value.changes;
@@ -854,7 +897,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildMetadataReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildMetadataReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, page_items: *[20]ui.Node, page_len: *usize) void {
         if (owner.metadata_review) |*review| {
             var m_items: [5]ui.Node = undefined;
             var m_len: usize = 0;
@@ -891,7 +934,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildClientReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildClientReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         if (owner.client_review) |*review| {
             var c_items: [6]ui.Node = undefined;
             var c_len: usize = 0;
@@ -917,7 +960,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildIndexReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildIndexReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         if (owner.index_review) |*review| {
             const plan = &review.plan;
             const i_btns = [_]ui.Node{
@@ -974,7 +1017,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildCommitReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildCommitReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         if (owner.commit_review) |review| {
             const plan = &review.plan;
             const meta = std.fmt.bufPrint(&self.commit_meta_label, "{s}: {s} @ {s}", .{
@@ -1003,7 +1046,45 @@ const Content = struct {
         }
     }
 
-    noinline fn buildGrantReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildWorkspaceReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
+        if (owner.work_review) |review| {
+            const plan = &review.plan;
+            const action_label = switch (plan.scope.action) {
+                .branch_create => tr(lang, "Create and switch to new local branch", "新建并切换到本地分支"),
+                .branch_switch => tr(lang, "Switch to existing local branch (clean worktree required)", "切换到本地分支（需干净工作区）"),
+                .branch_delete_safe => tr(lang, "Safely delete merged local branch (-d)", "安全删除已合并本地分支 (-d)"),
+                .stash_save => tr(lang, "Save local tracked changes to a new stash entry", "将已跟踪修改保存到新的 Stash 条目"),
+                .stash_apply => tr(lang, "Apply stash entry (keeps stash)", "应用 Stash 条目（保留 Stash）"),
+                .stash_pop => tr(lang, "Pop stash entry (applies and drops stash)", "弹出 Stash 条目（应用并移除）"),
+                .discard_file => tr(lang, "DESTRUCTIVE: discard local edits to one tracked file from index", "破坏性操作：丢弃单个已跟踪文件的本地修改（不可撤销）"),
+            };
+            const meta = std.fmt.bufPrint(&self.work_meta_label, "{s} ({s} @ {s})", .{
+                action_label,
+                plan.evidence.branch_ref.branchName(),
+                plan.evidence.head[0..12],
+            }) catch action_label;
+            const confirm_kind: []const u8 = if (plan.scope.action.isDestructive()) "danger" else "primary";
+            const confirm_text = if (plan.scope.action.isDestructive())
+                tr(lang, "Confirm destructive file discard", "确认丢弃文件修改（不可撤销）")
+            else
+                tr(lang, "Confirm this local Git operation", "确认执行此本地 Git 操作");
+            const w_btns = [_]ui.Node{
+                buttonNode(76, confirm_text, idle, confirm_kind),
+                buttonNode(77, tr(lang, "Cancel operation review", "取消操作审核"), idle, "standard"),
+            };
+            const w_items = [_]ui.Node{
+                textNode("settings.git-work.action", meta, null),
+                textNode("settings.git-work.root", plan.scope.root.slice(), "caption"),
+                textNode("settings.git-work.target", if (plan.scope.target.len > 0) plan.scope.target.slice() else "(default message)", null),
+                textNode("settings.git-work.tool", plan.scope.tool.slice(), "caption"),
+                self.stackNode("settings.git-work.actions", true, 8, &w_btns),
+            };
+            page_items[page_len.*] = self.groupNode("settings.git-work.card", tr(lang, "Local Git Branch / Stash / Discard Review", "本地 Git 分支 / Stash / 丢弃审核"), &w_items);
+            page_len.* += 1;
+        }
+    }
+
+    noinline fn buildGrantReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         if (owner.grant_review) |*review| {
             const g_items = &self.scratch_items;
             var g_len: usize = 0;
@@ -1038,7 +1119,7 @@ const Content = struct {
         }
     }
 
-    noinline fn buildProjectForm(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildProjectForm(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         // Project Bookmark Add/Edit Form card.
         const form_items = &self.scratch_items;
         var form_len: usize = 0;
@@ -1092,7 +1173,7 @@ const Content = struct {
         page_len.* += 1;
     }
 
-    noinline fn buildTools(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildTools(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         const tool_rows = &self.scratch_items;
         var tr_len: usize = 0;
         tool_rows[tr_len] = textNode("settings.tools", tr(lang, "Review auto-detected paths before saving. Saving a path does not authorize it.", "自动检测到的路径会填入空白字段。请核对后保存，保存路径不会授予执行权限。"), "caption");
@@ -1146,7 +1227,7 @@ const Content = struct {
         page_len.* += 1;
     }
 
-    noinline fn buildGeneral(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[18]ui.Node, page_len: *usize) void {
+    noinline fn buildGeneral(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
         const locale_btns = [_]ui.Node{
             buttonNode(12, tr(lang, "System language (Auto)", "跟随系统 (Auto)"), idle and owner.stored.locale != .auto, if (owner.stored.locale == .auto) "primary" else "standard"),
             buttonNode(13, "English", idle and owner.stored.locale != .en, if (owner.stored.locale == .en) "primary" else "standard"),
@@ -1185,6 +1266,7 @@ const Content = struct {
 
         self.states[13] = .{ .key = abi.view("settings.status"), .value = abi.view(owner.statusText()) };
         self.states[14] = .{ .key = abi.view(commit_msg_key), .value = abi.view("") };
+        self.states[15] = .{ .key = abi.view(work_target_key), .value = abi.view("") };
 
         // Top 3-tab navigation bar.
         const nav_buttons = &self.scratch_btns;
@@ -1231,6 +1313,7 @@ const Content = struct {
                 self.buildClientReview(owner, lang, idle, page_items, &page_len);
                 self.buildIndexReview(owner, lang, idle, page_items, &page_len);
                 self.buildCommitReview(owner, lang, idle, page_items, &page_len);
+                self.buildWorkspaceReview(owner, lang, idle, page_items, &page_len);
                 self.buildGrantReview(owner, lang, idle, page_items, &page_len);
                 self.buildProjectForm(owner, lang, idle, page_items, &page_len);
             },
@@ -1313,6 +1396,9 @@ pub const Settings = struct {
     commit_review: ?*CommitReview = null,
     commit_review_result: ?*git_commit.Plan = null,
     commit_result: ?IndexResult = null,
+    work_review: ?*WorkspaceReview = null,
+    work_review_result: ?*git_work.Plan = null,
+    work_result: ?IndexResult = null,
     remote_result: ?forge.Remotes = null,
     metadata_result: ?forge.Metadata = null,
     project_task: ?async_host.Task = null,
@@ -2454,6 +2540,34 @@ pub const Settings = struct {
                 self.commit_result = .applied;
                 diag.event("vcs-git-commit-applied");
             },
+            .work_review => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                const plan = allocator.create(git_work.Plan) catch return @backingInt(async_host.TaskState.failed);
+                plan.* = git_work.observePlan(io.io(), &request.request) catch |err| {
+                    allocator.destroy(plan);
+                    diag.status("vcs-git-work-review", @intFromError(err));
+                    return @backingInt(async_host.TaskState.failed);
+                };
+                self.work_review_result = plan;
+            },
+            .work_apply => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                git_work.applyPlan(allocator, io.io(), &request.plan, .{ .check = cancelled, .context = context.*.context }) catch |err| {
+                    self.work_result = switch (err) {
+                        error.WorkspaceAppliedCleanupFailed => .cleanup_failed,
+                        error.Cancelled => .cancelled,
+                        else => .not_applied,
+                    };
+                    diag.status("vcs-git-work-apply", @intFromError(err));
+                    return @backingInt(if (err == error.Cancelled) async_host.TaskState.cancelled else async_host.TaskState.failed);
+                };
+                self.work_result = .applied;
+                diag.event("vcs-git-work-applied");
+            },
         }
         return @backingInt(async_host.TaskState.completed);
     }
@@ -2468,6 +2582,10 @@ pub const Settings = struct {
             allocator.destroy(ptr);
             self.commit_review = null;
         }
+        if (self.work_review) |ptr| {
+            allocator.destroy(ptr);
+            self.work_review = null;
+        }
     }
 
     fn clearHeapResults(self: *Settings) void {
@@ -2479,6 +2597,10 @@ pub const Settings = struct {
         if (self.commit_review_result) |ptr| {
             allocator.destroy(ptr);
             self.commit_review_result = null;
+        }
+        if (self.work_review_result) |ptr| {
+            allocator.destroy(ptr);
+            self.work_review_result = null;
         }
     }
 
@@ -2502,6 +2624,7 @@ pub const Settings = struct {
         self.index_review_result = null;
         self.index_result = null;
         self.commit_result = null;
+        self.work_result = null;
         self.clearHeapResults();
         const descriptor: async_host.Descriptor = .{
             .size = async_host.descriptor_v1_size,
@@ -2795,6 +2918,53 @@ pub const Settings = struct {
         self.status = .commit_applying;
     }
 
+    noinline fn fillWorkspaceScope(self: *Settings, project: *const Project, action: git_work.Action, out: *git_work.Plan.Scope) !void {
+        if (comptime builtin.os.tag != .windows) return error.Unavailable;
+        if (project.kind) |kind| if (kind != .git) return error.Argument;
+        var buffer: [git_work.max_target_bytes + 1]u8 = undefined;
+        const raw_target = try self.read(work_target_key, &buffer);
+        const target = try git_work.Target.init(action, raw_target);
+        out.* = .{
+            .root = project.root,
+            .tool = self.stored.tools[0] orelse return error.Argument,
+            .action = action,
+            .target = target,
+            .generation = self.stored.version,
+        };
+    }
+
+    noinline fn reviewWorkspace(self: *Settings, action: git_work.Action) !void {
+        if (self.work_review) |ptr| {
+            std.heap.page_allocator.destroy(ptr);
+            self.work_review = null;
+        }
+        const project = try self.selected();
+        const req = try std.heap.page_allocator.create(WorkspaceRequest);
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(req);
+        req.scope = Scope.from(project, self.stored.version);
+        try self.fillWorkspaceScope(project, action, &req.request);
+        transferred = true;
+        try self.startExternal(.{ .work_review = req });
+        self.status = .work_preparing;
+    }
+
+    noinline fn confirmWorkspace(self: *Settings) !void {
+        const review = self.work_review orelse return error.State;
+        self.work_review = null;
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(review);
+        const project = try self.selected();
+        if (!review.scope.matches(project, self.stored.version)) return error.State;
+        const current = try std.heap.page_allocator.create(git_work.Plan.Scope);
+        defer std.heap.page_allocator.destroy(current);
+        try self.fillWorkspaceScope(project, review.plan.scope.action, current);
+        if (!review.plan.scope.eql(current)) return error.WorkspaceReviewChanged;
+        transferred = true;
+        try self.startExternal(.{ .work_apply = review });
+        self.status = .work_applying;
+    }
+
     fn cancelExternal(self: *Settings) !void {
         const task = if (self.browser) |*value| value else return error.Unavailable;
         if (!task.occupied() or self.external_discard) return error.State;
@@ -2816,6 +2986,7 @@ pub const Settings = struct {
             self.index_review_result = null;
             self.index_result = null;
             self.commit_result = null;
+            self.work_result = null;
             self.clearHeapResults();
         }
         if (job == .index_apply or job == .batch_index_apply) {
@@ -2833,6 +3004,15 @@ pub const Settings = struct {
                 .cleanup_failed => .commit_cleanup_failed,
                 .not_applied => .commit_not_applied,
                 .cancelled => .commit_cancelled,
+            };
+            return;
+        }
+        if (job == .work_apply) {
+            self.status = switch (self.work_result orelse if (state == .cancelled) IndexResult.cancelled else .not_applied) {
+                .applied => .work_applied,
+                .cleanup_failed => .work_cleanup_failed,
+                .not_applied => .work_not_applied,
+                .cancelled => .work_cancelled,
             };
             return;
         }
@@ -2923,7 +3103,23 @@ pub const Settings = struct {
                 }
                 self.status = .commit_not_applied;
             },
-            .index_apply, .batch_index_apply, .commit_apply => unreachable,
+            .work_review => |req| {
+                if (state == .completed) {
+                    if (self.work_review_result) |plan_ptr| {
+                        const review = std.heap.page_allocator.create(WorkspaceReview) catch {
+                            self.status = .work_not_applied;
+                            return;
+                        };
+                        review.* = .{ .scope = req.scope, .plan = plan_ptr.* };
+                        if (self.work_review) |old| std.heap.page_allocator.destroy(old);
+                        self.work_review = review;
+                        self.status = .work_review_ready;
+                        return;
+                    }
+                }
+                self.status = .work_not_applied;
+            },
+            .index_apply, .batch_index_apply, .commit_apply, .work_apply => unreachable,
         }
     }
 
@@ -3063,6 +3259,21 @@ pub const Settings = struct {
                         self.commit_review = null;
                     }
                     self.status = .commit_cancelled;
+                },
+                69 => self.reviewWorkspace(.branch_create),
+                70 => self.reviewWorkspace(.branch_switch),
+                71 => self.reviewWorkspace(.branch_delete_safe),
+                72 => self.reviewWorkspace(.stash_save),
+                73 => self.reviewWorkspace(.stash_apply),
+                74 => self.reviewWorkspace(.stash_pop),
+                75 => self.reviewWorkspace(.discard_file),
+                76 => self.confirmWorkspace(),
+                77 => {
+                    if (self.work_review) |ptr| {
+                        std.heap.page_allocator.destroy(ptr);
+                        self.work_review = null;
+                    }
+                    self.status = .work_cancelled;
                 },
                 else => return,
             };
@@ -3303,6 +3514,7 @@ const SettingsFixture = struct {
     input: []const u8,
     index_input: []const u8 = "",
     commit_input: []const u8 = "",
+    work_input: []const u8 = "",
 
     task_state: async_host.TaskState = .running,
     task_starts: usize = 0,
@@ -3414,7 +3626,7 @@ const SettingsFixture = struct {
     fn getState(user: ?*anyopaque, _: u64, key: abi.StringView, bytes: [*c]u8, capacity: u32, needed: [*c]u32) callconv(.c) abi.Status {
         const self: *SettingsFixture = @ptrCast(@alignCast(user orelse return abi.error_argument));
         const k = abi.slice(key) orelse "";
-        const input = if (std.mem.eql(u8, k, index_path_key)) self.index_input else if (std.mem.eql(u8, k, commit_msg_key)) self.commit_input else self.input;
+        const input = if (std.mem.eql(u8, k, index_path_key)) self.index_input else if (std.mem.eql(u8, k, commit_msg_key)) self.commit_input else if (std.mem.eql(u8, k, work_target_key)) self.work_input else self.input;
         if (input.len >= capacity) return abi.error_argument;
         @memcpy(bytes[0..input.len], input);
         needed.* = @intCast(input.len);
@@ -4247,4 +4459,87 @@ test "Git commit and batch index reviews consume on drift and retain published r
     try owner.pollBrowser();
     try std.testing.expectEqual(Status.commit_applied, owner.status);
     try std.testing.expect(!owner.externalBusy());
+}
+
+test "Git branch, stash, and opt-in discard reviews consume on drift and retain published result" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    const project = try Project.make("C:\\work\\repo", "");
+    var fixture: SettingsFixture = .{ .input = &project.key, .work_input = "feature/demo" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .render_ok = true,
+        .page = 7,
+        .panel = .{ .id = 7, .table = .{ .context = &fixture, .update = &SettingsFixture.update, .get_state = &SettingsFixture.getState } },
+        .browser = try async_host.Task.init(fixture.taskTable()),
+    };
+    defer owner.retireAtHostDestroy();
+    owner.stored.projects[0] = project;
+    owner.stored.count = 1;
+    owner.stored.version = 6;
+    owner.stored.tools[0] = try identity.Path.init("C:\\tools\\git.exe");
+
+    // 1. Branch create review -> target drift rejects & consumes.
+    try owner.reviewWorkspace(.branch_create);
+    try std.testing.expect(owner.external_job.? == .work_review);
+    const branch_plan = try std.heap.page_allocator.create(git_work.Plan);
+    branch_plan.* = .{ .scope = owner.external_job.?.work_review.request, .evidence = .{
+        .tool = .{ .identity = @splat(1), .contents = @splat(2) },
+        .repository = @splat(3),
+        .metadata = @splat(4),
+        .config = .{ .identity = @splat(5), .contents = @splat(6) },
+        .branch_ref = try git_commit.RefPath.init("refs/heads/main"),
+        .head = @splat('c'),
+        .head_file = .{ .identity = @splat(7), .contents = @splat(8) },
+        .reference = .{ .identity = @splat(9), .contents = @splat(10) },
+        .index = .{ .identity = @splat(11), .contents = @splat(12) },
+        .author = null,
+        .discard_file = null,
+    } };
+    owner.work_review_result = branch_plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.work_review_ready, owner.status);
+    owner.render();
+    try std.testing.expect(owner.render_ok);
+
+    fixture.work_input = "feature/other";
+    try std.testing.expectError(error.WorkspaceReviewChanged, owner.confirmWorkspace());
+    try std.testing.expect(!owner.externalBusy() and owner.work_review == null);
+
+    // 2. Opt-in destructive discard review -> confirm -> retains applied status after cancellation.
+    fixture.work_input = "src/app.zig";
+    try owner.reviewWorkspace(.discard_file);
+    const discard_plan = try std.heap.page_allocator.create(git_work.Plan);
+    discard_plan.* = .{ .scope = owner.external_job.?.work_review.request, .evidence = .{
+        .tool = .{ .identity = @splat(1), .contents = @splat(2) },
+        .repository = @splat(3),
+        .metadata = @splat(4),
+        .config = .{ .identity = @splat(5), .contents = @splat(6) },
+        .branch_ref = try git_commit.RefPath.init("refs/heads/main"),
+        .head = @splat('d'),
+        .head_file = .{ .identity = @splat(7), .contents = @splat(8) },
+        .reference = .{ .identity = @splat(9), .contents = @splat(10) },
+        .index = .{ .identity = @splat(11), .contents = @splat(12) },
+        .author = null,
+        .discard_file = .{ .identity = @splat(13), .contents = @splat(14) },
+    } };
+    owner.work_review_result = discard_plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    owner.render();
+    try std.testing.expect(owner.render_ok);
+    try owner.confirmWorkspace();
+    try std.testing.expect(owner.external_job.? == .work_apply and owner.work_review == null);
+    try owner.cancelExternal();
+    owner.work_result = .applied;
+    fixture.task_state = .cancelled;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.work_applied, owner.status);
 }
