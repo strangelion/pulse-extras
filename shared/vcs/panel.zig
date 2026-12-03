@@ -17,6 +17,7 @@ const detect = @import("vcs_detect");
 
 pub const Phase = enum { empty, queued, refreshing, ready, failed, cancelled, stopped };
 pub const Language = enum { en, zh };
+pub const WorkbenchTab = enum { changes, history, refs };
 pub const command_refresh = "vcs.refresh";
 pub const command_cancel = "vcs.cancel";
 pub const command_check = "vcs.check";
@@ -38,19 +39,27 @@ pub const command_file_filter = "vcs.files.search";
 pub const command_file_clear = "vcs.files.clear";
 pub const command_file_prev = "vcs.files.prev";
 pub const command_file_next = "vcs.files.next";
+pub const command_scope_all = "vcs.files.scope-all";
+pub const command_scope_staged = "vcs.files.scope-staged";
+pub const command_scope_unstaged = "vcs.files.scope-unstaged";
+pub const command_tab_changes = "vcs.tab.changes";
+pub const command_tab_history = "vcs.tab.history";
+pub const command_tab_refs = "vcs.tab.refs";
 
 pub const state_detail_path = "vcs.detail.path";
 pub const state_detail_revision = "vcs.detail.revision";
 pub const state_history_offset = "vcs.detail.offset";
 pub const detail_kinds = [_]contract.DetailKind{ .history, .file_history, .revision_info, .working_diff, .staged_diff, .revision_diff, .content, .refs, .workspaces, .operations, .local_info, .properties };
 pub const detail_actions = [_][]const u8{ "vcs.detail.history", "vcs.detail.file-history", "vcs.detail.revision-info", "vcs.detail.working-diff", "vcs.detail.staged-diff", "vcs.detail.revision-diff", "vcs.detail.content", "vcs.detail.refs", "vcs.detail.workspaces", "vcs.detail.operations", "vcs.detail.local-info", "vcs.detail.properties" };
-pub const pick_actions = [_][]const u8{ "vcs.pick.0", "vcs.pick.1", "vcs.pick.2", "vcs.pick.3", "vcs.pick.4", "vcs.pick.5", "vcs.pick.6", "vcs.pick.7" };
-pub const revision_pick_actions = [_][]const u8{ "vcs.rev.0", "vcs.rev.1", "vcs.rev.2", "vcs.rev.3", "vcs.rev.4", "vcs.rev.5", "vcs.rev.6", "vcs.rev.7" };
+pub const pick_actions = [_][]const u8{ "vcs.pick.0", "vcs.pick.1", "vcs.pick.2", "vcs.pick.3", "vcs.pick.4", "vcs.pick.5", "vcs.pick.6", "vcs.pick.7", "vcs.pick.8", "vcs.pick.9", "vcs.pick.10", "vcs.pick.11" };
+pub const revision_pick_actions = [_][]const u8{ "vcs.rev.0", "vcs.rev.1", "vcs.rev.2", "vcs.rev.3", "vcs.rev.4", "vcs.rev.5", "vcs.rev.6", "vcs.rev.7", "vcs.rev.8", "vcs.rev.9", "vcs.rev.10", "vcs.rev.11", "vcs.rev.12", "vcs.rev.13", "vcs.rev.14", "vcs.rev.15" };
+pub const workbench_commands = [_][]const u8{ command_tab_changes, command_tab_history, command_tab_refs };
+pub const scope_commands = [_][]const u8{ command_scope_all, command_scope_staged, command_scope_unstaged };
 pub const command_detail_prev = "vcs.detail.prev";
 pub const command_detail_next = "vcs.detail.next";
 pub const command_history_prev = "vcs.detail.history-prev";
 pub const command_history_next = "vcs.detail.history-next";
-pub const advanced_commands = detail_actions ++ pick_actions ++ revision_pick_actions ++ [_][]const u8{ command_detail_prev, command_detail_next, command_file_clear, command_history_prev, command_history_next };
+pub const advanced_commands = detail_actions ++ pick_actions ++ revision_pick_actions ++ workbench_commands ++ scope_commands ++ [_][]const u8{ command_detail_prev, command_detail_next, command_file_clear, command_history_prev, command_history_next };
 pub const full_command_count = 18 + advanced_commands.len;
 pub const forge_actions = [_][]const u8{
     "vcs.sidebar.repository", "vcs.sidebar.issues", "vcs.sidebar.reviews", "vcs.sidebar.ci", "vcs.sidebar.releases",
@@ -63,8 +72,22 @@ pub const ForgeView = struct {
     status: contract.Text = .{},
 };
 
+pub fn isWorkbenchCommand(name: []const u8) bool {
+    for (workbench_commands) |command| {
+        if (std.mem.eql(u8, command, name)) return true;
+    }
+    return false;
+}
+
+pub fn isScopeCommand(name: []const u8) bool {
+    for (scope_commands) |command| {
+        if (std.mem.eql(u8, command, name)) return true;
+    }
+    return false;
+}
+
 pub fn isDetailCommand(name: []const u8) bool {
-    if (std.mem.eql(u8, name, command_file_clear)) return false;
+    if (std.mem.eql(u8, name, command_file_clear) or isWorkbenchCommand(name) or isScopeCommand(name)) return false;
     for (advanced_commands) |command| {
         if (std.mem.eql(u8, command, name)) return true;
     }
@@ -72,7 +95,7 @@ pub fn isDetailCommand(name: []const u8) bool {
 }
 
 pub fn isFileCommand(name: []const u8) bool {
-    return std.mem.eql(u8, name, command_file_filter) or std.mem.eql(u8, name, command_file_clear) or std.mem.eql(u8, name, command_file_prev) or std.mem.eql(u8, name, command_file_next);
+    return std.mem.eql(u8, name, command_file_filter) or std.mem.eql(u8, name, command_file_clear) or std.mem.eql(u8, name, command_file_prev) or std.mem.eql(u8, name, command_file_next) or isScopeCommand(name);
 }
 
 pub const TrustMode = enum { session, remember, reuse };
@@ -105,6 +128,8 @@ pub fn parseCommand(name: []const u8) ?Command {
 
 pub const View = struct {
     phase: Phase,
+    workbench_tab: WorkbenchTab = .changes,
+    file_scope: contract.FileList.Scope = .all,
     file_page: usize = 0,
     file_filter: contract.Text = .{},
     file_controls: bool = false,
@@ -331,8 +356,8 @@ fn failureLabel(lang: Language, err: contract.Error) []const u8 {
 /// All visible data is copied; no references into the View or cache remain.
 /// build is read-only; buildInteractive declares the fixed owner commands.
 pub const Content = struct {
-    pub const capacity = 256;
-    const text_capacity = 144;
+    pub const capacity = 320;
+    const text_capacity = 176;
     const line_bytes = identity.max_path_bytes + 64;
     lines: [text_capacity][line_bytes]u8 = undefined,
     text_len: usize = 0,
@@ -340,8 +365,10 @@ pub const Content = struct {
     len: usize = 0,
     top_sections: [16]ui.Node = undefined,
     top_len: usize = 0,
-    scratch_items: [28]ui.Node = undefined,
+    scratch_items: [44]ui.Node = undefined,
     scratch_btns: [detail_kinds.len]ui.Node = undefined,
+    tab_labels: [3][48]u8 = undefined,
+    scope_labels: [3][48]u8 = undefined,
     root: ui.Node = undefined,
     commands: [full_command_count + forge_actions.len]abi.StringView = undefined,
     states: [7]ui.State = undefined,
@@ -545,14 +572,33 @@ pub const Content = struct {
         self.pushSection(self.makeGroup("vcs.summary.card", loc(lang, "Workspace Status", "仓库状态"), summary[0..s_len]));
 
         if (view.snapshot) |*snapshot| {
-            if (!view.metadata_only) {
-                if (!view.approval_required and snapshot.files.available) self.addFilesSection(lang, view, &snapshot.files);
-                if (view.detail_supported and !view.approval_required and !view.stale and view.phase == .ready) {
+            if (!view.metadata_only and !view.approval_required) {
+                const show_tabs = view.file_controls and view.detail_supported and !view.stale and view.phase == .ready and snapshot.workspace != null;
+                if (show_tabs) self.addWorkbenchTabs(lang, view, &snapshot.files);
+                if (!show_tabs or view.workbench_tab == .changes) {
+                    if (snapshot.files.available) self.addFilesSection(lang, view, &snapshot.files);
+                }
+                if (view.detail_supported and !view.stale and view.phase == .ready) {
                     if (snapshot.workspace) |workspace| self.addDetailsSection(lang, view, workspace.kind);
                 }
             }
         }
         self.finalizeTree(tree);
+    }
+
+    noinline fn addWorkbenchTabs(self: *Content, lang: Language, view: *const View, files: *const contract.FileList) void {
+        const changes_label = if (files.available)
+            std.fmt.bufPrint(&self.tab_labels[0], "{s} ({d})", .{ loc(lang, "Changes", "变更"), files.count }) catch loc(lang, "Changes", "变更")
+        else
+            loc(lang, "Changes", "变更");
+        const history_label = loc(lang, "History", "历史");
+        const refs_label = loc(lang, "Refs & Info", "引用与信息");
+        const tab_btns = [_]ui.Node{
+            makeButton("vcs.tab.changes.btn", changes_label, command_tab_changes, if (view.workbench_tab == .changes) "primary" else "standard"),
+            makeButton("vcs.tab.history.btn", history_label, command_tab_history, if (view.workbench_tab == .history) "primary" else "standard"),
+            makeButton("vcs.tab.refs.btn", refs_label, command_tab_refs, if (view.workbench_tab == .refs) "primary" else "standard"),
+        };
+        self.pushSection(self.makeGrid("vcs.workbench.tabs", 3, 6, &tab_btns));
     }
 
     fn finalizeTree(self: *Content, tree: *ui.Tree) void {
@@ -570,8 +616,10 @@ pub const Content = struct {
     noinline fn addFilesSection(self: *Content, lang: Language, view: *const View, files: *const contract.FileList) void {
         const items = &self.scratch_items;
         var count: usize = 0;
+        const is_git = view.workspace != null and view.workspace.?.kind == .git;
+        const active_scope: contract.FileList.Scope = if (is_git) view.file_scope else .all;
         const filter = view.file_filter.slice();
-        const total = files.matchCount(filter);
+        const total = files.matchCountScope(active_scope, filter);
         const page_count = @max(1, (total + contract.FileList.page_size - 1) / contract.FileList.page_size);
         const page = @min(view.file_page, page_count - 1);
         var heading: [96]u8 = undefined;
@@ -580,6 +628,18 @@ pub const Content = struct {
         if (files.omitted != 0) {
             var count_text: [16]u8 = undefined;
             items[count] = self.makeText("vcs.files.omitted", loc(lang, "Not retained (limit/invalid path/unknown record): ", "未保留（上限、无效路径或未知记录）："), std.fmt.bufPrint(&count_text, "{d}", .{files.omitted}) catch "", "caption");
+            count += 1;
+        }
+        if (is_git and view.file_controls and !view.stale and view.phase == .ready) {
+            const all_lbl = std.fmt.bufPrint(&self.scope_labels[0], "{s} ({d})", .{ loc(lang, "All", "全部"), files.count }) catch loc(lang, "All", "全部");
+            const staged_lbl = std.fmt.bufPrint(&self.scope_labels[1], "{s} ({d})", .{ loc(lang, "Staged", "已暂存"), files.stagedCount() }) catch loc(lang, "Staged", "已暂存");
+            const unstaged_lbl = std.fmt.bufPrint(&self.scope_labels[2], "{s} ({d})", .{ loc(lang, "Unstaged", "未暂存"), files.unstagedCount() }) catch loc(lang, "Unstaged", "未暂存");
+            const scope_bar = [_]ui.Node{
+                makeButton("vcs.files.scope.all", all_lbl, command_scope_all, if (active_scope == .all) "primary" else "standard"),
+                makeButton("vcs.files.scope.staged", staged_lbl, command_scope_staged, if (active_scope == .staged) "primary" else "standard"),
+                makeButton("vcs.files.scope.unstaged", unstaged_lbl, command_scope_unstaged, if (active_scope == .unstaged) "primary" else "standard"),
+            };
+            items[count] = self.makeGrid("vcs.files.scope-bar", 3, 6, &scope_bar);
             count += 1;
         }
         if (view.file_controls and !view.stale and view.phase == .ready) {
@@ -592,14 +652,14 @@ pub const Content = struct {
             items[count] = self.makeStack("vcs.files.search-bar", true, 6, &search_bar);
             count += 1;
         }
-        const ids = [_][]const u8{ "vcs.file.0", "vcs.file.1", "vcs.file.2", "vcs.file.3", "vcs.file.4", "vcs.file.5", "vcs.file.6", "vcs.file.7" };
-        const sources = [_][]const u8{ "vcs.file.source.0", "vcs.file.source.1", "vcs.file.source.2", "vcs.file.source.3", "vcs.file.source.4", "vcs.file.source.5", "vcs.file.source.6", "vcs.file.source.7" };
-        const disabled_ids = [_][]const u8{ "vcs.file.display-only.0", "vcs.file.display-only.1", "vcs.file.display-only.2", "vcs.file.display-only.3", "vcs.file.display-only.4", "vcs.file.display-only.5", "vcs.file.display-only.6", "vcs.file.display-only.7" };
+        const ids = [_][]const u8{ "vcs.file.0", "vcs.file.1", "vcs.file.2", "vcs.file.3", "vcs.file.4", "vcs.file.5", "vcs.file.6", "vcs.file.7", "vcs.file.8", "vcs.file.9", "vcs.file.10", "vcs.file.11" };
+        const sources = [_][]const u8{ "vcs.file.source.0", "vcs.file.source.1", "vcs.file.source.2", "vcs.file.source.3", "vcs.file.source.4", "vcs.file.source.5", "vcs.file.source.6", "vcs.file.source.7", "vcs.file.source.8", "vcs.file.source.9", "vcs.file.source.10", "vcs.file.source.11" };
+        const disabled_ids = [_][]const u8{ "vcs.file.display-only.0", "vcs.file.display-only.1", "vcs.file.display-only.2", "vcs.file.display-only.3", "vcs.file.display-only.4", "vcs.file.display-only.5", "vcs.file.display-only.6", "vcs.file.display-only.7", "vcs.file.display-only.8", "vcs.file.display-only.9", "vcs.file.display-only.10", "vcs.file.display-only.11" };
         var normalized: [identity.max_path_bytes]u8 = undefined;
         var matched: usize = 0;
         var shown: usize = 0;
         for (files.rows[0..files.count]) |row| {
-            if (!files.matches(row, filter)) continue;
+            if (!files.matchesScope(row, active_scope, filter)) continue;
             matched += 1;
             if (matched <= page * contract.FileList.page_size) continue;
             if (shown == ids.len) break;
@@ -621,8 +681,9 @@ pub const Content = struct {
             }
             if (view.detail_supported and !view.detail_pending and !view.stale and view.phase == .ready) {
                 if (view.workspace) |workspace| {
-                    if (contract.selectableFilePath(workspace.kind, workspace.root.slice(), files.slice(row.path), row.kind, &normalized) != null) {
-                        row_nodes[r_len] = makeButton(pick_actions[shown], loc(lang, "Select", "选中"), pick_actions[shown], "standard");
+                    if (contract.selectableFilePath(workspace.kind, workspace.root.slice(), files.slice(row.path), row.kind, &normalized)) |rel| {
+                        const selected = view.detail_path.len != 0 and view.detail_path.eql(rel);
+                        row_nodes[r_len] = makeButton(pick_actions[shown], if (selected) loc(lang, "Selected", "已选") else loc(lang, "Diff", "查看差异"), pick_actions[shown], if (selected) "primary" else "standard");
                     } else {
                         row_nodes[r_len] = self.makeText(disabled_ids[shown], "", loc(lang, "Display only: not an admissible file path", "仅展示：不是可安全查询的文件路径"), "caption");
                     }
@@ -634,7 +695,12 @@ pub const Content = struct {
             shown += 1;
         }
         if (shown == 0) {
-            items[count] = self.makeText("vcs.files.empty", "", loc(lang, "No matching retained records", "没有匹配的已保留记录"), "caption");
+            const empty_msg = switch (active_scope) {
+                .all => loc(lang, "No matching retained records", "没有匹配的已保留记录"),
+                .staged => loc(lang, "No staged files in retained records", "当前无已暂存文件"),
+                .unstaged => loc(lang, "No unstaged changes in retained records", "当前无未暂存变更"),
+            };
+            items[count] = self.makeText("vcs.files.empty", "", empty_msg, "caption");
             count += 1;
         }
         if (view.file_controls and !view.stale and view.phase == .ready and (page > 0 or page + 1 < page_count)) {
@@ -654,9 +720,48 @@ pub const Content = struct {
         self.pushSection(self.makeGroup("vcs.files.card", loc(lang, "Changed Files", "变更文件"), items[0..count]));
     }
 
+    fn actionVisibleInTab(tab: WorkbenchTab, action: contract.DetailKind) bool {
+        return switch (tab) {
+            .changes => switch (action) {
+                .working_diff, .staged_diff, .content, .file_history => true,
+                else => false,
+            },
+            .history => switch (action) {
+                .history, .file_history, .revision_info, .revision_diff => true,
+                else => false,
+            },
+            .refs => switch (action) {
+                .refs, .workspaces, .operations, .local_info, .properties => true,
+                else => false,
+            },
+        };
+    }
+
+    fn isDiffScope(scope: ?*const contract.DetailRequest) bool {
+        const s = scope orelse return false;
+        return s.kind == .working_diff or s.kind == .staged_diff or s.kind == .revision_diff;
+    }
+
+    fn diffLineRole(line: []const u8) ?[]const u8 {
+        if (std.mem.startsWith(u8, line, "@@") or
+            std.mem.startsWith(u8, line, "diff --git ") or
+            std.mem.startsWith(u8, line, "index ") or
+            std.mem.startsWith(u8, line, "--- ") or
+            std.mem.startsWith(u8, line, "+++ "))
+        {
+            return "caption";
+        }
+        return null;
+    }
+
     noinline fn addDetailsSection(self: *Content, lang: Language, view: *const View, kind: identity.Kind) void {
         const items = &self.scratch_items;
         var count: usize = 0;
+        const card_title = switch (view.workbench_tab) {
+            .changes => loc(lang, "Diff & File Preview", "差异与文件预览"),
+            .history => loc(lang, "Commit History", "提交历史"),
+            .refs => loc(lang, "Refs, Workspaces & Metadata", "引用、工作区与元数据"),
+        };
         items[count] = self.makeText("vcs.detail.heading", "", loc(lang, "Local read-only details", "本地只读详情"), "caption");
         count += 1;
         if (kind == .git and @import("builtin").os.tag == .windows) {
@@ -681,16 +786,19 @@ pub const Content = struct {
         if (view.detail_pending) {
             items[count] = self.makeText("vcs.detail.pending", "", loc(lang, "Query in progress; check or cancel", "正在查询；可检查结果或取消"), null);
             count += 1;
-            self.pushSection(self.makeGroup("vcs.detail.card", loc(lang, "History & Diff", "历史与差异"), items[0..count]));
+            self.pushSection(self.makeGroup("vcs.detail.card", card_title, items[0..count]));
             return;
         }
-        items[count] = makeInput(state_detail_path, loc(lang, "File (relative path; select above or enter)", "文件（相对仓库路径；可在上方选中或填写）"), null);
-        count += 1;
-        if (kind != .svn) {
+        const show_history_controls = (kind == .git or kind == .hg or kind == .jj) and (view.workbench_tab == .history or (view.detail_scope != null and (view.detail_scope.?.kind == .history or view.detail_scope.?.kind == .file_history)));
+        if (view.workbench_tab != .refs or kind == .svn) {
+            items[count] = makeInput(state_detail_path, loc(lang, "File (relative path; select above or enter)", "文件（相对仓库路径；可在上方选中或填写）"), null);
+            count += 1;
+        }
+        if (kind != .svn and view.workbench_tab != .refs) {
             items[count] = makeInput(state_detail_revision, loc(lang, "Full commit ID (empty = current revision)", "完整提交 ID（留空使用当前版本）"), null);
             count += 1;
         }
-        if (kind == .git or kind == .hg or kind == .jj) {
+        if (show_history_controls) {
             const offset_label = if (kind == .jj) loc(lang, "History offset (0–224, step 32)", "历史偏移（0–224，步长 32）") else loc(lang, "History offset (0–4096, step 32)", "历史偏移（0–4096，步长 32）");
             items[count] = makeInput(state_history_offset, offset_label, "0");
             count += 1;
@@ -701,7 +809,7 @@ pub const Content = struct {
             items[count] = self.makeStack("vcs.detail.history-nav", true, 6, &hist_nav);
             count += 1;
         }
-        // Compact 2-column grid for detail actions.
+        // Compact 2-column grid for tab-scoped detail actions.
         const en = [_][]const u8{ "History (32)", "File history", "Revision info", "Working diff", "Staged diff", "Revision diff", "File content / BASE", "Refs / bookmarks", "Workspaces", "Operation log", "Local metadata", "Property names" };
         const zh = [_][]const u8{ "提交历史（32 条）", "文件历史", "版本详情", "工作区差异", "暂存差异", "版本差异", "文件内容 / BASE", "引用 / 书签", "工作区", "操作日志", "本地版本元数据", "本地属性名" };
         const action_btns = &self.scratch_btns;
@@ -710,7 +818,9 @@ pub const Content = struct {
             if (!contract.detailSupported(kind, action)) continue;
             // JJ maps working_diff and revision_diff to the same command; avoid duplicate button.
             if (kind == .jj and action == .revision_diff) continue;
-            action_btns[ab_len] = makeButton(detail_actions[i], loc(lang, en[i], zh[i]), detail_actions[i], "standard");
+            if (view.file_controls and !actionVisibleInTab(view.workbench_tab, action)) continue;
+            const active = view.detail_scope != null and view.detail_scope.?.kind == action;
+            action_btns[ab_len] = makeButton(detail_actions[i], loc(lang, en[i], zh[i]), detail_actions[i], if (active) "primary" else "standard");
             ab_len += 1;
         }
         if (ab_len != 0) {
@@ -749,17 +859,19 @@ pub const Content = struct {
                     var heading: [64]u8 = undefined;
                     items[count] = self.makeText("vcs.detail.page", loc(lang, "Output page: ", "输出页："), std.fmt.bufPrint(&heading, "{d}/{d}", .{ page + 1, pages }) catch "", "caption");
                     count += 1;
-                    const ids = [_][]const u8{ "vcs.output.0", "vcs.output.1", "vcs.output.2", "vcs.output.3", "vcs.output.4", "vcs.output.5", "vcs.output.6", "vcs.output.7" };
+                    const ids = [_][]const u8{ "vcs.output.0", "vcs.output.1", "vcs.output.2", "vcs.output.3", "vcs.output.4", "vcs.output.5", "vcs.output.6", "vcs.output.7", "vcs.output.8", "vcs.output.9", "vcs.output.10", "vcs.output.11", "vcs.output.12", "vcs.output.13", "vcs.output.14", "vcs.output.15" };
+                    const is_diff = isDiffScope(view.detail_scope);
                     var cursor: usize = 0;
                     var index: usize = 0;
                     while (data.nextChunk(&cursor)) |line| : (index += 1) {
                         if (index < page * contract.DetailText.page_size) continue;
                         const row = index - page * contract.DetailText.page_size;
                         if (row >= ids.len) break;
-                        const line_node = self.makeText(ids[row], "", if (line.len == 0) " " else line, null);
+                        const role = if (is_diff) diffLineRole(line) else null;
+                        const line_node = self.makeText(ids[row], "", if (line.len == 0) " " else line, role);
                         if (view.detail_scope) |scope| {
                             if ((scope.kind == .history or scope.kind == .file_history) and data.revisionAt(kind, index) != null) {
-                                const pair = [_]ui.Node{ line_node, makeButton(revision_pick_actions[row], loc(lang, "Use ID", "选用"), revision_pick_actions[row], "standard") };
+                                const pair = [_]ui.Node{ line_node, makeButton(revision_pick_actions[row], loc(lang, "Inspect", "查看"), revision_pick_actions[row], "standard") };
                                 items[count] = self.makeStack("vcs.output.row", true, 6, &pair);
                                 count += 1;
                                 continue;
@@ -789,7 +901,7 @@ pub const Content = struct {
                 },
             }
         }
-        self.pushSection(self.makeGroup("vcs.detail.card", loc(lang, "History & Diff", "历史与差异"), items[0..count]));
+        self.pushSection(self.makeGroup("vcs.detail.card", card_title, items[0..count]));
     }
 
     noinline fn addLocalSetupSection(self: *Content, lang: Language, view: *const View) void {
@@ -1230,4 +1342,57 @@ test "chinese localization translates file and detail kinds and shows history pa
     try std.testing.expect(content.textFor("vcs.detail.history-prev.action") != null);
     try std.testing.expect(content.textFor("vcs.detail.history-next.action") != null);
     try std.testing.expect(content.textFor("vcs.files.clear.action") != null);
+}
+
+test "workbench renders 3 tabs, Git staged/unstaged scope bar, 12 files, and 16-line unified diff" {
+    const workspace = try identity.Workspace.init(.git, "repo", "repo");
+    var snapshot: contract.Snapshot = .{ .workspace = workspace, .availability = .ready };
+    snapshot.files.available = true;
+    snapshot.files.add("staged.zig", "", .{ .path = .{}, .kind = .added, .xy = .{ 'A', '.' } });
+    snapshot.files.add("unstaged.zig", "", .{ .path = .{}, .kind = .modified, .xy = .{ '.', 'M' } });
+    const scope: contract.DetailRequest = .{ .kind = .working_diff, .path = try identity.Path.init("unstaged.zig") };
+    const diff_text = try contract.DetailText.init("diff --git a/unstaged.zig b/unstaged.zig\n@@ -1,2 +1,2 @@\n-old\n+new");
+    var view: View = .{
+        .phase = .ready,
+        .workbench_tab = .changes,
+        .file_scope = .staged,
+        .workspace = workspace,
+        .snapshot = snapshot,
+        .detail_supported = true,
+        .file_controls = true,
+        .detail_scope = &scope,
+        .detail_data = &diff_text,
+        .detail_path = try identity.Path.init("staged.zig"),
+    };
+    const content = try std.testing.allocator.create(Content);
+    defer std.testing.allocator.destroy(content);
+    var tree: ui.Tree = undefined;
+    content.build(.zh, &view, &tree);
+
+    try std.testing.expectEqualStrings("变更 (2)", content.textFor("vcs.tab.changes.btn").?);
+    try std.testing.expectEqualStrings("历史", content.textFor("vcs.tab.history.btn").?);
+    try std.testing.expectEqualStrings("引用与信息", content.textFor("vcs.tab.refs.btn").?);
+    try std.testing.expectEqualStrings("全部 (2)", content.textFor("vcs.files.scope.all").?);
+    try std.testing.expectEqualStrings("已暂存 (1)", content.textFor("vcs.files.scope.staged").?);
+    try std.testing.expectEqualStrings("未暂存 (1)", content.textFor("vcs.files.scope.unstaged").?);
+    // Scope=.staged shows only staged.zig and highlights its selected button.
+    try std.testing.expectEqualStrings("[A.] 新增: staged.zig", content.textFor("vcs.file.0").?);
+    try std.testing.expect(content.textFor("vcs.file.1") == null);
+    try std.testing.expectEqualStrings("已选", content.textFor(pick_actions[0]).?);
+    // Unified diff lines render cleanly.
+    try std.testing.expectEqualStrings("@@ -1,2 +1,2 @@", content.textFor("vcs.output.1").?);
+
+    // Switching to History tab hides Changed Files card and focuses on history actions.
+    view.workbench_tab = .history;
+    content.build(.en, &view, &tree);
+    try std.testing.expect(content.textFor("vcs.file.0") == null);
+    try std.testing.expect(content.textFor("vcs.detail.history") != null);
+    try std.testing.expect(content.textFor("vcs.detail.working-diff") == null);
+
+    // Switching to Refs tab shows refs/workspaces actions.
+    view.workbench_tab = .refs;
+    content.build(.en, &view, &tree);
+    try std.testing.expect(content.textFor("vcs.detail.refs") != null);
+    try std.testing.expect(content.textFor("vcs.detail.workspaces") != null);
+    try std.testing.expect(content.textFor("vcs.detail.history") == null);
 }

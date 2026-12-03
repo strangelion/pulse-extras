@@ -97,7 +97,8 @@ pub const SavedHint = struct {
 pub const FileList = struct {
     pub const capacity = 64;
     pub const byte_capacity = 8192;
-    pub const page_size = 8;
+    pub const page_size = 12;
+    pub const Scope = enum { all, staged, unstaged };
     pub const Kind = enum {
         modified,
         added,
@@ -171,16 +172,46 @@ pub const FileList = struct {
         return self.bytes[span.offset..][0..span.len];
     }
 
-    pub fn matches(self: *const FileList, row: Row, filter: []const u8) bool {
+    /// Git-only staged/unstaged classification from `row.xy`.
+    /// Non-Git providers leave `xy == .{ 0, 0 }` and never claim staged entries.
+    pub fn rowInScope(row: Row, scope: Scope) bool {
+        return switch (scope) {
+            .all => true,
+            .staged => row.xy[0] != 0 and row.xy[0] != '.' and row.xy[0] != '?' and row.xy[0] != '!',
+            .unstaged => if (row.xy[0] != 0)
+                (row.xy[1] != '.' or row.kind == .untracked or row.kind == .conflict)
+            else
+                true,
+        };
+    }
+
+    pub fn matchesScope(self: *const FileList, row: Row, scope: Scope, filter: []const u8) bool {
+        if (!rowInScope(row, scope)) return false;
         return filter.len == 0 or std.mem.indexOf(u8, self.slice(row.path), filter) != null or std.mem.indexOf(u8, self.slice(row.original), filter) != null or std.mem.indexOf(u8, row.kind.label(), filter) != null;
     }
 
-    pub fn matchCount(self: *const FileList, filter: []const u8) usize {
+    pub fn matches(self: *const FileList, row: Row, filter: []const u8) bool {
+        return self.matchesScope(row, .all, filter);
+    }
+
+    pub fn matchCountScope(self: *const FileList, scope: Scope, filter: []const u8) usize {
         var count: usize = 0;
         for (self.rows[0..self.count]) |row| {
-            if (self.matches(row, filter)) count += 1;
+            if (self.matchesScope(row, scope, filter)) count += 1;
         }
         return count;
+    }
+
+    pub fn matchCount(self: *const FileList, filter: []const u8) usize {
+        return self.matchCountScope(.all, filter);
+    }
+
+    pub fn stagedCount(self: *const FileList) usize {
+        return self.matchCountScope(.staged, "");
+    }
+
+    pub fn unstagedCount(self: *const FileList) usize {
+        return self.matchCountScope(.unstaged, "");
     }
 };
 
@@ -354,7 +385,7 @@ pub fn safeOperation(value: []const u8) bool {
 
 pub const DetailText = struct {
     pub const capacity = 16384;
-    pub const page_size = 8;
+    pub const page_size = 16;
     pub const chunk_size = 512;
     pub const State = enum { text, binary, invalid_encoding };
     state: State = .text,
@@ -853,4 +884,20 @@ test "file selection rejects aliases and display-only rows for all providers" {
     try std.testing.expectEqualStrings("dir/a.txt", selectableFilePath(.svn, "C:\\repo", "C:\\repo\\dir\\a.txt", .modified, &buffer).?);
     try std.testing.expect(selectableFilePath(.svn, "C:\\repo", "C:\\other\\a.txt", .modified, &buffer) == null);
     try std.testing.expect(selectableFilePath(.svn, "C:\\repo", "external", .external, &buffer) == null);
+}
+
+test "file list scope distinguishes Git staged, unstaged, dual-state and non-Git rows" {
+    var list: FileList = .{ .available = true };
+    list.add("staged_only.zig", "", .{ .path = .{}, .kind = .added, .xy = .{ 'A', '.' } });
+    list.add("unstaged_only.zig", "", .{ .path = .{}, .kind = .modified, .xy = .{ '.', 'M' } });
+    list.add("both.zig", "", .{ .path = .{}, .kind = .modified, .xy = .{ 'M', 'M' } });
+    list.add("untracked.zig", "", .{ .path = .{}, .kind = .untracked, .xy = .{ '?', '?' } });
+    list.add("svn_row.zig", "", .{ .path = .{}, .kind = .modified });
+
+    try std.testing.expectEqual(@as(usize, 5), list.matchCountScope(.all, ""));
+    try std.testing.expectEqual(@as(usize, 2), list.stagedCount());
+    try std.testing.expectEqual(@as(usize, 4), list.unstagedCount());
+    try std.testing.expectEqual(@as(usize, 1), list.matchCountScope(.staged, "both"));
+    try std.testing.expectEqual(@as(usize, 0), list.matchCountScope(.staged, "untracked"));
+    try std.testing.expectEqual(@as(usize, 0), list.matchCountScope(.staged, "svn_row"));
 }

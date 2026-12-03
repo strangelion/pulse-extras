@@ -630,6 +630,8 @@ pub const Binding = struct {
     recent: RecentSnapshots = .{},
     cache_token: ?[32]u8 = null,
     local_review: ?panel.LocalReview = null,
+    workbench_tab: panel.WorkbenchTab = .changes,
+    file_scope: contract.FileList.Scope = .all,
     file_page: usize = 0,
     file_filter: contract.Text = .{},
     detail_path: identity.Path = .{},
@@ -876,6 +878,8 @@ pub const Binding = struct {
             failure = err;
         };
         if (failure) |err| return err;
+        self.workbench_tab = .changes;
+        self.file_scope = .all;
         self.file_page = 0;
         self.file_filter = .{};
         self.detail_path = .{};
@@ -1032,6 +1036,51 @@ pub const Binding = struct {
         }
     }
 
+    fn workbenchCommand(self: *Binding, name: []const u8) host_mod.Error!void {
+        if (!self.local_ui or !self.savedTrustAvailable() or self.metadata_only or self.approval_locked) return error.Permission;
+        try self.navigation.refreshCurrent();
+        try self.invalidateNavigation();
+        const next_tab: panel.WorkbenchTab = if (std.mem.eql(u8, name, panel.command_tab_changes))
+            .changes
+        else if (std.mem.eql(u8, name, panel.command_tab_history))
+            .history
+        else if (std.mem.eql(u8, name, panel.command_tab_refs))
+            .refs
+        else
+            return error.Argument;
+        self.workbench_tab = next_tab;
+        self.detail_page = 0;
+        const current = &self.controller.current;
+        if (current.phase == .ready and !current.stale and !self.navigation.pending and !self.controller.query.task.occupied() and !self.resolution.task.occupied()) {
+            if (current.snapshot) |*snapshot| {
+                if (snapshot.workspace) |workspace| {
+                    const has_detail = if (self.controller.selection) |selected| selected.provider.vtable.detail != null else false;
+                    if (has_detail) {
+                        const cur_kind = if (self.controller.detail_scope) |scope| scope.kind else null;
+                        if (next_tab == .history and cur_kind != .history and cur_kind != .file_history and cur_kind != .revision_info and contract.detailSupported(workspace.kind, .history)) {
+                            if (snapshot.revision) |rev| {
+                                self.controller.queryDetail(.{ .kind = .history, .revision = rev, .offset = 0 }) catch |err| {
+                                    self.last_error = err;
+                                };
+                            }
+                        } else if (next_tab == .refs and cur_kind != .refs and cur_kind != .workspaces and cur_kind != .operations and cur_kind != .local_info and cur_kind != .properties) {
+                            if (contract.detailSupported(workspace.kind, .refs)) {
+                                self.controller.queryDetail(.{ .kind = .refs }) catch |err| {
+                                    self.last_error = err;
+                                };
+                            } else if (contract.detailSupported(workspace.kind, .local_info)) {
+                                self.controller.queryDetail(.{ .kind = .local_info }) catch |err| {
+                                    self.last_error = err;
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try self.render();
+    }
+
     fn fileCommand(self: *Binding, name: []const u8) host_mod.Error!void {
         if (!self.local_ui or !self.savedTrustAvailable() or self.metadata_only or self.approval_locked) return error.Permission;
         try self.navigation.refreshCurrent();
@@ -1040,7 +1089,16 @@ pub const Binding = struct {
         if (current.phase != .ready or current.stale or self.navigation.pending or self.controller.query.task.occupied() or self.resolution.task.occupied()) return error.State;
         const snapshot = if (current.snapshot) |*value| value else return error.State;
         if (!snapshot.files.available) return error.Unavailable;
-        if (std.mem.eql(u8, name, panel.command_file_clear)) {
+        if (std.mem.eql(u8, name, panel.command_scope_all)) {
+            self.file_scope = .all;
+            self.file_page = 0;
+        } else if (std.mem.eql(u8, name, panel.command_scope_staged)) {
+            self.file_scope = .staged;
+            self.file_page = 0;
+        } else if (std.mem.eql(u8, name, panel.command_scope_unstaged)) {
+            self.file_scope = .unstaged;
+            self.file_page = 0;
+        } else if (std.mem.eql(u8, name, panel.command_file_clear)) {
             self.file_filter = .{};
             self.file_page = 0;
             if (self.model) |*model| {
@@ -1058,7 +1116,9 @@ pub const Binding = struct {
         } else if (std.mem.eql(u8, name, panel.command_file_prev)) {
             self.file_page -|= 1;
         } else {
-            const total = snapshot.files.matchCount(self.file_filter.slice());
+            const is_git = snapshot.workspace != null and snapshot.workspace.?.kind == .git;
+            const active_scope: contract.FileList.Scope = if (is_git) self.file_scope else .all;
+            const total = snapshot.files.matchCountScope(active_scope, self.file_filter.slice());
             if ((self.file_page + 1) * contract.FileList.page_size < total) self.file_page += 1;
         }
         try self.render();
@@ -1117,16 +1177,17 @@ pub const Binding = struct {
 
     fn chooseFile(self: *Binding, snapshot: *const contract.Snapshot, slot: usize) host_mod.Error!void {
         const files = &snapshot.files;
-        const pages = @max(1, (files.matchCount(self.file_filter.slice()) + contract.FileList.page_size - 1) / contract.FileList.page_size);
+        const workspace = snapshot.workspace orelse return error.State;
+        const active_scope: contract.FileList.Scope = if (workspace.kind == .git) self.file_scope else .all;
+        const pages = @max(1, (files.matchCountScope(active_scope, self.file_filter.slice()) + contract.FileList.page_size - 1) / contract.FileList.page_size);
         const index = @min(self.file_page, pages - 1) * contract.FileList.page_size + slot;
         var matched: usize = 0;
         for (files.rows[0..files.count]) |row| {
-            if (!files.matches(row, self.file_filter.slice())) continue;
+            if (!files.matchesScope(row, active_scope, self.file_filter.slice())) continue;
             if (matched != index) {
                 matched += 1;
                 continue;
             }
-            const workspace = snapshot.workspace orelse return error.State;
             var normalized: [identity.max_path_bytes]u8 = undefined;
             const relative = contract.selectableFilePath(workspace.kind, workspace.root.slice(), files.slice(row.path), row.kind, &normalized) orelse return error.Argument;
             const candidate = identity.Path.init(relative) catch return error.Argument;
@@ -1135,6 +1196,30 @@ pub const Binding = struct {
             self.detail_path = candidate;
             self.controller.dropDetail();
             self.detail_page = 0;
+            // SourceGit-style instant diff preview when selecting a changed file.
+            const has_detail = if (self.controller.selection) |selected| selected.provider.vtable.detail != null else false;
+            if (has_detail and row.kind != .untracked) {
+                const prefer_staged = workspace.kind == .git and (active_scope == .staged or (row.xy[0] != 0 and row.xy[0] != '.' and row.xy[1] == '.'));
+                if (prefer_staged and contract.detailSupported(workspace.kind, .staged_diff)) {
+                    if (snapshot.revision) |rev| {
+                        self.controller.queryDetail(.{ .kind = .staged_diff, .path = candidate, .revision = rev }) catch |err| {
+                            self.last_error = err;
+                        };
+                    }
+                } else if (contract.detailSupported(workspace.kind, .working_diff)) {
+                    if (workspace.kind == .jj) {
+                        if (snapshot.revision) |rev| {
+                            self.controller.queryDetail(.{ .kind = .working_diff, .path = candidate, .revision = rev }) catch |err| {
+                                self.last_error = err;
+                            };
+                        }
+                    } else {
+                        self.controller.queryDetail(.{ .kind = .working_diff, .path = candidate }) catch |err| {
+                            self.last_error = err;
+                        };
+                    }
+                }
+            }
             return;
         }
         return error.Argument;
@@ -1190,6 +1275,13 @@ pub const Binding = struct {
                 const model = if (self.model) |*value| value else return error.State;
                 try model.setStates(&.{.{ .key = abi.view(panel.state_detail_revision), .value = abi.view(revision.slice()) }});
                 self.detail_revision = contract.Text.init(revision.slice()) catch return error.Argument;
+                self.detail_page = 0;
+                const has_detail = if (self.controller.selection) |selected| selected.provider.vtable.detail != null else false;
+                if (has_detail and contract.detailSupported(workspace.kind, .revision_info)) {
+                    self.controller.queryDetail(.{ .kind = .revision_info, .revision = revision }) catch |err| {
+                        self.last_error = err;
+                    };
+                }
                 try self.render();
                 return;
             }
@@ -1301,6 +1393,13 @@ pub const Binding = struct {
                     return;
                 }
             }
+        }
+        if (panel.isWorkbenchCommand(name)) {
+            self.workbenchCommand(name) catch |err| {
+                self.last_error = err;
+                self.render() catch {};
+            };
+            return;
         }
         if (panel.isDetailCommand(name)) {
             self.detailCommand(name) catch |err| {
@@ -1657,6 +1756,8 @@ pub const Binding = struct {
         current.reset_configured = if (self.local_access) |access| access.reset != null else false;
         current.saved_trust_configured = self.savedTrustAvailable();
         current.file_controls = self.local_ui and self.savedTrustAvailable();
+        current.workbench_tab = self.workbench_tab;
+        current.file_scope = self.file_scope;
         current.file_page = self.file_page;
         current.file_filter = self.file_filter;
         current.detail_supported = current.file_controls and (if (self.controller.selection) |selected| selected.provider.vtable.detail != null else false);
@@ -2180,7 +2281,7 @@ const MockUi = struct {
         const name = abi.slice(command) orelse return abi.error_argument;
         const local = self.commands_expected >= 11 and (panel.trustKind(name) != null or std.mem.eql(u8, name, panel.command_trust_confirm) or std.mem.eql(u8, name, panel.command_trust_cancel) or std.mem.eql(u8, name, panel.command_trust_reset));
         const saved = self.commands_expected >= 15 and (std.mem.eql(u8, name, panel.command_trust_remember) or std.mem.eql(u8, name, panel.command_trust_reuse) or std.mem.eql(u8, name, panel.command_trust_forget) or std.mem.eql(u8, name, panel.command_trust_forget_all));
-        if (panel.parseCommand(name) == null and !(self.commands_expected >= 4 and std.mem.eql(u8, name, panel.command_revoke)) and !local and !saved and !(self.commands_expected == panel.full_command_count and (panel.isFileCommand(name) or panel.isDetailCommand(name)))) return abi.error_argument;
+        if (panel.parseCommand(name) == null and !(self.commands_expected >= 4 and std.mem.eql(u8, name, panel.command_revoke)) and !local and !saved and !(self.commands_expected == panel.full_command_count and (panel.isFileCommand(name) or panel.isDetailCommand(name) or panel.isWorkbenchCommand(name)))) return abi.error_argument;
         self.subscriptions += 1;
         if (self.subscriptions == self.fail_subscribe_at) return abi.error_permission;
         self.callback = callback;
@@ -2212,6 +2313,10 @@ const MockUi = struct {
         return abi.ok;
     }
 
+    fn setStates(_: ?*anyopaque, id: u64, _: [*c]const ui.State, _: u32) callconv(.c) abi.Status {
+        return if (id == 7) abi.ok else abi.error_argument;
+    }
+
     fn table(self: *MockUi) ui.TableV1 {
         return .{
             .size = @sizeOf(ui.TableV1),
@@ -2220,6 +2325,7 @@ const MockUi = struct {
             .create = &create,
             .update = &update,
             .subscribe_command = &subscribe,
+            .set_states = if (self.commands_expected >= 11) &setStates else null,
             .get_state = if (self.commands_expected >= 11) &getState else null,
             .unsubscribe = &unsubscribe,
             .close = &close,
@@ -3108,4 +3214,122 @@ test "pathWithinRoot enforces directory boundaries without false prefix matches"
     try std.testing.expect(!Binding.pathWithinRoot("C:\\work\\repo", ""));
     try std.testing.expect(Binding.pathWithinRoot("/work/repo/sub", "/work/repo"));
     try std.testing.expect(!Binding.pathWithinRoot("/work/repo-other", "/work/repo"));
+}
+
+test "workbench tabs auto-load history and refs, scope filters Git files, and pick auto-queries diff and commit info" {
+    const rev_hex = "0123456789abcdef0123456789abcdef01234567";
+    const DetailMock = struct {
+        last_kind: ?contract.DetailKind = null,
+        last_path: identity.Path = .{},
+
+        fn detectImpl(_: *anyopaque, _: []const u8, _: *detect.Result) void {}
+
+        fn summarize(_: *anyopaque, workspace: *const identity.Workspace) contract.Error!contract.Snapshot {
+            var snap: contract.Snapshot = .{
+                .availability = .ready,
+                .workspace = workspace.*,
+                .revision = identity.RevisionId.init(.git, rev_hex) catch unreachable,
+                .changes = .{ .staged = 1, .modified = 1 },
+                .counts = .{ .staged = .ready, .modified = .ready },
+            };
+            snap.files.available = true;
+            snap.files.add("staged.zig", "", .{ .path = .{}, .kind = .added, .xy = .{ 'A', '.' } });
+            snap.files.add("work.zig", "", .{ .path = .{}, .kind = .modified, .xy = .{ '.', 'M' } });
+            return snap;
+        }
+
+        fn detail(ctx: *anyopaque, _: *const identity.Workspace, req: *const contract.DetailRequest) contract.Error!contract.DetailText {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.last_kind = req.kind;
+            self.last_path = req.path;
+            return switch (req.kind) {
+                .history => contract.DetailText.init(rev_hex ++ " initial commit"),
+                else => contract.DetailText.init("ok"),
+            };
+        }
+
+        fn provider(self: *@This()) contract.Provider {
+            var set: capabilities.Set = .empty;
+            set.insert(.status);
+            return .{
+                .kind = .git,
+                .display_name = "Git",
+                .capabilities = set,
+                .ctx = self,
+                .vtable = .{ .detect = detectImpl, .summarize = summarize, .detail = detail },
+            };
+        }
+
+        fn resolve(ctx: *anyopaque, _: *const identity.Path) contract.Error!?Resolved {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return .{
+                .provider = self.provider(),
+                .workspace = identity.Workspace.init(.git, "C:\\repo", "C:\\repo") catch return error.Parse,
+            };
+        }
+    };
+
+    var mock: Mock = .{};
+    var detail_mock: DetailMock = .{};
+    var preview: MockResolver = .{ .host_task = &mock };
+    var access: LocalAccessFixture = .{ .resolver = &preview };
+    var model: MockUi = .{ .commands_expected = panel.full_command_count, .executable = "C:\\tools\\git.exe" };
+    var navigation: MockNavigation = .{};
+    const binding = try std.testing.allocator.create(Binding);
+    defer std.testing.allocator.destroy(binding);
+    try binding.initInPlace(mock.table(), .en);
+    try binding.configureMetadataPreview(preview.resolver());
+    try binding.configureLocalAccess(.{ .ctx = &access, .authorize = &LocalAccessFixture.authorize, .revoke = &LocalAccessFixture.revoke, .finish = &LocalAccessFixture.finish, .reset = &LocalAccessFixture.reset, .forget = &LocalAccessFixture.forget, .forget_all = &LocalAccessFixture.forgetAll, .revoke_saved = &LocalAccessFixture.revoke });
+    try binding.openWithTable(model.table());
+    try binding.openNavigationWithTable(navigation.table());
+
+    // Switch binding into an authorized ready state with our DetailMock provider.
+    binding.metadata_only = false;
+    binding.resolver = .{ .ctx = &detail_mock, .resolve = &DetailMock.resolve };
+    try binding.pump();
+    mock.runWork();
+    try binding.pump();
+    mock.runWork();
+    try binding.pump();
+    try std.testing.expectEqual(panel.Phase.ready, binding.controller.current.phase);
+
+    // Scope -> Staged, then click slot 0 (staged.zig) -> auto-triggers staged_diff!
+    model.click(7, panel.command_scope_staged);
+    try std.testing.expectEqual(contract.FileList.Scope.staged, binding.file_scope);
+    model.click(7, panel.pick_actions[0]);
+    try std.testing.expect(binding.controller.detail_pending);
+    mock.runWork();
+    try binding.pump();
+    try std.testing.expectEqual(contract.DetailKind.staged_diff, detail_mock.last_kind.?);
+    try std.testing.expect(detail_mock.last_path.eql("staged.zig"));
+
+    // Scope -> Unstaged, then click slot 0 (work.zig) -> auto-triggers working_diff!
+    model.click(7, panel.command_scope_unstaged);
+    model.click(7, panel.pick_actions[0]);
+    mock.runWork();
+    try binding.pump();
+    try std.testing.expectEqual(contract.DetailKind.working_diff, detail_mock.last_kind.?);
+    try std.testing.expect(detail_mock.last_path.eql("work.zig"));
+
+    // Tab -> History auto-loads commit log; clicking commit row 0 auto-loads revision_info!
+    model.click(7, panel.command_tab_history);
+    try std.testing.expectEqual(panel.WorkbenchTab.history, binding.workbench_tab);
+    mock.runWork();
+    try binding.pump();
+    try std.testing.expectEqual(contract.DetailKind.history, detail_mock.last_kind.?);
+
+    model.click(7, panel.revision_pick_actions[0]);
+    mock.runWork();
+    try binding.pump();
+    try std.testing.expectEqual(contract.DetailKind.revision_info, detail_mock.last_kind.?);
+
+    // Tab -> Refs auto-loads refs!
+    model.click(7, panel.command_tab_refs);
+    try std.testing.expectEqual(panel.WorkbenchTab.refs, binding.workbench_tab);
+    mock.runWork();
+    try binding.pump();
+    try std.testing.expectEqual(contract.DetailKind.refs, detail_mock.last_kind.?);
+
+    try binding.requestStop();
+    try binding.finishLocalAccess();
 }
