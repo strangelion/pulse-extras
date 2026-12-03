@@ -524,6 +524,25 @@ HEAD, the working files and the staged entries before each operation.
    reports the applied result. Refresh the VCS panel to see the new status.
 
 The Windows fixtures cover the transaction and owner-side command handling.
+Additional P4A/P4B Git workbench candidate checks queued for the consolidated
+installed-host acceptance round (**NOT RUN**):
+
+- **Workbench UI (`Changes` / `History` / `Refs & Info`)**: switch tabs, filter
+  Git files by `All / Staged / Unstaged`, click a file to load its diff, and
+  click a commit row in History to inspect revision details.
+- **Batch stage/unstage**: enter `a.txt, b.txt`, review and confirm, and verify
+  unrelated staged entries stay intact.
+- **Local commit / amend**: verify local `[user]` config, stage changes, review
+  and confirm commit and amend (hooks disabled), and verify refusal when nothing
+  is staged or when HEAD is detached.
+- **Branch / Stash / Opt-in discard**: create, switch (clean worktree), safely
+  delete (`-d`) a merged branch, save/apply/pop a stash, and confirm the
+  explicit `danger` review card for discarding one tracked file (untracked files
+  must be refused).
+- **Optional HTTPS remote sync**: verify non-HTTPS URLs and embedded credentials
+  are refused during review, and confirm explicit `fetch`, `pull --ff-only`, or
+  single-branch `push` (never `--force`) against a consenting test remote.
+
 Installed UI execution is pending the consolidated host acceptance round.
 
 ### 2026-11-28 installed candidate feedback

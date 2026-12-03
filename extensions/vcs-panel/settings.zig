@@ -22,6 +22,7 @@ const forge = @import("forge.zig");
 const git_index = @import("vcs_git_index_transaction");
 const git_commit = @import("vcs_git_commit_transaction");
 const git_work = @import("vcs_git_workspace_transaction");
+const git_sync = @import("vcs_git_remote_sync");
 
 const max_projects = 64;
 const page_size = 12;
@@ -30,7 +31,7 @@ const keys = [_][]const u8{ "tool.git", "tool.jj", "tool.svn", "tool.hg" };
 const names = [_][]const u8{ "Git", "Jujutsu", "Subversion", "Mercurial" };
 const tools = [_]cli.Tool{ .git, .jj, .svn, .hg };
 const fields = [_][]const u8{ "settings.git", "settings.jj", "settings.svn", "settings.hg" };
-const commands = [_][]const u8{ "vcs.settings.reload", "vcs.settings.save-git", "vcs.settings.save-jj", "vcs.settings.save-svn", "vcs.settings.browse-git", "vcs.settings.browse-jj", "vcs.settings.browse-svn", "vcs.projects.current", "vcs.projects.save", "vcs.projects.remove", "vcs.projects.website", "vcs.projects.check", "vcs.settings.locale-auto", "vcs.settings.locale-en", "vcs.settings.locale-zh", "vcs.projects.new", "vcs.projects.edit", "vcs.projects.update", "vcs.projects.favorite", "vcs.projects.search", "vcs.projects.prev", "vcs.projects.next", "vcs.projects.jump", "vcs.projects.browse", "vcs.projects.cancel-jump", "vcs.projects.cancel-identity", "vcs.projects.inspect-grants", "vcs.projects.revoke-git", "vcs.projects.revoke-jj", "vcs.projects.revoke-svn", "vcs.forge.issues", "vcs.forge.reviews", "vcs.forge.ci", "vcs.forge.releases", "vcs.forge.discover", "vcs.forge.remote.0", "vcs.forge.remote.1", "vcs.forge.remote.2", "vcs.forge.remote.3", "vcs.forge.remote.4", "vcs.forge.remote.5", "vcs.forge.metadata", "vcs.client.save-code", "vcs.client.save-svn", "vcs.client.review-code", "vcs.client.review-svn", "vcs.client.confirm", "vcs.client.cancel", "vcs.integration.cancel", "vcs.projects.local-summary", "vcs.projects.clear-summary", "vcs.settings.save-hg", "vcs.settings.browse-hg", "vcs.projects.revoke-hg", "vcs.git-index.review-stage", "vcs.git-index.review-unstage", "vcs.git-index.confirm", "vcs.git-index.cancel", "vcs.settings.tab-projects", "vcs.settings.tab-tools", "vcs.settings.tab-general", "vcs.projects.clear-search", "vcs.projects.cycle-kind", "vcs.client.browse-code", "vcs.client.browse-svn", "vcs.git-commit.review-create", "vcs.git-commit.review-amend", "vcs.git-commit.confirm", "vcs.git-commit.cancel", "vcs.git-work.branch-create", "vcs.git-work.branch-switch", "vcs.git-work.branch-delete", "vcs.git-work.stash-save", "vcs.git-work.stash-apply", "vcs.git-work.stash-pop", "vcs.git-work.discard-file", "vcs.git-work.confirm", "vcs.git-work.cancel" };
+const commands = [_][]const u8{ "vcs.settings.reload", "vcs.settings.save-git", "vcs.settings.save-jj", "vcs.settings.save-svn", "vcs.settings.browse-git", "vcs.settings.browse-jj", "vcs.settings.browse-svn", "vcs.projects.current", "vcs.projects.save", "vcs.projects.remove", "vcs.projects.website", "vcs.projects.check", "vcs.settings.locale-auto", "vcs.settings.locale-en", "vcs.settings.locale-zh", "vcs.projects.new", "vcs.projects.edit", "vcs.projects.update", "vcs.projects.favorite", "vcs.projects.search", "vcs.projects.prev", "vcs.projects.next", "vcs.projects.jump", "vcs.projects.browse", "vcs.projects.cancel-jump", "vcs.projects.cancel-identity", "vcs.projects.inspect-grants", "vcs.projects.revoke-git", "vcs.projects.revoke-jj", "vcs.projects.revoke-svn", "vcs.forge.issues", "vcs.forge.reviews", "vcs.forge.ci", "vcs.forge.releases", "vcs.forge.discover", "vcs.forge.remote.0", "vcs.forge.remote.1", "vcs.forge.remote.2", "vcs.forge.remote.3", "vcs.forge.remote.4", "vcs.forge.remote.5", "vcs.forge.metadata", "vcs.client.save-code", "vcs.client.save-svn", "vcs.client.review-code", "vcs.client.review-svn", "vcs.client.confirm", "vcs.client.cancel", "vcs.integration.cancel", "vcs.projects.local-summary", "vcs.projects.clear-summary", "vcs.settings.save-hg", "vcs.settings.browse-hg", "vcs.projects.revoke-hg", "vcs.git-index.review-stage", "vcs.git-index.review-unstage", "vcs.git-index.confirm", "vcs.git-index.cancel", "vcs.settings.tab-projects", "vcs.settings.tab-tools", "vcs.settings.tab-general", "vcs.projects.clear-search", "vcs.projects.cycle-kind", "vcs.client.browse-code", "vcs.client.browse-svn", "vcs.git-commit.review-create", "vcs.git-commit.review-amend", "vcs.git-commit.confirm", "vcs.git-commit.cancel", "vcs.git-work.branch-create", "vcs.git-work.branch-switch", "vcs.git-work.branch-delete", "vcs.git-work.stash-save", "vcs.git-work.stash-apply", "vcs.git-work.stash-pop", "vcs.git-work.discard-file", "vcs.git-work.confirm", "vcs.git-work.cancel", "vcs.git-sync.fetch", "vcs.git-sync.pull-ff", "vcs.git-sync.push", "vcs.git-sync.confirm", "vcs.git-sync.cancel" };
 const clients = [_]forge.Client{ .vscode, .tortoise_svn };
 const client_keys = [_][]const u8{ "client.vscode", "client.tortoise_svn" };
 const client_fields = [_][]const u8{ "settings.client.vscode", "settings.client.tortoise_svn" };
@@ -43,6 +44,7 @@ const search_key = "settings.project.search";
 const index_path_key = "settings.git-index.path";
 const commit_msg_key = "settings.git-commit.message";
 const work_target_key = "settings.git-work.target";
+const sync_remote_key = "settings.git-sync.remote";
 const project_prefix = "project.";
 const key_len = project_prefix.len + 32;
 
@@ -155,6 +157,13 @@ const Status = enum {
     work_cleanup_failed,
     work_not_applied,
     work_cancelled,
+    sync_preparing,
+    sync_review_ready,
+    sync_applying,
+    sync_applied,
+    sync_cleanup_failed,
+    sync_not_applied,
+    sync_cancelled,
 
     fn label(self: Status, lang: vcs_panel.Language) []const u8 {
         return switch (self) {
@@ -192,6 +201,13 @@ const Status = enum {
             .work_cleanup_failed => tr(lang, "Local Git workspace operation completed. Temporary-file cleanup needs attention.", "本地 Git 操作已完成，临时文件清理需要检查。"),
             .work_not_applied => tr(lang, "Local Git workspace operation could not complete. Verify clean worktree, target name/ref and branch state.", "本地 Git 操作未完成。请检查工作区是否干净、目标名称/引用及分支状态。"),
             .work_cancelled => tr(lang, "Cancelled before running the local Git workspace operation", "已取消本地 Git 工作区操作"),
+            .sync_preparing => tr(lang, "Reading local Git remote URL (HTTPS only) and HEAD before sync review", "正在检查本地 Git 远程地址（仅 HTTPS）与 HEAD"),
+            .sync_review_ready => tr(lang, "Review the exact HTTPS remote, branch and sync direction before confirming (non-interactive)", "确认前请核对 HTTPS 远程地址、分支与同步方向（非交互、无凭据提示）"),
+            .sync_applying => tr(lang, "Running reviewed Git remote sync (non-interactive HTTPS); check the result", "正在执行已审核的 Git 远程同步（非交互 HTTPS）；请检查结果"),
+            .sync_applied => tr(lang, "Git remote sync completed. Refresh the VCS panel to inspect updated refs.", "Git 远程同步已完成。刷新 VCS 面板可查看最新引用。"),
+            .sync_cleanup_failed => tr(lang, "Git remote sync completed. Temporary-file cleanup needs attention.", "Git 远程同步已完成，临时文件清理需要检查。"),
+            .sync_not_applied => tr(lang, "Git remote sync did not complete. Requires non-interactive HTTPS access, fast-forward state and clean worktree.", "Git 远程同步未完成。需支持非交互 HTTPS 访问、快进状态且工作区干净。"),
+            .sync_cancelled => tr(lang, "Cancelled before running Git remote sync", "已取消 Git 远程同步"),
             .browser_opened => tr(lang, "Handed off to the browser; page load not verified", "已交给默认浏览器；不代表网页加载成功"),
             .website_select_project => tr(lang, "Select a project row before opening a repository page.", "请先在项目库中选中一行。"),
             .website_missing_remote => tr(lang, "This project has no saved remote. Detect local Git remotes or edit the project to add an address.", "此项目尚未保存远程地址。请检查本地 Git 远程，或编辑项目并填写地址。"),
@@ -508,6 +524,8 @@ const CommitRequest = struct { scope: Scope, request: git_commit.Plan.Scope };
 const CommitReview = struct { scope: Scope, plan: git_commit.Plan };
 const WorkspaceRequest = struct { scope: Scope, request: git_work.Plan.Scope };
 const WorkspaceReview = struct { scope: Scope, plan: git_work.Plan };
+const SyncRequest = struct { scope: Scope, request: git_sync.Plan.Scope };
+const SyncReview = struct { scope: Scope, plan: git_sync.Plan };
 const IndexResult = enum { applied, cleanup_failed, not_applied, cancelled };
 const ExternalJob = union(enum) {
     website: struct { scope: Scope, page: forge.Page, sidebar: bool = false },
@@ -522,6 +540,8 @@ const ExternalJob = union(enum) {
     commit_apply: *CommitReview,
     work_review: *WorkspaceRequest,
     work_apply: *WorkspaceReview,
+    sync_review: *SyncRequest,
+    sync_apply: *SyncReview,
 
     fn scope(self: *const ExternalJob) *const Scope {
         return switch (self.*) {
@@ -537,6 +557,8 @@ const ExternalJob = union(enum) {
             .commit_apply => |job| &job.scope,
             .work_review => |job| &job.scope,
             .work_apply => |job| &job.scope,
+            .sync_review => |job| &job.scope,
+            .sync_apply => |job| &job.scope,
         };
     }
 
@@ -549,6 +571,8 @@ const ExternalJob = union(enum) {
             .commit_apply => |ptr| allocator.destroy(ptr),
             .work_review => |ptr| allocator.destroy(ptr),
             .work_apply => |ptr| allocator.destroy(ptr),
+            .sync_review => |ptr| allocator.destroy(ptr),
+            .sync_apply => |ptr| allocator.destroy(ptr),
             else => {},
         }
     }
@@ -565,13 +589,13 @@ fn countLabel(buffer: []u8, value: u32, availability: contract.Availability) []c
 const Section = enum { projects, tools, general };
 
 const Content = struct {
-    pool: [336]ui.Node = undefined,
+    pool: [368]ui.Node = undefined,
     pool_len: usize = 0,
     scratch_page: [20]ui.Node = undefined,
-    scratch_items: [24]ui.Node = undefined,
+    scratch_items: [28]ui.Node = undefined,
     scratch_btns: [8]ui.Node = undefined,
     root: ui.Node = undefined,
-    states: [16]ui.State = undefined,
+    states: [17]ui.State = undefined,
     vocabulary: [commands.len]abi.StringView = undefined,
     rows: [page_size]raw.PulseUiModelRow = undefined,
     cells: [page_size][8]abi.StringView = undefined,
@@ -590,6 +614,7 @@ const Content = struct {
     commit_meta_label: [384]u8 = undefined,
     commit_author_label: [320]u8 = undefined,
     work_meta_label: [384]u8 = undefined,
+    sync_meta_label: [384]u8 = undefined,
     client_command: [2 * identity.max_path_bytes + 128]u8 = undefined,
 
     fn allocNodes(self: *Content, slice: []const ui.Node) []const ui.Node {
@@ -816,6 +841,16 @@ const Content = struct {
                     list_items[list_len] = self.stackNode("settings.git-work.branch-bar", true, 8, &branch_btns);
                     list_len += 1;
                     list_items[list_len] = self.stackNode("settings.git-work.stash-bar", true, 8, &stash_btns);
+                    list_len += 1;
+
+                    const sync_btns = [_]ui.Node{
+                        buttonNode(78, tr(lang, "Review Fetch", "审核拉取索引 (Fetch)"), external_idle, "standard"),
+                        buttonNode(79, tr(lang, "Review Pull (--ff-only)", "审核快进拉取 (--ff-only)"), external_idle, "standard"),
+                        buttonNode(80, tr(lang, "Review Push (no --force)", "审核推送 (无 --force)"), external_idle, "standard"),
+                    };
+                    list_items[list_len] = inputNode(sync_remote_key, tr(lang, "Optional HTTPS remote name (default: origin; non-interactive)", "可选 HTTPS 远程名称（默认 origin；非交互、无凭据提示）"), external_idle);
+                    list_len += 1;
+                    list_items[list_len] = self.stackNode("settings.git-sync.bar", true, 8, &sync_btns);
                     list_len += 1;
                 }
             }
@@ -1075,11 +1110,42 @@ const Content = struct {
             const w_items = [_]ui.Node{
                 textNode("settings.git-work.action", meta, null),
                 textNode("settings.git-work.root", plan.scope.root.slice(), "caption"),
-                textNode("settings.git-work.target", if (plan.scope.target.len > 0) plan.scope.target.slice() else "(default message)", null),
+                textNode("settings.git-work.review-target", if (plan.scope.target.len > 0) plan.scope.target.slice() else "(default message)", null),
                 textNode("settings.git-work.tool", plan.scope.tool.slice(), "caption"),
                 self.stackNode("settings.git-work.actions", true, 8, &w_btns),
             };
             page_items[page_len.*] = self.groupNode("settings.git-work.card", tr(lang, "Local Git Branch / Stash / Discard Review", "本地 Git 分支 / Stash / 丢弃审核"), &w_items);
+            page_len.* += 1;
+        }
+    }
+
+    noinline fn buildSyncReview(self: *Content, owner: *const Settings, lang: vcs_panel.Language, idle: bool, page_items: *[20]ui.Node, page_len: *usize) void {
+        if (owner.sync_review) |review| {
+            const plan = &review.plan;
+            const action_label = switch (plan.scope.action) {
+                .fetch => tr(lang, "Fetch remote refs only (no worktree changes)", "仅拉取远程引用 (Fetch，不修改工作区)"),
+                .pull_ff_only => tr(lang, "Fast-forward pull (--ff-only, clean worktree required)", "快进拉取 (--ff-only，需干净工作区)"),
+                .push => tr(lang, "Push current branch (single branch, never --force)", "推送当前分支（单分支，禁止 --force）"),
+            };
+            const meta = std.fmt.bufPrint(&self.sync_meta_label, "{s}: {s} ({s} @ {s})", .{
+                action_label,
+                plan.scope.remote.slice(),
+                plan.evidence.branch_ref.branchName(),
+                plan.evidence.head[0..12],
+            }) catch action_label;
+            const s_btns = [_]ui.Node{
+                buttonNode(81, tr(lang, "Confirm non-interactive HTTPS sync", "确认执行非交互 HTTPS 同步"), idle, "primary"),
+                buttonNode(82, tr(lang, "Cancel remote sync review", "取消远程同步审核"), idle, "standard"),
+            };
+            const s_items = [_]ui.Node{
+                textNode("settings.git-sync.action", meta, null),
+                textNode("settings.git-sync.url", plan.evidence.remote_url.slice(), null),
+                textNode("settings.git-sync.boundary", tr(lang, "HTTPS only; hooks, credential helpers and interactive prompts are disabled.", "仅允许 HTTPS；已禁用钩子、凭据助手和交互式认证提示。"), "caption"),
+                textNode("settings.git-sync.root", plan.scope.root.slice(), "caption"),
+                textNode("settings.git-sync.tool", plan.scope.tool.slice(), "caption"),
+                self.stackNode("settings.git-sync.actions", true, 8, &s_btns),
+            };
+            page_items[page_len.*] = self.groupNode("settings.git-sync.card", tr(lang, "Optional Git Remote Sync Review", "可选 Git 远程同步审核"), &s_items);
             page_len.* += 1;
         }
     }
@@ -1267,6 +1333,7 @@ const Content = struct {
         self.states[13] = .{ .key = abi.view("settings.status"), .value = abi.view(owner.statusText()) };
         self.states[14] = .{ .key = abi.view(commit_msg_key), .value = abi.view("") };
         self.states[15] = .{ .key = abi.view(work_target_key), .value = abi.view("") };
+        self.states[16] = .{ .key = abi.view(sync_remote_key), .value = abi.view("origin") };
 
         // Top 3-tab navigation bar.
         const nav_buttons = &self.scratch_btns;
@@ -1314,6 +1381,7 @@ const Content = struct {
                 self.buildIndexReview(owner, lang, idle, page_items, &page_len);
                 self.buildCommitReview(owner, lang, idle, page_items, &page_len);
                 self.buildWorkspaceReview(owner, lang, idle, page_items, &page_len);
+                self.buildSyncReview(owner, lang, idle, page_items, &page_len);
                 self.buildGrantReview(owner, lang, idle, page_items, &page_len);
                 self.buildProjectForm(owner, lang, idle, page_items, &page_len);
             },
@@ -1399,6 +1467,9 @@ pub const Settings = struct {
     work_review: ?*WorkspaceReview = null,
     work_review_result: ?*git_work.Plan = null,
     work_result: ?IndexResult = null,
+    sync_review: ?*SyncReview = null,
+    sync_review_result: ?*git_sync.Plan = null,
+    sync_result: ?IndexResult = null,
     remote_result: ?forge.Remotes = null,
     metadata_result: ?forge.Metadata = null,
     project_task: ?async_host.Task = null,
@@ -2568,6 +2639,34 @@ pub const Settings = struct {
                 self.work_result = .applied;
                 diag.event("vcs-git-work-applied");
             },
+            .sync_review => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                const plan = allocator.create(git_sync.Plan) catch return @backingInt(async_host.TaskState.failed);
+                plan.* = git_sync.observePlan(io.io(), &request.request) catch |err| {
+                    allocator.destroy(plan);
+                    diag.status("vcs-git-sync-review", @intFromError(err));
+                    return @backingInt(async_host.TaskState.failed);
+                };
+                self.sync_review_result = plan;
+            },
+            .sync_apply => |request| {
+                const allocator = std.heap.page_allocator;
+                var io = std.Io.Threaded.init(allocator, .{});
+                defer io.deinit();
+                git_sync.applyPlan(allocator, io.io(), &request.plan, .{ .check = cancelled, .context = context.*.context }) catch |err| {
+                    self.sync_result = switch (err) {
+                        error.RemoteSyncAppliedCleanupFailed => .cleanup_failed,
+                        error.Cancelled => .cancelled,
+                        else => .not_applied,
+                    };
+                    diag.status("vcs-git-sync-apply", @intFromError(err));
+                    return @backingInt(if (err == error.Cancelled) async_host.TaskState.cancelled else async_host.TaskState.failed);
+                };
+                self.sync_result = .applied;
+                diag.event("vcs-git-sync-applied");
+            },
         }
         return @backingInt(async_host.TaskState.completed);
     }
@@ -2586,6 +2685,10 @@ pub const Settings = struct {
             allocator.destroy(ptr);
             self.work_review = null;
         }
+        if (self.sync_review) |ptr| {
+            allocator.destroy(ptr);
+            self.sync_review = null;
+        }
     }
 
     fn clearHeapResults(self: *Settings) void {
@@ -2601,6 +2704,10 @@ pub const Settings = struct {
         if (self.work_review_result) |ptr| {
             allocator.destroy(ptr);
             self.work_review_result = null;
+        }
+        if (self.sync_review_result) |ptr| {
+            allocator.destroy(ptr);
+            self.sync_review_result = null;
         }
     }
 
@@ -2625,6 +2732,7 @@ pub const Settings = struct {
         self.index_result = null;
         self.commit_result = null;
         self.work_result = null;
+        self.sync_result = null;
         self.clearHeapResults();
         const descriptor: async_host.Descriptor = .{
             .size = async_host.descriptor_v1_size,
@@ -2965,6 +3073,54 @@ pub const Settings = struct {
         self.status = .work_applying;
     }
 
+    noinline fn fillSyncScope(self: *Settings, project: *const Project, action: git_sync.Action, out: *git_sync.Plan.Scope) !void {
+        if (comptime builtin.os.tag != .windows) return error.Unavailable;
+        if (project.kind) |kind| if (kind != .git) return error.Argument;
+        var buffer: [git_sync.max_remote_name_bytes + 1]u8 = undefined;
+        const raw_remote = try self.read(sync_remote_key, &buffer);
+        const trimmed = std.mem.trim(u8, raw_remote, " \t\r\n");
+        const remote = try git_sync.RemoteName.init(if (trimmed.len > 0) trimmed else "origin");
+        out.* = .{
+            .root = project.root,
+            .tool = self.stored.tools[0] orelse return error.Argument,
+            .action = action,
+            .remote = remote,
+            .generation = self.stored.version,
+        };
+    }
+
+    noinline fn reviewSync(self: *Settings, action: git_sync.Action) !void {
+        if (self.sync_review) |ptr| {
+            std.heap.page_allocator.destroy(ptr);
+            self.sync_review = null;
+        }
+        const project = try self.selected();
+        const req = try std.heap.page_allocator.create(SyncRequest);
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(req);
+        req.scope = Scope.from(project, self.stored.version);
+        try self.fillSyncScope(project, action, &req.request);
+        transferred = true;
+        try self.startExternal(.{ .sync_review = req });
+        self.status = .sync_preparing;
+    }
+
+    noinline fn confirmSync(self: *Settings) !void {
+        const review = self.sync_review orelse return error.State;
+        self.sync_review = null;
+        var transferred = false;
+        errdefer if (!transferred) std.heap.page_allocator.destroy(review);
+        const project = try self.selected();
+        if (!review.scope.matches(project, self.stored.version)) return error.State;
+        const current = try std.heap.page_allocator.create(git_sync.Plan.Scope);
+        defer std.heap.page_allocator.destroy(current);
+        try self.fillSyncScope(project, review.plan.scope.action, current);
+        if (!review.plan.scope.eql(current)) return error.RemoteReviewChanged;
+        transferred = true;
+        try self.startExternal(.{ .sync_apply = review });
+        self.status = .sync_applying;
+    }
+
     fn cancelExternal(self: *Settings) !void {
         const task = if (self.browser) |*value| value else return error.Unavailable;
         if (!task.occupied() or self.external_discard) return error.State;
@@ -2987,6 +3143,7 @@ pub const Settings = struct {
             self.index_result = null;
             self.commit_result = null;
             self.work_result = null;
+            self.sync_result = null;
             self.clearHeapResults();
         }
         if (job == .index_apply or job == .batch_index_apply) {
@@ -3013,6 +3170,15 @@ pub const Settings = struct {
                 .cleanup_failed => .work_cleanup_failed,
                 .not_applied => .work_not_applied,
                 .cancelled => .work_cancelled,
+            };
+            return;
+        }
+        if (job == .sync_apply) {
+            self.status = switch (self.sync_result orelse if (state == .cancelled) IndexResult.cancelled else .not_applied) {
+                .applied => .sync_applied,
+                .cleanup_failed => .sync_cleanup_failed,
+                .not_applied => .sync_not_applied,
+                .cancelled => .sync_cancelled,
             };
             return;
         }
@@ -3119,7 +3285,23 @@ pub const Settings = struct {
                 }
                 self.status = .work_not_applied;
             },
-            .index_apply, .batch_index_apply, .commit_apply, .work_apply => unreachable,
+            .sync_review => |req| {
+                if (state == .completed) {
+                    if (self.sync_review_result) |plan_ptr| {
+                        const review = std.heap.page_allocator.create(SyncReview) catch {
+                            self.status = .sync_not_applied;
+                            return;
+                        };
+                        review.* = .{ .scope = req.scope, .plan = plan_ptr.* };
+                        if (self.sync_review) |old| std.heap.page_allocator.destroy(old);
+                        self.sync_review = review;
+                        self.status = .sync_review_ready;
+                        return;
+                    }
+                }
+                self.status = .sync_not_applied;
+            },
+            .index_apply, .batch_index_apply, .commit_apply, .work_apply, .sync_apply => unreachable,
         }
     }
 
@@ -3274,6 +3456,17 @@ pub const Settings = struct {
                         self.work_review = null;
                     }
                     self.status = .work_cancelled;
+                },
+                78 => self.reviewSync(.fetch),
+                79 => self.reviewSync(.pull_ff_only),
+                80 => self.reviewSync(.push),
+                81 => self.confirmSync(),
+                82 => {
+                    if (self.sync_review) |ptr| {
+                        std.heap.page_allocator.destroy(ptr);
+                        self.sync_review = null;
+                    }
+                    self.status = .sync_cancelled;
                 },
                 else => return,
             };
@@ -3515,6 +3708,7 @@ const SettingsFixture = struct {
     index_input: []const u8 = "",
     commit_input: []const u8 = "",
     work_input: []const u8 = "",
+    sync_input: []const u8 = "origin",
 
     task_state: async_host.TaskState = .running,
     task_starts: usize = 0,
@@ -3626,7 +3820,7 @@ const SettingsFixture = struct {
     fn getState(user: ?*anyopaque, _: u64, key: abi.StringView, bytes: [*c]u8, capacity: u32, needed: [*c]u32) callconv(.c) abi.Status {
         const self: *SettingsFixture = @ptrCast(@alignCast(user orelse return abi.error_argument));
         const k = abi.slice(key) orelse "";
-        const input = if (std.mem.eql(u8, k, index_path_key)) self.index_input else if (std.mem.eql(u8, k, commit_msg_key)) self.commit_input else if (std.mem.eql(u8, k, work_target_key)) self.work_input else self.input;
+        const input = if (std.mem.eql(u8, k, index_path_key)) self.index_input else if (std.mem.eql(u8, k, commit_msg_key)) self.commit_input else if (std.mem.eql(u8, k, work_target_key)) self.work_input else if (std.mem.eql(u8, k, sync_remote_key)) self.sync_input else self.input;
         if (input.len >= capacity) return abi.error_argument;
         @memcpy(bytes[0..input.len], input);
         needed.* = @intCast(input.len);
@@ -4542,4 +4736,81 @@ test "Git branch, stash, and opt-in discard reviews consume on drift and retain 
     fixture.task_state = .cancelled;
     try owner.pollBrowser();
     try std.testing.expectEqual(Status.work_applied, owner.status);
+}
+
+test "Git remote sync review consumes on remote drift and retains applied status after cancellation" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    const project = try Project.make("C:\\work\\repo", "");
+    var fixture: SettingsFixture = .{ .input = &project.key, .sync_input = "origin" };
+    const owner = try std.testing.allocator.create(Settings);
+    defer std.testing.allocator.destroy(owner);
+    owner.* = .{
+        .host = undefined,
+        .user = &fixture,
+        .current = &SettingsFixture.current,
+        .updated = &SettingsFixture.updated,
+        .active = true,
+        .loaded = true,
+        .render_ok = true,
+        .page = 7,
+        .panel = .{ .id = 7, .table = .{ .context = &fixture, .update = &SettingsFixture.update, .get_state = &SettingsFixture.getState } },
+        .browser = try async_host.Task.init(fixture.taskTable()),
+    };
+    defer owner.retireAtHostDestroy();
+    owner.stored.projects[0] = project;
+    owner.stored.count = 1;
+    owner.stored.version = 8;
+    owner.stored.tools[0] = try identity.Path.init("C:\\tools\\git.exe");
+
+    try owner.reviewSync(.push);
+    try std.testing.expect(owner.external_job.? == .sync_review);
+    const plan = try std.heap.page_allocator.create(git_sync.Plan);
+    plan.* = .{ .scope = owner.external_job.?.sync_review.request, .evidence = .{
+        .tool = .{ .identity = @splat(1), .contents = @splat(2) },
+        .repository = @splat(3),
+        .metadata = @splat(4),
+        .config = .{ .identity = @splat(5), .contents = @splat(6) },
+        .branch_ref = try git_commit.RefPath.init("refs/heads/main"),
+        .head = @splat('e'),
+        .head_file = .{ .identity = @splat(7), .contents = @splat(8) },
+        .reference = .{ .identity = @splat(9), .contents = @splat(10) },
+        .index = .{ .identity = @splat(11), .contents = @splat(12) },
+        .remote_url = try git_sync.RemoteUrl.initHttps("https://github.com/strangelion/pulse-extras.git"),
+    } };
+    owner.sync_review_result = plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.sync_review_ready, owner.status);
+    owner.render();
+    try std.testing.expect(owner.render_ok);
+
+    fixture.sync_input = "upstream";
+    try std.testing.expectError(error.RemoteReviewChanged, owner.confirmSync());
+    try std.testing.expect(!owner.externalBusy() and owner.sync_review == null);
+
+    fixture.sync_input = "origin";
+    try owner.reviewSync(.fetch);
+    const fetch_plan = try std.heap.page_allocator.create(git_sync.Plan);
+    fetch_plan.* = .{ .scope = owner.external_job.?.sync_review.request, .evidence = .{
+        .tool = .{ .identity = @splat(1), .contents = @splat(2) },
+        .repository = @splat(3),
+        .metadata = @splat(4),
+        .config = .{ .identity = @splat(5), .contents = @splat(6) },
+        .branch_ref = try git_commit.RefPath.init("refs/heads/main"),
+        .head = @splat('f'),
+        .head_file = .{ .identity = @splat(7), .contents = @splat(8) },
+        .reference = .{ .identity = @splat(9), .contents = @splat(10) },
+        .index = .{ .identity = @splat(11), .contents = @splat(12) },
+        .remote_url = try git_sync.RemoteUrl.initHttps("https://github.com/strangelion/pulse-extras.git"),
+    } };
+    owner.sync_review_result = fetch_plan;
+    fixture.task_state = .completed;
+    try owner.pollBrowser();
+    try owner.confirmSync();
+    try std.testing.expect(owner.external_job.? == .sync_apply and owner.sync_review == null);
+    try owner.cancelExternal();
+    owner.sync_result = .applied;
+    fixture.task_state = .cancelled;
+    try owner.pollBrowser();
+    try std.testing.expectEqual(Status.sync_applied, owner.status);
 }

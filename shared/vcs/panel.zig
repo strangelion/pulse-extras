@@ -765,7 +765,7 @@ pub const Content = struct {
         items[count] = self.makeText("vcs.detail.heading", "", loc(lang, "Local read-only details", "本地只读详情"), "caption");
         count += 1;
         if (kind == .git and @import("builtin").os.tag == .windows) {
-            items[count] = self.makeText("vcs.detail.write-limit", "", loc(lang, "Use the project library to review Git stage/unstage, local commit/amend, branch, stash, or single-file discard. Remote sync remains separate.", "在项目库可审核 Git 暂存、本地提交/修订、分支、Stash 及单文件丢弃。远程同步需单独审核。"), "caption");
+            items[count] = self.makeText("vcs.detail.write-limit", "", loc(lang, "Use the project library to review Git stage/unstage, commit/amend, branch, stash, discard, or optional HTTPS fetch/pull(--ff-only)/push (no --force).", "在项目库可审核 Git 暂存、提交/修订、分支、Stash、单文件丢弃，以及可选的非交互 HTTPS Fetch / Pull(--ff-only) / Push（无 --force）。"), "caption");
         } else {
             items[count] = self.makeText("vcs.detail.write-limit", "", loc(lang, "Use a reviewed external client for repository mutations.", "如需修改仓库，请使用已确认的外部客户端。"), "caption");
         }

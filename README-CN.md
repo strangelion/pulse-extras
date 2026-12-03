@@ -20,7 +20,7 @@ VCS 的安装验收见[VCS 实机验收指南](docs/vcs-acceptance-runbook.md)�
 | 扩展 | 功能范围 | 当前状态 |
 | --- | --- | --- |
 | Hello Panel | 命令及 `pulse.context` 面板、工作区与侧边栏挂载 | 已在 Pulse 1.0.61 验证（2026-11-24） |
-| VCS | Git / Jujutsu / Subversion / Mercurial 只读操作，以及 Windows 下经审核的 Git 单文件暂存与取消暂存 | 已签名的 1.0.0-dev 预览版早于宿主线程栈修复和 Git 写入功能；更新安装包与实机验收尚待完成（[架构](docs/vcs-architecture.md)、[路线图](docs/roadmap.md)） |
+| VCS | Git / Jujutsu / Subversion / Mercurial 三标签只读工作台，以及 Windows 下经审核的 Git 单文件/批量暂存、本地提交/修订、分支、Stash、单文件丢弃与可选非交互 HTTPS 同步 | 已签名的 1.0.0-dev 预览版早于工作台改版、宿主线程栈修复与 Git 写入功能；更新安装包与实机验收尚待完成（[架构](docs/vcs-architecture.md)、[路线图](docs/roadmap.md)） |
 | Convert | 文件转换 | 计划中 |
 | Inspect | 二进制文件与软件包检查 | 计划中 |
 | Data | 数据库及科学数据预览 | 计划中 |

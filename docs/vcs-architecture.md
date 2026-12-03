@@ -495,3 +495,41 @@ negotiates them via `queryOptional` and degrades silently on V1-only hosts:
 Unit tests cover the mock host tables and fallback path; real installed Pulse
 1.0.62 host acceptance remains deferred to the consolidated acceptance round.
 
+### Workbench layout and reviewed Git P4A/P4B operations (2026-12-03)
+
+- **Three-tab workbench (`shared/vcs/panel.zig`, `shared/vcs/host_query.zig`, `shared/vcs/provider.zig`)**:
+  - Top 3-tab navigation (`Changes` / `History` / `Refs & Info`), 12-file and
+    16-line paging, Git `All / Staged / Unstaged` live-count filter bar, active
+    file highlight, instant diff on file click, instant revision inspect on
+    history click, and unified-diff header roles (`@@`, `diff --git`, `index`,
+    `---`, `+++`). Read-only multi-VCS contract (Git, JJ, SVN, Hg) is
+    preserved unchanged.
+- **Reviewed Git batch stage/unstage (`shared/vcs/git_index_review.zig`, `shared/vcs/git_index_transaction.zig`)**:
+  - Supports 1–32 comma-separated literal relative paths in a single atomic
+    `index.lock` transaction, hashing all unrelated index entries with SHA-256
+    and revalidating working files, HEAD, config, and live index before rename.
+- **Reviewed local Git commit / amend (`shared/vcs/git_commit_transaction.zig`)**:
+  - One-shot `Plan` with live revalidation, strict UTF-8 message validation
+    (1–4096 bytes) written exclusively to a nonce scratch directory, local
+    `[user]` author verification, disabled hooks (`core.hooksPath=<scratch>/disabled-hooks`,
+    `--no-verify`) and disabled signing (`commit.gpgsign=false`). Refuses
+    detached HEAD, conflicted index, empty commits on `.create`, amending merge
+    commits, worktrees, submodules, and active merge/rebase states, and verifies
+    post-commit HEAD and parent lineage.
+- **Reviewed local Git branch, stash, and opt-in file discard (`shared/vcs/git_workspace_transaction.zig`)**:
+  - Local branch create, branch switch (clean tracked worktree required),
+    safe delete (`git branch -d`, never `-D`), stash save/list/apply/pop, and
+    opt-in single-file tracked discard (`git restore --worktree`, explicitly
+    marked destructive with a `danger` confirmation button; refuses untracked
+    files). All execute with hooks disabled and one-shot revalidation.
+- **Optional reviewed Git remote sync (`shared/vcs/git_remote_sync.zig`)**:
+  - Opt-in `fetch`, `pull --ff-only`, and single-branch `push` (never `--force`,
+    `--force-with-lease`, `--delete`, `--tags`, or `--all`). Production Windows
+    policy restricts remotes strictly to `https://` URLs without embedded
+    credentials (`-c protocol.allow=never -c protocol.https.allow=always`,
+    `GIT_TERMINAL_PROMPT=0`, `credential.helper=`, `core.askPass=`, disabled
+    hooks). Isolated local-bare-remote fixtures verify real Git sync and
+    divergence rejection on both Linux and Windows; installed Pulse host
+    acceptance remains deferred (**NOT RUN**).
+
+

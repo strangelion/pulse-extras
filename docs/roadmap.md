@@ -281,11 +281,18 @@ review and real isolated fixture acceptance. Respect native Pulse file
 mutation and undo contracts; no universal undo, automatic snapshot, background
 write, force push or arbitrary CLI by default.
 
-The first P4A slice implements reviewed single-file Git stage and unstage
-on eligible standalone Windows checkouts. It keeps the working file, HEAD
-and unrelated staged entries intact. Git commit, Jujutsu mutations, SVN
-mutations and P4B still need their own implementation and acceptance.
-See [the P4A architecture](vcs-architecture.md#p4a-git-index-transaction-candidate)
+The P4A/P4B Git workbench stages (2026-12-03, **IMPLEMENTED / HOST DEFERRED**)
+extend the panel with a 3-tab workbench (`Changes` / `History` / `Refs & Info`),
+Git `All / Staged / Unstaged` scope filtering and 12-file/16-line paging, and
+add reviewed Windows Git transactions in the Project Library: single and
+atomic 1–32 file batch stage/unstage, local commit/amend (hooks & signing
+disabled), local branch create/switch/safe-delete (`-d`), stash
+save/list/apply/pop, opt-in single-file tracked discard, and optional
+non-interactive HTTPS-only remote `fetch` / `pull --ff-only` / single-branch
+`push` (never `--force`). Jujutsu mutations, SVN mutations, Mercurial
+mutations, interactive credential management and actual installed Pulse host
+acceptance remain open / deferred.
+See [the P4A/P4B architecture](vcs-architecture.md#workbench-layout-and-reviewed-git-p4ap4b-operations-2026-12-03)
 and [installed checks](vcs-acceptance-runbook.md#p4a-single-file-git-index-writes).
 
 **Exit:** per-operation risk/consent and capability tests, concurrent change,

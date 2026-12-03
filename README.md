@@ -22,7 +22,7 @@ Current stage order, actual blockers and exit criteria are in the
 | Extension | Scope | Status |
 | --- | --- | --- |
 | Hello Panel | Command + `pulse.context` panel, workspace and sidebar placement | Verified on Pulse 1.0.61 (2026-11-24) |
-| VCS | Git / Jujutsu / Subversion / Mercurial reads and reviewed single-file Git stage/unstage on Windows | The signed 1.0.0-dev preview predates the owner-thread stack fix and Git writes. An updated package and installed acceptance are pending ([architecture](docs/vcs-architecture.md), [roadmap](docs/roadmap.md)) |
+| VCS | Git / Jujutsu / Subversion / Mercurial 3-tab read-only workbench plus reviewed Windows Git stage/unstage (single & batch), local commit/amend, branch, stash, opt-in discard and optional HTTPS-only sync | The signed 1.0.0-dev preview predates the workbench layout, owner-thread stack fix and reviewed Git operations. An updated package and installed acceptance are pending ([architecture](docs/vcs-architecture.md), [roadmap](docs/roadmap.md)) |
 | Convert | File conversion | Planned |
 | Inspect | Binary and package inspection | Planned |
 | Data | Database and scientific data preview | Planned |

@@ -26,7 +26,7 @@ const Modules = struct {
     vcs_jj: *std.Build.Module,
     vcs_svn: *std.Build.Module,
     vcs_hg: *std.Build.Module,
-    all: [59]std.Build.Module.Import = undefined,
+    all: [60]std.Build.Module.Import = undefined,
 
     fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, vcs_test_config: *std.Build.Module, companion_config: *std.Build.Module) Modules {
         const raw = b.createModule(.{
@@ -474,6 +474,22 @@ const Modules = struct {
                 .{ .name = "vcs_git_commit_transaction", .module = vcs_git_commit_transaction },
             },
         });
+        const vcs_git_remote_sync = b.createModule(.{
+            .root_source_file = b.path("shared/vcs/git_remote_sync.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "pulse_process", .module = process_mod },
+                .{ .name = "vcs_provider", .module = vcs_provider },
+                .{ .name = "vcs_approval", .module = vcs_approval },
+                .{ .name = "vcs_identity", .module = vcs_identity },
+                .{ .name = "vcs_windows_evidence", .module = vcs_windows_evidence },
+                .{ .name = "process_trust", .module = process_trust },
+                .{ .name = "vcs_cli", .module = vcs_cli },
+                .{ .name = "vcs_git_index_transaction", .module = vcs_git_index_transaction },
+                .{ .name = "vcs_git_commit_transaction", .module = vcs_git_commit_transaction },
+            },
+        });
         const secret_protection = b.createModule(.{
             .root_source_file = b.path("shared/security/secret_protection.zig"),
             .target = target,
@@ -606,6 +622,7 @@ const Modules = struct {
             .{ .name = "vcs_git_index_transaction", .module = vcs_git_index_transaction },
             .{ .name = "vcs_git_commit_transaction", .module = vcs_git_commit_transaction },
             .{ .name = "vcs_git_workspace_transaction", .module = vcs_git_workspace_transaction },
+            .{ .name = "vcs_git_remote_sync", .module = vcs_git_remote_sync },
             .{ .name = "vcs_jj", .module = vcs_jj },
             .{ .name = "vcs_svn", .module = vcs_svn },
             .{ .name = "vcs_hg", .module = vcs_hg },
