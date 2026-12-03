@@ -69,6 +69,11 @@ static void batch_fixture(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     PulseBatchRegion edge={10,0,2,1};
     CHECK(pulse_batch_atlas_rgba(tex,256,16,16,edge,alpha,sizeof(alpha),2,1,0,0));
     CHECK(tex[10]==0x80643219u&&tex[11]==0&&tex[12]==0xff00ff00u);
+    const uint8_t pbgra[8]={200,100,50,128,10,20,30,255};
+    PulseBatchRegion pedge={13,0,2,1};
+    CHECK(!pulse_batch_atlas_pbgra(tex,256,16,16,pedge,(const uint8_t *)tex,1024,16,16,0,0));
+    CHECK(pulse_batch_atlas_pbgra(tex,256,16,16,pedge,pbgra,sizeof(pbgra),2,1,0,0));
+    CHECK(tex[13]==0x80326480u&&tex[14]==0xff1e140au&&tex[15]==0xff00ff00u);
     /* Companion 192x208 cells: 20 per 1024x1024 page. V2 has 88 frames;
        a 32-frame activity strip also crosses a page boundary. */
     uint32_t page=UINT32_MAX;PulseBatchRegion cell={0};

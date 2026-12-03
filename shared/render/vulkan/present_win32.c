@@ -183,6 +183,15 @@ VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
         region,rgba,bytes,stride,rows,sx,sy))return VK_ERROR_INITIALIZATION_FAILED;
     return flush_buffer(s->group,&s->buffers[0],s->buffers[0].bytes);
 }
+VkResult pulse_vk_scene_upload_pbgra(PulseVkScene *s,PulseBatchRegion region,
+    const uint8_t *pbgra,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy){
+    if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;
+    if(s->failed)return VK_ERROR_DEVICE_LOST;
+    if(s->phase)return VK_NOT_READY;
+    if(!pulse_batch_atlas_pbgra(s->buffers[0].mapped,(size_t)s->aw*s->ah,s->aw,s->ah,
+        region,pbgra,bytes,stride,rows,sx,sy))return VK_ERROR_INITIALIZATION_FAILED;
+    return flush_buffer(s->group,&s->buffers[0],s->buffers[0].bytes);
+}
 VkResult pulse_vk_scene_submit_extent(PulseVkScene *s,uint32_t w,uint32_t h,
     const PulseBatchItem *items,uint32_t count,uint32_t clear){
     if(!scene_owner(s)||s->closing)return VK_ERROR_INITIALIZATION_FAILED;

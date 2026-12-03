@@ -60,6 +60,14 @@ typedef struct {
     uint32_t hud_kind,hud_value,hud_aux,prev_ac_line,prev_bat_pct,power_init;
     uint64_t hud_until_ms;
     WCHAR hud_text[48];
+    uint32_t active_tab,shelf_slot_count;
+    int32_t shelf_slot_selected;
+    uint32_t shelf_slot_reserved;
+    uint64_t shelf_slot_ids[4];
+    uint32_t shelf_thumb_valid[4];
+    uint64_t shelf_thumb_gen[4];
+    const uint8_t *shelf_thumb_bgra[4];
+    WCHAR shelf_slot_names[4][40];
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -222,7 +230,7 @@ static HRESULT STDMETHODCALLTYPE enter(IDropTarget *p,IDataObject *obj,DWORD key
     *effect=owner&&owner->drop_ready&&obj&&(*effect&DROPEFFECT_COPY)&&
         IDataObject_QueryGetData(obj,&f)==S_OK?DROPEFFECT_COPY:DROPEFFECT_NONE;
     owner=target(p)->owner;
-    if(owner) {owner->drag_active=*effect==DROPEFFECT_COPY;signal_feedback(owner,owner->drag_active?1u:3u);}
+    if(owner) {owner->drag_active=*effect==DROPEFFECT_COPY;if(owner->drag_active)owner->active_tab=1;signal_feedback(owner,owner->drag_active?1u:3u);}
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE over(IDropTarget *p,DWORD keys,POINTL pt,DWORD *effect) {
@@ -318,19 +326,21 @@ static int diameter(Island *s,HWND w,int width,int height) {
 }
 typedef struct {
     RECT header,weather_btn,timer_btn;
-    RECT prev_btn,item_box,next_btn,remove_btn;
+    RECT tabs[3];
+    RECT prev_btn,item_box,next_btn,remove_btn,clear_btn;
+    RECT shelf_cards[4];
     RECT media_card,media_art,media_title,media_artist,media_spec;
     RECT media_seek,media_time_l,media_time_r;
     RECT media[4];
+    RECT tool_timer_box,tool_timer_btn,tool_presets[4];
+    RECT tool_weather_box,tool_lua_box;
     RECT lua_box;
     RECT actions[3];
-    int has_media,has_media_card,has_weather,has_timer,has_remove,has_lua;
+    int tab,has_media,has_media_card,has_weather,has_timer,has_remove,has_lua;
 } IslandLayout;
 static int island_expanded_height_dip(const Island *s){
-    int h=142;
-    if(s->visual.widget_media)h=(s->media_active?240:178);
-    if(s->lua_active)h+=36;
-    return h;
+    (void)s;
+    return 226;
 }
 static int island_compact_width_dip(const Island *s){
     int base=224;
@@ -344,84 +354,143 @@ static int island_compact_width_dip(const Island *s){
 static IslandLayout island_compute_layout(Island *s,HWND w,int width,int height,int q){
     IslandLayout l={0};
     int pad=scaled(w,10)*q,gap=scaled(w,6)*q;
-    int r0=vertical(s,w,42)*q;
-    int r1=vertical(s,w,86)*q;
+    int r0=vertical(s,w,40)*q;
+    l.tab=(int)(s->active_tab%3u);
     l.header=(RECT){0,0,width,r0};
     int right_edge=width-pad;
     l.has_weather=(s->visual.widget_weather!=0);
     if(l.has_weather){
-        int ww=scaled(w,98)*q;
+        int ww=scaled(w,94)*q;
         if(ww>width/3)ww=width/3;
         l.weather_btn=(RECT){right_edge-ww,scaled(w,6)*q,right_edge,r0-scaled(w,6)*q};
         right_edge=l.weather_btn.left-gap;
     }
     l.has_timer=(s->visual.widget_timer!=0);
     if(l.has_timer){
-        int tw=scaled(w,74)*q;
+        int tw=scaled(w,70)*q;
         if(tw>width/4)tw=width/4;
         l.timer_btn=(RECT){right_edge-tw,scaled(w,6)*q,right_edge,r0-scaled(w,6)*q};
     }
-    int nav_w=scaled(w,30)*q;
-    int item_top=r0+scaled(w,4)*q,item_bot=r1-scaled(w,4)*q;
-    l.prev_btn=(RECT){pad,item_top,pad+nav_w,item_bot};
-    l.has_remove=(s->shown_count>0);
-    if(l.has_remove){
-        l.remove_btn=(RECT){width-pad-nav_w,item_top,width-pad,item_bot};
-        l.next_btn=(RECT){l.remove_btn.left-gap-nav_w,item_top,l.remove_btn.left-gap,item_bot};
-    }else{
-        l.next_btn=(RECT){width-pad-nav_w,item_top,width-pad,item_bot};
+    /* Segmented 3-tab bar */
+    int tab_top=r0+scaled(w,2)*q,tab_bot=tab_top+vertical(s,w,26)*q;
+    int tab_avail=width-pad*2-gap*2;
+    int tw=tab_avail>0?tab_avail/3:0;
+    for(int i=0;i<3;i++){
+        int x0=pad+i*(tw+gap);
+        int x1=(i==2)?(width-pad):(x0+tw);
+        l.tabs[i]=(RECT){x0,tab_top,x1,tab_bot};
     }
-    l.item_box=(RECT){l.prev_btn.right+gap,item_top,l.next_btn.left-gap,item_bot};
-    int cur_y=r1+scaled(w,2)*q;
-    l.has_media=(s->visual.widget_media!=0);
-    l.has_media_card=(s->visual.widget_media!=0&&s->media_active!=0);
-    if(l.has_media_card){
-        int card_h=vertical(s,w,60)*q;
-        l.media_card=(RECT){pad,cur_y,width-pad,cur_y+card_h};
-        int art_s=scaled(w,40)*q;
-        if(art_s>card_h-scaled(w,8)*q)art_s=card_h-scaled(w,8)*q;
-        int art_y=cur_y+(card_h-art_s)/2;
-        l.media_art=(RECT){pad+scaled(w,6)*q,art_y,pad+scaled(w,6)*q+art_s,art_y+art_s};
-        int spec_w=scaled(w,28)*q;
-        int tx0=l.media_art.right+scaled(w,8)*q;
-        int tx1=l.media_card.right-scaled(w,8)*q;
-        int top_h=vertical(s,w,20)*q;
-        int mid_h=vertical(s,w,16)*q;
-        l.media_title=(RECT){tx0,cur_y+scaled(w,4)*q,tx1-spec_w-scaled(w,4)*q,cur_y+scaled(w,4)*q+top_h};
-        l.media_spec=(RECT){tx1-spec_w,cur_y+scaled(w,6)*q,tx1,cur_y+scaled(w,4)*q+top_h};
-        l.media_artist=(RECT){tx0,l.media_title.bottom,tx1,l.media_title.bottom+mid_h};
-        int seek_top=l.media_artist.bottom+scaled(w,2)*q;
-        int seek_bot=l.media_card.bottom-scaled(w,3)*q;
-        int time_w=scaled(w,36)*q;
-        l.media_time_l=(RECT){tx0,seek_top,tx0+time_w,seek_bot};
-        l.media_time_r=(RECT){tx1-time_w,seek_top,tx1,seek_bot};
-        l.media_seek=(RECT){l.media_time_l.right+scaled(w,4)*q,seek_top,l.media_time_r.left-scaled(w,4)*q,seek_bot};
-        cur_y=l.media_card.bottom+scaled(w,5)*q;
-    }
-    if(l.has_media){
-        int m_top=cur_y,m_bot=m_top+vertical(s,w,34)*q;
-        int avail=width-pad*2-gap*3;
-        int mw=avail>0?avail/4:0;
-        for(int i=0;i<4;i++){
-            int x0=pad+i*(mw+gap);
-            int x1=(i==3)?(width-pad):(x0+mw);
-            l.media[i]=(RECT){x0,m_top,x1,m_bot};
-        }
-        cur_y=m_bot+scaled(w,6)*q;
-    }
-    l.has_lua=(s->lua_active!=0);
-    if(l.has_lua){
-        int lua_bot=cur_y+vertical(s,w,30)*q;
-        l.lua_box=(RECT){pad,cur_y,width-pad,lua_bot};
-        cur_y=lua_bot+scaled(w,6)*q;
-    }
+    int body_top=tab_bot+scaled(w,6)*q;
+    int act_h=vertical(s,w,30)*q;
     int act_bot=height-scaled(w,10)*q;
+    int act_top=act_bot-act_h;
+    int body_bot=act_top-scaled(w,6)*q;
     int act_avail=width-pad*2-gap*2;
     int aw=act_avail>0?act_avail/3:0;
     for(int i=0;i<3;i++){
         int x0=pad+i*(aw+gap);
         int x1=(i==2)?(width-pad):(x0+aw);
-        l.actions[i]=(RECT){x0,cur_y,x1,act_bot};
+        l.actions[i]=(RECT){x0,act_top,x1,act_bot};
+    }
+    l.has_media=(s->visual.widget_media!=0);
+    l.has_media_card=(s->visual.widget_media!=0&&s->media_active!=0);
+    l.has_remove=(s->shown_count>0);
+    l.has_lua=(s->lua_active!=0);
+
+    if(l.tab==0){
+        /* Tab 0: Overview (Now Playing Card + Vector Media Controls, or Quick Shelf when media off) */
+        int cur_y=body_top;
+        if(l.has_media){
+            int card_h=vertical(s,w,64)*q;
+            l.media_card=(RECT){pad,cur_y,width-pad,cur_y+card_h};
+            int art_s=scaled(w,44)*q;
+            if(art_s>card_h-scaled(w,8)*q)art_s=card_h-scaled(w,8)*q;
+            int art_y=cur_y+(card_h-art_s)/2;
+            l.media_art=(RECT){pad+scaled(w,8)*q,art_y,pad+scaled(w,8)*q+art_s,art_y+art_s};
+            int spec_w=scaled(w,28)*q;
+            int tx0=l.media_art.right+scaled(w,8)*q;
+            int tx1=l.media_card.right-scaled(w,8)*q;
+            int top_h=vertical(s,w,20)*q;
+            int mid_h=vertical(s,w,16)*q;
+            l.media_title=(RECT){tx0,cur_y+scaled(w,5)*q,tx1-spec_w-scaled(w,4)*q,cur_y+scaled(w,5)*q+top_h};
+            l.media_spec=(RECT){tx1-spec_w,cur_y+scaled(w,7)*q,tx1,cur_y+scaled(w,5)*q+top_h};
+            l.media_artist=(RECT){tx0,l.media_title.bottom,tx1,l.media_title.bottom+mid_h};
+            int seek_top=l.media_artist.bottom+scaled(w,2)*q;
+            int seek_bot=l.media_card.bottom-scaled(w,4)*q;
+            int time_w=scaled(w,36)*q;
+            l.media_time_l=(RECT){tx0,seek_top,tx0+time_w,seek_bot};
+            l.media_time_r=(RECT){tx1-time_w,seek_top,tx1,seek_bot};
+            l.media_seek=(RECT){l.media_time_l.right+scaled(w,4)*q,seek_top,l.media_time_r.left-scaled(w,4)*q,seek_bot};
+            cur_y=l.media_card.bottom+scaled(w,6)*q;
+            int m_bot=body_bot;
+            if(m_bot-cur_y>vertical(s,w,36)*q)m_bot=cur_y+vertical(s,w,36)*q;
+            int avail=width-pad*2-gap*3;
+            int mw=avail>0?avail/4:0;
+            for(int i=0;i<4;i++){
+                int x0=pad+i*(mw+gap);
+                int x1=(i==3)?(width-pad):(x0+mw);
+                l.media[i]=(RECT){x0,cur_y,x1,m_bot};
+            }
+        }else{
+            int nav_w=scaled(w,30)*q;
+            int item_bot=cur_y+vertical(s,w,36)*q;
+            l.prev_btn=(RECT){pad,cur_y,pad+nav_w,item_bot};
+            if(l.has_remove){
+                l.remove_btn=(RECT){width-pad-nav_w,cur_y,width-pad,item_bot};
+                l.next_btn=(RECT){l.remove_btn.left-gap-nav_w,cur_y,l.remove_btn.left-gap,item_bot};
+            }else{
+                l.next_btn=(RECT){width-pad-nav_w,cur_y,width-pad,item_bot};
+            }
+            l.item_box=(RECT){l.prev_btn.right+gap,cur_y,l.next_btn.left-gap,item_bot};
+            cur_y=item_bot+scaled(w,8)*q;
+            if(l.has_lua){
+                l.lua_box=(RECT){pad,cur_y,width-pad,cur_y+vertical(s,w,34)*q};
+            }
+        }
+    }else if(l.tab==1){
+        /* Tab 1: Visual 2x2 File Shelf Grid + Shelf Controls */
+        int ctrl_h=vertical(s,w,28)*q;
+        int grid_bot=body_bot-ctrl_h-scaled(w,6)*q;
+        int grid_h=grid_bot-body_top;
+        int cell_h=(grid_h-gap)/2;
+        int cell_w=(width-pad*2-gap)/2;
+        for(int i=0;i<4;i++){
+            int col=i&1,row=i>>1;
+            int x0=pad+col*(cell_w+gap);
+            int x1=(col==1)?(width-pad):(x0+cell_w);
+            int y0=body_top+row*(cell_h+gap);
+            int y1=(row==1)?grid_bot:(y0+cell_h);
+            l.shelf_cards[i]=(RECT){x0,y0,x1,y1};
+        }
+        l.item_box=(RECT){pad,body_top,width-pad,grid_bot};
+        int c_top=grid_bot+scaled(w,6)*q,c_bot=body_bot;
+        int c_avail=width-pad*2-gap*3;
+        int cw=c_avail>0?c_avail/4:0;
+        l.prev_btn=(RECT){pad,c_top,pad+cw,c_bot};
+        l.next_btn=(RECT){l.prev_btn.right+gap,c_top,l.prev_btn.right+gap+cw,c_bot};
+        l.remove_btn=(RECT){l.next_btn.right+gap,c_top,l.next_btn.right+gap+cw,c_bot};
+        l.clear_btn=(RECT){l.remove_btn.right+gap,c_top,width-pad,c_bot};
+    }else{
+        /* Tab 2: Tools Hub (Custom Focus Timer + Presets, Weather, Lua Widget) */
+        int row_h=(body_bot-body_top-gap*2)/3;
+        int y0=body_top;
+        l.tool_timer_box=(RECT){pad,y0,width-pad,y0+row_h};
+        int tbtn_w=scaled(w,86)*q;
+        l.tool_timer_btn=(RECT){pad+scaled(w,4)*q,y0+scaled(w,3)*q,pad+scaled(w,4)*q+tbtn_w,y0+row_h-scaled(w,3)*q};
+        int px0=l.tool_timer_btn.right+scaled(w,6)*q;
+        int px1=width-pad-scaled(w,4)*q;
+        int pg=scaled(w,4)*q;
+        int pw=(px1-px0-pg*3)/4;
+        for(int i=0;i<4;i++){
+            int x0=px0+i*(pw+pg);
+            int x1=(i==3)?px1:(x0+pw);
+            l.tool_presets[i]=(RECT){x0,y0+scaled(w,4)*q,x1,y0+row_h-scaled(w,4)*q};
+        }
+        int y1=y0+row_h+gap;
+        l.tool_weather_box=(RECT){pad,y1,width-pad,y1+row_h};
+        int y2=y1+row_h+gap;
+        l.tool_lua_box=(RECT){pad,y2,width-pad,body_bot};
+        l.lua_box=l.tool_lua_box;
     }
     return l;
 }
@@ -429,7 +498,11 @@ enum {
     IBTN_NONE=0,IBTN_HEADER=1,IBTN_PREV=2,IBTN_NEXT=3,
     IBTN_MEDIA_PREV=4,IBTN_MEDIA_PLAY=5,IBTN_MEDIA_NEXT=6,IBTN_MEDIA_MUTE=7,
     IBTN_WHEEL=8,IBTN_SETTINGS=9,IBTN_CLOSE=10,IBTN_WEATHER=11,
-    IBTN_REMOVE=12,IBTN_TIMER=13,IBTN_LUA=14,IBTN_MEDIA_SEEK=15
+    IBTN_REMOVE=12,IBTN_TIMER=13,IBTN_LUA=14,IBTN_MEDIA_SEEK=15,
+    IBTN_TAB_0=16,IBTN_TAB_1=17,IBTN_TAB_2=18,
+    IBTN_SHELF_0=19,IBTN_SHELF_1=20,IBTN_SHELF_2=21,IBTN_SHELF_3=22,
+    IBTN_CLEAR_TRAY=23,
+    IBTN_TIMER_P0=24,IBTN_TIMER_P1=25,IBTN_TIMER_P2=26,IBTN_TIMER_P3=27
 };
 static int pt_in(RECT r,int x,int y){return r.right>r.left&&r.bottom>r.top&&x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;}
 static uint32_t island_hit_btn(Island *s,HWND w,int x,int y){
@@ -441,14 +514,31 @@ static uint32_t island_hit_btn(Island *s,HWND w,int x,int y){
     if(l.has_weather&&pt_in(l.weather_btn,x,y))return IBTN_WEATHER;
     if(l.has_timer&&pt_in(l.timer_btn,x,y))return IBTN_TIMER;
     if(pt_in(l.header,x,y))return IBTN_HEADER;
-    if(s->shown_count>0&&pt_in(l.prev_btn,x,y))return IBTN_PREV;
-    if(s->shown_count>0&&pt_in(l.next_btn,x,y))return IBTN_NEXT;
-    if(l.has_remove&&pt_in(l.remove_btn,x,y))return IBTN_REMOVE;
-    if(l.has_media_card&&s->media_dur_ms>0&&pt_in(l.media_seek,x,y))return IBTN_MEDIA_SEEK;
-    if(l.has_media){
-        for(int i=0;i<4;i++)if(pt_in(l.media[i],x,y))return (uint32_t)(IBTN_MEDIA_PREV+i);
+    for(int i=0;i<3;i++)if(pt_in(l.tabs[i],x,y))return (uint32_t)(IBTN_TAB_0+i);
+    if(l.tab==0){
+        if(l.has_media){
+            if(l.has_media_card&&s->media_dur_ms>0&&pt_in(l.media_seek,x,y))return IBTN_MEDIA_SEEK;
+            for(int i=0;i<4;i++)if(pt_in(l.media[i],x,y))return (uint32_t)(IBTN_MEDIA_PREV+i);
+        }else{
+            if(s->shown_count>0&&pt_in(l.prev_btn,x,y))return IBTN_PREV;
+            if(s->shown_count>0&&pt_in(l.next_btn,x,y))return IBTN_NEXT;
+            if(l.has_remove&&pt_in(l.remove_btn,x,y))return IBTN_REMOVE;
+            if(l.has_lua&&pt_in(l.lua_box,x,y))return IBTN_LUA;
+        }
+    }else if(l.tab==1){
+        for(uint32_t i=0;i<s->shelf_slot_count&&i<4u;i++){
+            if(pt_in(l.shelf_cards[i],x,y))return (uint32_t)(IBTN_SHELF_0+i);
+        }
+        if(s->shown_count>0&&pt_in(l.prev_btn,x,y))return IBTN_PREV;
+        if(s->shown_count>0&&pt_in(l.next_btn,x,y))return IBTN_NEXT;
+        if(l.has_remove&&pt_in(l.remove_btn,x,y))return IBTN_REMOVE;
+        if(s->shown_count>0&&pt_in(l.clear_btn,x,y))return IBTN_CLEAR_TRAY;
+    }else{
+        if(pt_in(l.tool_timer_btn,x,y))return IBTN_TIMER;
+        for(int i=0;i<4;i++)if(pt_in(l.tool_presets[i],x,y))return (uint32_t)(IBTN_TIMER_P0+i);
+        if(pt_in(l.tool_weather_box,x,y))return IBTN_WEATHER;
+        if(l.has_lua&&pt_in(l.tool_lua_box,x,y))return IBTN_LUA;
     }
-    if(l.has_lua&&pt_in(l.lua_box,x,y))return IBTN_LUA;
     for(int i=0;i<3;i++)if(pt_in(l.actions[i],x,y))return (uint32_t)(IBTN_WHEEL+i);
     return IBTN_NONE;
 }
@@ -842,98 +932,181 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         if(d)pulse_d2d_fill(d,line,bar);else island_fill(dc,line,bar);
     }
     if(s->expansion.current>0.05f) {
-        float item_a=shelf_smoother((s->expansion.current-.12f)/.62f);
-        /* Row 1: Tray item switcher + drag-out preview card + inline remove */
-        if(s->shown_count>0){
-            island_draw_pill_icon(d,dc,w,q,l.prev_btn,PULSE_ICON_CHEV_L,NULL,L"◀",background,accent,ink,item_a,s->hover_btn==IBTN_PREV||s->focus_part==4,s->press_btn==IBTN_PREV,high);
-            island_draw_pill_icon(d,dc,w,q,l.next_btn,PULSE_ICON_CHEV_R,NULL,L"▶",background,accent,ink,item_a,s->hover_btn==IBTN_NEXT||s->focus_part==5,s->press_btn==IBTN_NEXT,high);
-            if(l.has_remove)island_draw_pill_icon(d,dc,w,q,l.remove_btn,PULSE_ICON_CLOSE,NULL,L"✕",background,accent,ink,item_a,s->hover_btn==IBTN_REMOVE||s->focus_part==6,s->press_btn==IBTN_REMOVE,high);
+        float item_a=shelf_smoother((s->expansion.current-.12f)/.58f);
+        /* Segmented 3-tab bar: Overview / Shelf / Tools */
+        if(rc.bottom>=l.tabs[0].bottom){
+            WCHAR t1[32]={0};
+            if(s->shown_count>0)swprintf(t1,32,L"暂存架 (%u)",s->shown_count);
+            else lstrcpynW(t1,L"暂存架",32);
+            const WCHAR *tlabels[3]={L"总览",t1,L"工具"};
+            const int ticons[3]={PULSE_ICON_MUSIC,PULSE_ICON_FOLDER,PULSE_ICON_TIMER};
+            for(int i=0;i<3;i++){
+                uint32_t bid=(uint32_t)(IBTN_TAB_0+i);
+                int selected=(l.tab==i);
+                int hovered=(s->hover_btn==bid);
+                island_draw_pill_icon(d,dc,w,q,l.tabs[i],ticons[i],tlabels[i],tlabels[i],background,accent,ink,item_a,selected||hovered,selected||(s->press_btn==bid),high);
+            }
         }
-        if(!high&&l.item_box.right>l.item_box.left&&l.item_box.bottom>l.item_box.top){
-            island_round(d,dc,l.item_box,scaled(w,10)*q,shelf_blend(background,shelf_blend(background,ink,.07f),item_a),0);
-        }
-        if(s->shown_count==0){
-            swprintf(text,160,L"%ls",s->target&&s->drop_ready?L"托盘为空 · 拖入文件到此暂存":L"托盘为空");
-        }else if(s->drag_ready&&s->selected_name[0]){
-            if(s->selected_index>0)swprintf(text,160,L"[%u/%u] %ls · 拖出",s->selected_index,s->shown_count,s->selected_name);
-            else swprintf(text,160,L"%ls · 可拖出",s->selected_name);
-        }else if(s->selected_name[0]){
-            swprintf(text,160,L"%ls",s->selected_name);
+        if(l.tab==0){
+            if(l.has_media){
+                if(rc.bottom>=l.media_card.bottom){
+                    float ca=shelf_smoother((s->expansion.current-.24f)/.52f);
+                    if(!high){
+                        island_round(d,dc,l.media_card,scaled(w,12)*q,shelf_blend(background,shelf_blend(background,ink,.08f),ca),0);
+                    }
+                    island_draw_art(d,dc,w,q,s,l.media_art,background,accent,ink,ca);
+                    const WCHAR *mt=s->media_active?(s->media_title[0]?s->media_title:(s->media_playing?L"正在播放":L"已暂停")):L"暂无媒体播放";
+                    const WCHAR *ma_txt=s->media_active?(s->media_artist[0]?s->media_artist:(s->media_playing?L"系统媒体会话":L"点击下方播放继续")):L"打开音乐/视频后将实时显示封面与进度";
+                    island_text_left(d,dc,mt,l.media_title,high?ink:shelf_blend(background,ink,ca));
+                    island_text_left(d,dc,ma_txt,l.media_artist,high?ink:shelf_blend(background,muted,ca));
+                    if(s->media_active){
+                        island_draw_spectrum(d,dc,w,q,l.media_spec,s->spectrum,high?ink:shelf_blend(background,s->media_playing?accent:muted,ca));
+                        uint64_t live_pos=island_live_pos_ms(s,now);
+                        WCHAR tl[16]={0},tr[16]={0};
+                        island_fmt_mmss(live_pos,tl,16);
+                        island_fmt_mmss(s->media_dur_ms,tr,16);
+                        island_text_left(d,dc,tl,l.media_time_l,high?ink:shelf_blend(background,muted,ca));
+                        island_text(d,dc,tr,l.media_time_r,high?ink:shelf_blend(background,muted,ca));
+                        int sw=l.media_seek.right-l.media_seek.left;
+                        if(sw>scaled(w,12)*q){
+                            int cy=(l.media_seek.top+l.media_seek.bottom)/2;
+                            int th=scaled(w,4)*q;if(th<2)th=2;
+                            RECT track={l.media_seek.left,cy-th/2,l.media_seek.right,cy+(th+1)/2};
+                            island_round(d,dc,track,th,high?GetSysColor(COLOR_BTNFACE):shelf_blend(background,ink,.18f*ca),0);
+                            float frac=s->media_dur_ms>0?(float)live_pos/(float)s->media_dur_ms:0.0f;
+                            if(frac<0.0f)frac=0.0f;
+                            if(frac>1.0f)frac=1.0f;
+                            int fw=(int)((float)sw*frac);
+                            if(fw>0){
+                                if(fw<th)fw=th;
+                                RECT fill={l.media_seek.left,cy-th/2,l.media_seek.left+fw,cy+(th+1)/2};
+                                island_round(d,dc,fill,th,high?GetSysColor(COLOR_HIGHLIGHT):shelf_blend(background,accent,ca),0);
+                            }
+                            if(s->media_dur_ms>0&&(s->hover_btn==IBTN_MEDIA_SEEK||s->press_btn==IBTN_MEDIA_SEEK)){
+                                int knob=scaled(w,9)*q;
+                                int kx=l.media_seek.left+fw;
+                                RECT kb={kx-knob/2,cy-knob/2,kx+(knob+1)/2,cy+(knob+1)/2};
+                                island_round(d,dc,kb,knob,high?ink:RGB(255,255,255),0);
+                            }
+                        }
+                    }
+                }
+                if(rc.bottom>=l.media[0].bottom){
+                    float ma=shelf_smoother((s->expansion.current-.34f)/.48f);
+                    WCHAR vol_lbl[16]=L"静音";
+                    WCHAR vol_fb[24]=L"🔇";
+                    if(s->volume_valid){
+                        if(s->volume_muted){lstrcpynW(vol_lbl,L"静音",16);lstrcpynW(vol_fb,L"🔇 静音",24);}
+                        else {swprintf(vol_lbl,16,L"%u%%",s->volume_percent);swprintf(vol_fb,24,L"🔊 %u%%",s->volume_percent);}
+                    }
+                    int play_icon=(s->media_active&&s->media_playing)?PULSE_ICON_PAUSE:PULSE_ICON_PLAY;
+                    int vol_icon=(!s->volume_valid||s->volume_muted)?PULSE_ICON_MUTE:PULSE_ICON_VOLUME;
+                    const int micons[4]={PULSE_ICON_PREV,play_icon,PULSE_ICON_NEXT,vol_icon};
+                    const WCHAR *mlabels[4]={NULL,NULL,NULL,vol_lbl};
+                    const WCHAR *mfb[4]={L"⏮",s->media_playing?L"⏸":L"▶",L"⏭",vol_fb};
+                    for(int i=0;i<4;i++){
+                        uint32_t bid=(uint32_t)(IBTN_MEDIA_PREV+i);
+                        int active=(s->hover_btn==bid)||(s->focus_part==(uint32_t)(9+i));
+                        island_draw_pill_icon(d,dc,w,q,l.media[i],micons[i],mlabels[i],mfb[i],background,accent,ink,ma,active,s->press_btn==bid,high);
+                    }
+                }
+            }else{
+                if(s->shown_count>0){
+                    island_draw_pill_icon(d,dc,w,q,l.prev_btn,PULSE_ICON_CHEV_L,NULL,L"◀",background,accent,ink,item_a,s->hover_btn==IBTN_PREV||s->focus_part==4,s->press_btn==IBTN_PREV,high);
+                    island_draw_pill_icon(d,dc,w,q,l.next_btn,PULSE_ICON_CHEV_R,NULL,L"▶",background,accent,ink,item_a,s->hover_btn==IBTN_NEXT||s->focus_part==5,s->press_btn==IBTN_NEXT,high);
+                    if(l.has_remove)island_draw_pill_icon(d,dc,w,q,l.remove_btn,PULSE_ICON_CLOSE,NULL,L"✕",background,accent,ink,item_a,s->hover_btn==IBTN_REMOVE||s->focus_part==6,s->press_btn==IBTN_REMOVE,high);
+                }
+                if(!high&&l.item_box.right>l.item_box.left&&l.item_box.bottom>l.item_box.top){
+                    island_round(d,dc,l.item_box,scaled(w,10)*q,shelf_blend(background,shelf_blend(background,ink,.07f),item_a),0);
+                }
+                if(s->shown_count==0)swprintf(text,160,L"%ls",s->target&&s->drop_ready?L"托盘为空 · 拖入文件到此暂存":L"托盘为空");
+                else if(s->selected_name[0])swprintf(text,160,L"[%u/%u] %ls",s->selected_index?s->selected_index:1u,s->shown_count,s->selected_name);
+                else swprintf(text,160,L"已暂存 %u 项",s->shown_count);
+                island_text(d,dc,text,l.item_box,high?ink:shelf_blend(background,s->shown_count?ink:muted,item_a));
+                if(l.has_lua&&rc.bottom>=l.lua_box.bottom){
+                    WCHAR ltxt[96]={0};
+                    if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
+                    else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
+                    else lstrcpynW(ltxt,L"Lua 拓展挂件",96);
+                    island_draw_pill_icon(d,dc,w,q,l.lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,item_a,s->hover_btn==IBTN_LUA||s->focus_part==13,s->press_btn==IBTN_LUA,high);
+                }
+            }
+        }else if(l.tab==1){
+            /* Tab 1: 2x2 Visual File Shelf Grid with Real Windows Shell Icons/Thumbnails */
+            float ga=shelf_smoother((s->expansion.current-.22f)/.52f);
+            if(s->shown_count==0||s->shelf_slot_count==0){
+                if(!high)island_round(d,dc,l.item_box,scaled(w,12)*q,shelf_blend(background,shelf_blend(background,ink,.07f),ga),0);
+                island_text(d,dc,s->target&&s->drop_ready?L"拖入文件到此暂存 · 支持多文件卡片拖出":L"暂存托盘为空",l.item_box,high?ink:shelf_blend(background,muted,ga));
+            }else{
+                for(uint32_t i=0;i<s->shelf_slot_count&&i<4u;i++){
+                    RECT card=l.shelf_cards[i];
+                    if(rc.bottom<card.bottom)continue;
+                    uint32_t bid=(uint32_t)(IBTN_SHELF_0+i);
+                    int sel=((int32_t)i==s->shelf_slot_selected);
+                    int hov=(s->hover_btn==bid);
+                    int prs=(s->press_btn==bid);
+                    if(!high){
+                        float mix=prs?.42f:sel?.30f:hov?.22f:.09f;
+                        island_round(d,dc,card,scaled(w,10)*q,shelf_blend(background,shelf_blend(background,sel||hov?accent:ink,mix),ga),0);
+                        if(sel||hov)island_round(d,dc,card,scaled(w,10)*q,shelf_blend(background,accent,sel?.75f:.45f),q);
+                    }
+                    int ts=scaled(w,24)*q;
+                    int ch=card.bottom-card.top;
+                    if(ts>ch-scaled(w,6)*q)ts=ch-scaled(w,6)*q;
+                    RECT tb={card.left+scaled(w,6)*q,(card.top+card.bottom-ts)/2,card.left+scaled(w,6)*q+ts,(card.top+card.bottom+ts)/2};
+                    int drew_thumb=0;
+                    if(d&&s->shelf_thumb_valid[i]&&s->shelf_thumb_bgra[i]){
+                        drew_thumb=pulse_d2d_draw_bgra(d,1u+i,s->shelf_thumb_bgra[i],32,32,s->shelf_thumb_gen[i],tb,(float)(scaled(w,5)*q),ga);
+                    }
+                    if(!drew_thumb){
+                        if(!high)island_round(d,dc,tb,scaled(w,6)*q,shelf_blend(background,accent,.22f*ga),0);
+                        if(d)pulse_d2d_icon(d,PULSE_ICON_FOLDER,tb,high?ink:shelf_blend(background,ink,ga),(float)q*1.3f);
+                    }
+                    RECT nb={tb.right+scaled(w,6)*q,card.top,card.right-scaled(w,6)*q,card.bottom};
+                    const WCHAR *nm=s->shelf_slot_names[i][0]?s->shelf_slot_names[i]:L"文件";
+                    island_text_left(d,dc,nm,nb,high?ink:shelf_blend(background,ink,ga));
+                }
+            }
+            if(rc.bottom>=l.prev_btn.bottom){
+                float ca=shelf_smoother((s->expansion.current-.36f)/.48f);
+                island_draw_pill_icon(d,dc,w,q,l.prev_btn,PULSE_ICON_CHEV_L,L"上项",L"◀",background,accent,ink,s->shown_count?ca:ca*.45f,s->hover_btn==IBTN_PREV,s->press_btn==IBTN_PREV,high);
+                island_draw_pill_icon(d,dc,w,q,l.next_btn,PULSE_ICON_CHEV_R,L"下项",L"▶",background,accent,ink,s->shown_count?ca:ca*.45f,s->hover_btn==IBTN_NEXT,s->press_btn==IBTN_NEXT,high);
+                island_draw_pill_icon(d,dc,w,q,l.remove_btn,PULSE_ICON_CLOSE,L"移除",L"✕",background,accent,ink,s->shown_count?ca:ca*.45f,s->hover_btn==IBTN_REMOVE,s->press_btn==IBTN_REMOVE,high);
+                island_draw_pill_icon(d,dc,w,q,l.clear_btn,PULSE_ICON_TRASH,L"清空",L"清空",background,accent,ink,s->shown_count?ca:ca*.45f,s->hover_btn==IBTN_CLEAR_TRAY,s->press_btn==IBTN_CLEAR_TRAY,high);
+            }
         }else{
-            uint32_t selected=s->count_track.active&&s->count_track.current<.5f?s->previous_selected:s->shown_selected;
-            swprintf(text,160,L"已选 %u 项 · 滚轮或 ◀ ▶ 切换",selected);
-        }
-        island_text(d,dc,text,l.item_box,high?ink:shelf_blend(background,s->shown_count?ink:muted,item_a));
-        /* Row 2a: GSMTC Real Media Now Playing Card (Album Art + Track + Spectrum + Seek Bar) */
-        if(l.has_media_card&&rc.bottom>=l.media_card.bottom){
-            float ca=shelf_smoother((s->expansion.current-.28f)/.50f);
-            if(!high){
-                island_round(d,dc,l.media_card,scaled(w,12)*q,shelf_blend(background,shelf_blend(background,ink,.08f),ca),0);
-            }
-            island_draw_art(d,dc,w,q,s,l.media_art,background,accent,ink,ca);
-            const WCHAR *mt=s->media_title[0]?s->media_title:(s->media_playing?L"正在播放":L"已暂停");
-            const WCHAR *ma_txt=s->media_artist[0]?s->media_artist:(s->media_playing?L"系统媒体会话":L"点击播放继续");
-            island_text_left(d,dc,mt,l.media_title,high?ink:shelf_blend(background,ink,ca));
-            island_text_left(d,dc,ma_txt,l.media_artist,high?ink:shelf_blend(background,muted,ca));
-            island_draw_spectrum(d,dc,w,q,l.media_spec,s->spectrum,high?ink:shelf_blend(background,s->media_playing?accent:muted,ca));
-            uint64_t live_pos=island_live_pos_ms(s,now);
-            WCHAR tl[16]={0},tr[16]={0};
-            island_fmt_mmss(live_pos,tl,16);
-            island_fmt_mmss(s->media_dur_ms,tr,16);
-            island_text_left(d,dc,tl,l.media_time_l,high?ink:shelf_blend(background,muted,ca));
-            island_text(d,dc,tr,l.media_time_r,high?ink:shelf_blend(background,muted,ca));
-            int sw=l.media_seek.right-l.media_seek.left;
-            if(sw>scaled(w,12)*q){
-                int cy=(l.media_seek.top+l.media_seek.bottom)/2;
-                int th=scaled(w,4)*q;if(th<2)th=2;
-                RECT track={l.media_seek.left,cy-th/2,l.media_seek.right,cy+(th+1)/2};
-                island_round(d,dc,track,th,high?GetSysColor(COLOR_BTNFACE):shelf_blend(background,ink,.18f*ca),0);
-                float frac=s->media_dur_ms>0?(float)live_pos/(float)s->media_dur_ms:0.0f;
-                if(frac<0.0f)frac=0.0f;
-                if(frac>1.0f)frac=1.0f;
-                int fw=(int)((float)sw*frac);
-                if(fw>0){
-                    if(fw<th)fw=th;
-                    RECT fill={l.media_seek.left,cy-th/2,l.media_seek.left+fw,cy+(th+1)/2};
-                    island_round(d,dc,fill,th,high?GetSysColor(COLOR_HIGHLIGHT):shelf_blend(background,accent,ca),0);
-                }
-                if(s->media_dur_ms>0&&(s->hover_btn==IBTN_MEDIA_SEEK||s->press_btn==IBTN_MEDIA_SEEK)){
-                    int knob=scaled(w,9)*q;
-                    int kx=l.media_seek.left+fw;
-                    RECT kb={kx-knob/2,cy-knob/2,kx+(knob+1)/2,cy+(knob+1)/2};
-                    island_round(d,dc,kb,knob,high?ink:RGB(255,255,255),0);
+            /* Tab 2: Tools Hub (Focus Timer + Custom Presets, Weather, Lua) */
+            float ta=shelf_smoother((s->expansion.current-.24f)/.50f);
+            if(rc.bottom>=l.tool_timer_box.bottom){
+                if(!high)island_round(d,dc,l.tool_timer_box,scaled(w,10)*q,shelf_blend(background,shelf_blend(background,ink,.08f),ta),0);
+                unsigned mins=(unsigned)(s->timer_seconds/60u),secs=(unsigned)(s->timer_seconds%60u);
+                WCHAR tdisp[20]={0};
+                swprintf(tdisp,20,L"%02u:%02u",mins,secs);
+                int ticon=s->timer_running?PULSE_ICON_PAUSE:PULSE_ICON_PLAY;
+                island_draw_pill_icon(d,dc,w,q,l.tool_timer_btn,ticon,tdisp,tdisp,background,accent,ink,ta,s->timer_running||s->hover_btn==IBTN_TIMER,s->press_btn==IBTN_TIMER,high);
+                static const WCHAR *const plbls[4]={L"5分",L"15分",L"25分",L"45分"};
+                static const uint32_t psecs[4]={300u,900u,1500u,2700u};
+                for(int i=0;i<4;i++){
+                    uint32_t bid=(uint32_t)(IBTN_TIMER_P0+i);
+                    int active=(!s->timer_running&&s->timer_seconds==psecs[i])||(s->hover_btn==bid);
+                    island_draw_pill(d,dc,w,q,l.tool_presets[i],plbls[i],background,accent,ink,ta,active,s->press_btn==bid,high);
                 }
             }
-        }
-        /* Row 2b: Opt-in Media Player & Real Volume Controls (Crisp Vector Icons) */
-        if(l.has_media&&rc.bottom>=l.media[0].bottom){
-            float ma=shelf_smoother((s->expansion.current-.38f)/.48f);
-            WCHAR vol_lbl[16]=L"静音";
-            WCHAR vol_fb[24]=L"🔇";
-            if(s->volume_valid){
-                if(s->volume_muted){lstrcpynW(vol_lbl,L"静音",16);lstrcpynW(vol_fb,L"🔇 静音",24);}
-                else {swprintf(vol_lbl,16,L"%u%%",s->volume_percent);swprintf(vol_fb,24,L"🔊 %u%%",s->volume_percent);}
+            if(rc.bottom>=l.tool_weather_box.bottom){
+                const WCHAR *wtxt=s->visual.widget_weather?(s->weather_text[0]?s->weather_text:L"点击刷新当前天气"):L"天气未开启 · 在设置中启用";
+                island_draw_pill_icon(d,dc,w,q,l.tool_weather_box,PULSE_ICON_CLOUD,wtxt,wtxt,background,accent,ink,ta,s->hover_btn==IBTN_WEATHER,s->press_btn==IBTN_WEATHER,high);
             }
-            int play_icon=(s->media_active&&s->media_playing)?PULSE_ICON_PAUSE:PULSE_ICON_PLAY;
-            int vol_icon=(!s->volume_valid||s->volume_muted)?PULSE_ICON_MUTE:PULSE_ICON_VOLUME;
-            const int micons[4]={PULSE_ICON_PREV,play_icon,PULSE_ICON_NEXT,vol_icon};
-            const WCHAR *mlabels[4]={NULL,NULL,NULL,vol_lbl};
-            const WCHAR *mfb[4]={L"⏮",s->media_playing?L"⏸":L"▶",L"⏭",vol_fb};
-            for(int i=0;i<4;i++){
-                uint32_t bid=(uint32_t)(IBTN_MEDIA_PREV+i);
-                int active=(s->hover_btn==bid)||(s->focus_part==(uint32_t)(9+i));
-                island_draw_pill_icon(d,dc,w,q,l.media[i],micons[i],mlabels[i],mfb[i],background,accent,ink,ma,active,s->press_btn==bid,high);
+            if(rc.bottom>=l.tool_lua_box.bottom){
+                WCHAR ltxt[96]={0};
+                if(s->lua_active){
+                    if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
+                    else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
+                    else lstrcpynW(ltxt,L"Lua 拓展挂件 · 点击运行",96);
+                }else{
+                    lstrcpynW(ltxt,L"未挂载 Lua 挂件 · 在设置/面板中启用",96);
+                }
+                island_draw_pill_icon(d,dc,w,q,l.tool_lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,s->lua_active?ta:ta*.65f,s->lua_active&&(s->hover_btn==IBTN_LUA),s->press_btn==IBTN_LUA,high);
             }
-        }
-        /* Optional Row: Lua Extension Widget Pill */
-        if(l.has_lua&&rc.bottom>=l.lua_box.bottom){
-            float la=shelf_smoother((s->expansion.current-.48f)/.44f);
-            WCHAR ltxt[96]={0};
-            if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
-            else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
-            else lstrcpynW(ltxt,L"Lua 拓展挂件",96);
-            int active=(s->hover_btn==IBTN_LUA)||(s->focus_part==13);
-            island_draw_pill_icon(d,dc,w,q,l.lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,la,active,s->press_btn==IBTN_LUA,high);
         }
         /* Primary Action Bar (Wheel / Settings / Close) */
         if(rc.bottom>=l.actions[0].bottom&&l.actions[0].bottom>l.actions[0].top) {
@@ -1235,21 +1408,21 @@ static void island_menu_action(void *ctx,LONG action){
 static void island_open_context_menu(Island *s,HWND w,POINT screen_pt){
     ShelfMenuItem items[SHELF_MENU_MAX]={0};
     int n=0;
-    lstrcpynW(items[n].label,L"◎ 打开快捷轮盘",64);items[n++].action=1;
-    lstrcpynW(items[n].label,L"⚙ 打开偏好设置",64);items[n++].action=2;
-    lstrcpynW(items[n].label,s->expanded?L"↕ 收起灵动岛":L"↕ 展开灵动岛",64);items[n++].action=0;
+    lstrcpynW(items[n].label,L"打开快捷轮盘",64);items[n].icon=PULSE_ICON_WHEEL;items[n++].action=1;
+    lstrcpynW(items[n].label,L"打开偏好设置",64);items[n].icon=PULSE_ICON_GEAR;items[n++].action=2;
+    lstrcpynW(items[n].label,s->expanded?L"收起灵动岛":L"展开灵动岛",64);items[n].icon=PULSE_ICON_CHEV_R;items[n++].action=0;
     if(s->visual.widget_timer&&n<SHELF_MENU_MAX-1){
-        lstrcpynW(items[n].label,s->timer_mode?L"⏱ 切换专注 25 分钟":L"⏱ 切换休息 5 分钟",64);
-        items[n++].action=20;
+        lstrcpynW(items[n].label,s->timer_mode?L"切换专注 25 分钟":L"切换休息 5 分钟",64);
+        items[n].icon=PULSE_ICON_TIMER;items[n++].action=20;
     }
     if(s->visual.widget_weather&&n<SHELF_MENU_MAX-1){
-        lstrcpynW(items[n].label,L"☁ 刷新当前天气",64);items[n++].action=7;
+        lstrcpynW(items[n].label,L"刷新当前天气",64);items[n].icon=PULSE_ICON_CLOUD;items[n++].action=7;
     }
     if(s->lua_active&&n<SHELF_MENU_MAX-2){
-        lstrcpynW(items[n].label,L"⚡ 刷新 Lua 挂件",64);items[n++].action=13;
-        lstrcpynW(items[n].label,L"✕ 清除 Lua 挂件",64);items[n++].action=14;
+        lstrcpynW(items[n].label,L"刷新 Lua 挂件",64);items[n].icon=PULSE_ICON_BOLT;items[n++].action=13;
+        lstrcpynW(items[n].label,L"清除 Lua 挂件",64);items[n].icon=PULSE_ICON_TRASH;items[n++].action=14;
     }
-    lstrcpynW(items[n].label,L"✕ 隐藏灵动岛",64);items[n].action=3;items[n++].danger=1;
+    lstrcpynW(items[n].label,L"隐藏灵动岛",64);items[n].icon=PULSE_ICON_CLOSE;items[n].action=3;items[n++].danger=1;
     PulseMaterialVisual mat=s->material.initialized?pulse_render_material_sample(&s->material,shelf_now_ms()):
         pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style);
     (void)shelf_menu_open(&s->menu_window,w,screen_pt,mat,items,n,s,island_menu_action);
@@ -1416,11 +1589,18 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(s->visual.island_position==9&&!s->recording&&!s->dragging&&btn==IBTN_HEADER){
                 s->moving=1;s->last_move_ms=0;s->move_start=(POINT){px,py};SetCapture(w);return 0;
             }
-            if(s->expanded&&!s->expansion.active&&s->drag_ready&&!s->recording&&btn==IBTN_NONE) {
-                RECT rc={0};GetClientRect(w,&rc);
-                IslandLayout l=island_compute_layout(s,w,rc.right,rc.bottom,1);
-                if(pt_in(l.item_box,px,py)) {
-                    s->drag_armed=1;s->drag_start=(POINT){px,py};SetCapture(w);return 0;
+            if(s->expanded&&!s->expansion.active&&!s->recording){
+                if(btn>=IBTN_SHELF_0&&btn<=IBTN_SHELF_3){
+                    s->press_btn=btn;
+                    s->drag_armed=1;s->drag_start=(POINT){px,py};
+                    SetCapture(w);InvalidateRect(w,NULL,FALSE);return 0;
+                }
+                if(s->drag_ready&&btn==IBTN_NONE) {
+                    RECT rc={0};GetClientRect(w,&rc);
+                    IslandLayout l=island_compute_layout(s,w,rc.right,rc.bottom,1);
+                    if(pt_in(l.item_box,px,py)) {
+                        s->drag_armed=1;s->drag_start=(POINT){px,py};SetCapture(w);return 0;
+                    }
                 }
             }
             if(btn!=IBTN_NONE&&!s->recording){
@@ -1460,7 +1640,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(s->drag_armed&&(wp&MK_LBUTTON)) {
                 int dx=(short)LOWORD(lp)-s->drag_start.x,dy=(short)HIWORD(lp)-s->drag_start.y;
                 if(dx>=GetSystemMetrics(SM_CXDRAG)||dx<=-GetSystemMetrics(SM_CXDRAG)||dy>=GetSystemMetrics(SM_CYDRAG)||dy<=-GetSystemMetrics(SM_CYDRAG)) {
-                    s->drag_armed=0;if(GetCapture()==w)ReleaseCapture();
+                    uint32_t card_btn=s->press_btn;
+                    s->drag_armed=0;s->press_btn=IBTN_NONE;
+                    if(GetCapture()==w)ReleaseCapture();
+                    if(card_btn>=IBTN_SHELF_0&&card_btn<=IBTN_SHELF_3){
+                        invoke_event(s,20u+(card_btn-IBTN_SHELF_0));
+                    }
                     if(s->event&&s->drag_ready) {Event cb=s->event;void *user=s->user;cb(user,4);}
                 }
             }
@@ -1501,7 +1686,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             RECT rc={0};
             if(ScreenToClient(w,&pt)&&GetClientRect(w,&rc)){
                 IslandLayout l=island_compute_layout(s,w,rc.right,rc.bottom,1);
-                if(s->expanded&&!s->expansion.active&&s->shown_count>0&&pt.y>=l.prev_btn.top&&pt.y<=l.prev_btn.bottom){
+                if(s->expanded&&!s->expansion.active&&s->shown_count>0&&pt_in(l.item_box,pt.x,pt.y)){
                     invoke_event(s,delta>0?8u:9u);
                     return 0;
                 }
@@ -1522,10 +1707,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         }
         case WM_LBUTTONUP: {
             if(s->moving){int moved=s->moving==2;s->moving=0;if(GetCapture()==w)ReleaseCapture();if(moved){publish_access(s,w);if(s->event)s->event(s->user,7);return 0;}}
-            if(s->drag_armed) {s->drag_armed=0;if(GetCapture()==w)ReleaseCapture();return 0;}
             uint32_t pressed=s->press_btn;
             s->press_btn=IBTN_NONE;
+            int was_plain_drag=(s->drag_armed&&(pressed<IBTN_SHELF_0||pressed>IBTN_SHELF_3));
+            s->drag_armed=0;
             if(GetCapture()==w)ReleaseCapture();
+            if(was_plain_drag)return 0;
             int px=(short)LOWORD(lp),py=(short)HIWORD(lp);
             uint32_t hit=island_hit_btn(s,w,px,py);
             InvalidateRect(w,NULL,FALSE);
@@ -1534,6 +1721,27 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                 toggle_expansion(s,w);
             } else if(!s->expansion.active) {
                 switch(hit){
+                    case IBTN_TAB_0: case IBTN_TAB_1: case IBTN_TAB_2:
+                        s->active_tab=(uint32_t)(hit-IBTN_TAB_0);
+                        s->hover_btn=IBTN_NONE;
+                        publish_access(s,w);
+                        InvalidateRect(w,NULL,FALSE);
+                        break;
+                    case IBTN_SHELF_0: case IBTN_SHELF_1: case IBTN_SHELF_2: case IBTN_SHELF_3:
+                        invoke_event(s,20u+(hit-IBTN_SHELF_0));
+                        break;
+                    case IBTN_CLEAR_TRAY:
+                        if(s->shown_count>0)invoke_event(s,24);
+                        break;
+                    case IBTN_TIMER_P0: case IBTN_TIMER_P1: case IBTN_TIMER_P2: case IBTN_TIMER_P3: {
+                        static const uint32_t psecs[4]={300u,900u,1500u,2700u};
+                        s->timer_running=0;
+                        s->timer_seconds=psecs[hit-IBTN_TIMER_P0];
+                        s->timer_mode=(hit==IBTN_TIMER_P0)?1u:0u;
+                        sync_aux_timer(s,w);
+                        InvalidateRect(w,NULL,FALSE);
+                        break;
+                    }
                     case IBTN_WEATHER: island_invoke_action(s,w,7); break;
                     case IBTN_TIMER: island_invoke_action(s,w,8); break;
                     case IBTN_PREV: island_invoke_action(s,w,4); break;

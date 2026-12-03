@@ -50,6 +50,7 @@ const runtime_net = @import("runtime_net.zig");
 const runtime_peer = @import("runtime_peer.zig");
 const weather_job = @import("weather_job.zig");
 const media_job = @import("media_job.zig");
+const thumb_job = @import("thumb_job.zig");
 
 const default_allocator = std.heap.page_allocator;
 
@@ -540,6 +541,12 @@ pub const Instance = struct {
     media_pending_cmd: media_job.Command = .poll,
     media_pending_arg_ms: u64 = 0,
     media_pending_armed: bool = false,
+    thumb_task: ?async_host.Task = null,
+    thumb_work: thumb_job.Job = .{},
+    thumb_buf: [thumb_job.max_slots][thumb_job.thumb_bytes]u8 = @splat(@splat(0)),
+    thumb_hash: u64 = 0,
+    thumb_gen: u64 = 0,
+    thumb_dirty: bool = false,
     slot_label_buf: [64]u8 = @splat(0),
     lua_island_id: [65]u8 = @splat(0),
     pending_risk_digest: catalog_mod.Digest = @splat(0),
@@ -675,6 +682,71 @@ pub const Instance = struct {
         self.media_pending_armed = false;
         media_job.Job.cancel(&self.media_work, 0);
         if (self.media_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-media-cancel", @intFromError(err));
+    }
+
+    fn thumbBusy(self: *const Instance) bool {
+        return if (self.thumb_task) |task| task.occupied() else false;
+    }
+
+    fn startThumbLoad(self: *Instance, hash: u64, slices: []const []const u8) void {
+        if (!self.active or self.destroyed or !self.panelActive() or self.island.window == null) return;
+        if (slices.len == 0) {
+            self.thumb_hash = 0;
+            self.thumb_dirty = false;
+            self.island.clearShelfThumbs();
+            return;
+        }
+        if (self.thumbBusy()) {
+            self.thumb_dirty = true;
+            return;
+        }
+        const table = async_host.taskTable(self.host) catch return;
+        self.thumb_work.prepare(hash, slices);
+        self.thumb_task = async_host.Task.init(table) catch return;
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf Shell thumbnail load");
+        desc.type = abi.view("smart-shelf.thumb");
+        desc.work = &thumb_job.Job.work;
+        desc.on_cancel = &thumb_job.Job.cancel;
+        desc.user = &self.thumb_work;
+        self.timer.set(true) catch return;
+        self.thumb_task.?.start(&desc) catch return;
+        self.thumb_hash = hash;
+        self.thumb_dirty = false;
+    }
+
+    fn finishThumbLoad(self: *Instance) void {
+        if (self.thumb_task) |*task| {
+            if (!task.occupied()) return;
+            const state = (task.pollReleasedTerminal() catch return) orelse return;
+            if (!self.active or self.destroyed) return;
+            if (state == .completed and self.thumb_work.ok) {
+                self.thumb_gen += 1;
+                for (0..thumb_job.max_slots) |i| {
+                    if (self.thumb_work.batch.valid[i] != 0) {
+                        @memcpy(&self.thumb_buf[i], &self.thumb_work.batch.bgra[i]);
+                        self.island.shelf_thumb_valid[i] = 1;
+                        self.island.shelf_thumb_gen[i] = self.thumb_gen;
+                        self.island.shelf_thumb_bgra[i] = &self.thumb_buf[i];
+                    } else {
+                        self.island.shelf_thumb_valid[i] = 0;
+                        self.island.shelf_thumb_bgra[i] = null;
+                    }
+                }
+                self.island.update();
+            }
+            if (self.thumb_dirty) {
+                self.thumb_dirty = false;
+                self.updateIsland();
+            }
+        }
+    }
+
+    fn cancelThumbLoad(self: *Instance) void {
+        self.thumb_dirty = false;
+        thumb_job.Job.cancel(&self.thumb_work, 0);
+        if (self.thumb_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-thumb-cancel", @intFromError(err));
     }
 
     fn startWeatherFetch(self: *Instance, explicit: bool) void {
@@ -1315,13 +1387,51 @@ pub const Instance = struct {
         } else {
             self.island.setWeatherText("");
         }
+        // Populate up to 4 visible visual file shelf cards around current selection.
+        const total = self.tray_view.items.len;
+        const sel_zero: usize = if (self.island.selected_index > 0) self.island.selected_index - 1 else 0;
+        const start_idx = thumb_job.windowStart(sel_zero, total);
+        const visible: usize = @min(total - start_idx, thumb_job.max_slots);
+        self.island.shelf_slot_count = @intCast(visible);
+        self.island.shelf_slot_selected = -1;
+        var path_slices: [thumb_job.max_slots][]const u8 = @splat("");
+        var page_hash: u64 = 14695981039346656037;
+        for (0..thumb_job.max_slots) |i| {
+            if (i < visible) {
+                const entry = self.tray_view.items[start_idx + i];
+                const name = self.tray_view.nameOf(entry);
+                const path = self.tray_view.pathOf(entry);
+                self.island.setShelfSlot(i, entry.item_id, name);
+                if (self.island.selected_index == start_idx + i + 1) {
+                    self.island.shelf_slot_selected = @intCast(i);
+                }
+                if (action_sdk.validateDrop(&.{abi.view(path)})) {
+                    path_slices[i] = path;
+                }
+                page_hash = (page_hash ^ entry.item_id) *% 1099511628211;
+                for (path) |b| page_hash = (page_hash ^ b) *% 1099511628211;
+            } else {
+                self.island.setShelfSlot(i, 0, "");
+                self.island.shelf_thumb_valid[i] = 0;
+                self.island.shelf_thumb_bgra[i] = null;
+            }
+        }
+        if (visible == 0) {
+            self.thumb_hash = 0;
+            self.island.clearShelfThumbs();
+        } else if (self.island.window != null and page_hash != self.thumb_hash) {
+            self.startThumbLoad(page_hash, path_slices[0..visible]);
+        }
         self.island.update();
     }
 
     fn toggleIsland(self: *Instance) void {
         if (self.island.window != null) {
             self.cancelMediaTask();
+            self.cancelThumbLoad();
             self.island.clearMedia();
+            self.island.clearShelfThumbs();
+            self.thumb_hash = 0;
             if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         } else {
             self.island.user = self;
@@ -1331,6 +1441,8 @@ pub const Instance = struct {
             self.island.gpu_peer = self.native_surface.window;
             if (!self.island.open()) self.setStatus("原生灵动架不可用") else {
                 self.watchPanelLifetime();
+                self.thumb_hash = 0;
+                self.updateIsland();
                 if (self.visual.widget_weather != 0 and self.weather_badge_len == 0) self.startWeatherFetch(false);
                 if (self.visual.widget_media != 0) self.startMediaTask(.poll, 0);
             }
@@ -2057,6 +2169,35 @@ pub const Instance = struct {
         self.refreshPanel();
     }
 
+    fn selectShelfSlot(self: *Instance, slot: u32) void {
+        if (slot >= 4 or slot >= self.island.shelf_slot_count) return;
+        const target_id = self.island.shelf_slot_ids[slot];
+        if (target_id == 0) return;
+        if (self.tray_view.findById(target_id) == null) return;
+        self.explicit_item_id = target_id;
+        self.syncSelectionFromTray();
+        self.refreshPanel();
+    }
+
+    fn clearTray(self: *Instance) void {
+        const tray = self.tray orelse {
+            self.setStatus("宿主暂存托盘不可用");
+            self.island.signal(3);
+            self.refreshPanel();
+            return;
+        };
+        if (self.tray_view.items.len == 0) return;
+        tray_mod.clearAll(tray) catch {
+            self.setStatus("当前宿主不支持清空暂存托盘");
+            self.island.signal(3);
+            self.refreshPanel();
+            return;
+        };
+        self.setStatus("已清空暂存托盘");
+        self.island.signal(2);
+        self.refreshPanel();
+    }
+
     fn changeVisual(self: *Instance, id: []const u8) void {
         self.closeWheel();
         if (std.mem.eql(u8, id, action_motion)) self.visual.motion = (self.visual.motion + 1) % 4;
@@ -2639,6 +2780,7 @@ pub const Instance = struct {
         self.finishProfileFile();
         self.finishWeatherFetch();
         self.finishMediaTask();
+        self.finishThumbLoad();
         if (!self.active or self.destroyed) return error.State;
         if (!self.profile_loaded) {
             self.profile_loaded = true;
@@ -2728,6 +2870,7 @@ pub const Instance = struct {
         self.cancelProfileFile();
         self.cancelWeatherFetch();
         self.cancelMediaTask();
+        self.cancelThumbLoad();
         if (self.destroyed) return error.State;
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         if (self.destroyed) return error.State;
@@ -2761,7 +2904,7 @@ pub const Instance = struct {
     }
 
     fn canFreeDestroyed(self: *const Instance) bool {
-        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
+        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
             !self.timer.delivering and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and
             self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
     }
@@ -3005,6 +3148,7 @@ fn onOwnerTick(user: *anyopaque) void {
     self.finishProfileFile();
     self.finishWeatherFetch();
     self.finishMediaTask();
+    self.finishThumbLoad();
     self.finishConsentTask();
     if (self.destroyed or !self.active) return;
     if (self.island.window != null and self.visual.widget_weather != 0 and !self.weatherBusy()) {
@@ -3025,7 +3169,7 @@ fn onOwnerTick(user: *anyopaque) void {
     if (self.destroyed or !self.active) return;
     if (self.panelActive() and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
     const keep_media_poll = self.island.window != null and self.visual.widget_media != 0;
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !keep_media_poll and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !keep_media_poll and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -3185,6 +3329,8 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (event == 16) self.startMediaTask(.toggle_play_pause, 0);
     if (event == 17) self.startMediaTask(.next_track, 0);
     if (event == 18) self.startMediaTask(.seek, self.island.media_seek_target_ms);
+    if (event >= 20 and event <= 23) self.selectShelfSlot(event - 20);
+    if (event == 24) self.clearTray();
     if (event == 7) {
         self.visual.island_x = self.island.visual.island_x;
         self.visual.island_y = self.island.visual.island_y;
@@ -3580,6 +3726,7 @@ fn handlePanelCommand(self: *Instance, id: []const u8) void {
         self.cancelProfileFile();
         self.cancelWeatherFetch();
         self.cancelMediaTask();
+        self.cancelThumbLoad();
     } else if (std.mem.eql(u8, id, action_file_import)) {
         self.chooseProfileFile(false);
     } else if (std.mem.eql(u8, id, action_file_export)) {
@@ -3629,10 +3776,11 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     self.finishProfileFile();
     self.finishWeatherFetch();
     self.finishMediaTask();
+    self.finishThumbLoad();
     self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
-    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.mediaBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.mediaBusy() or self.thumbBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     self.finishConsentSession();
 
@@ -3701,7 +3849,7 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
-    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
@@ -3715,6 +3863,8 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.timer_retained_at_destroy = timer_outcome == .callback_retained;
     if (self.profile_task) |*task| task.retireAtHostDestroy();
     if (self.weather_task) |*task| task.retireAtHostDestroy();
+    if (self.media_task) |*task| task.retireAtHostDestroy();
+    if (self.thumb_task) |*task| task.retireAtHostDestroy();
     if (self.consent_task) |*task| task.retireAtHostDestroy();
     catalog_job.close(&self.catalog_scan.watch);
     catalog_job.close(&self.catalog_watch);
@@ -4379,6 +4529,7 @@ test "SDK 3 session commits and actual mock tray callback enqueue only authorize
 test "Smart Shelf built-in actions, Island item browser, UTF-16 CJK labels, and weather parser work end-to-end" {
     std.testing.refAllDecls(weather_job);
     std.testing.refAllDecls(media_job);
+    std.testing.refAllDecls(thumb_job);
 
     // UTF-16 slot label preserves >10 CJK characters instead of truncating at 31 UTF-8 bytes
     var slot: native.Slot = .{};
@@ -4413,12 +4564,15 @@ test "Smart Shelf built-in actions, Island item browser, UTF-16 CJK labels, and 
     try std.testing.expectEqual(@as(u32, 0), inst.island.selected_index);
     try std.testing.expect(inst.selectPrev());
     try std.testing.expectEqual(@as(u32, 2), inst.island.selected_index);
+    try std.testing.expectEqual(@as(u32, 2), inst.island.shelf_slot_count);
+    try std.testing.expectEqual(@as(i32, 1), inst.island.shelf_slot_selected);
     try std.testing.expectEqual(catalog_mod.Result.completed, inst.invokeAction(action_copy_name));
     try std.testing.expectEqualStrings("beta.pdf", mock.copied_buf[0..mock.copied_len]);
 
-    // selectPrev steps back to item 1 ("alpha.txt")
-    try std.testing.expect(inst.selectPrev());
+    // Visual shelf slot click selects slot 0 ("alpha.txt") directly
+    inst.selectShelfSlot(0);
     try std.testing.expectEqual(@as(u32, 1), inst.island.selected_index);
+    try std.testing.expectEqual(@as(i32, 0), inst.island.shelf_slot_selected);
     try std.testing.expectEqual(catalog_mod.Result.completed, inst.invokeAction(action_copy_name));
     try std.testing.expectEqualStrings("alpha.txt", mock.copied_buf[0..mock.copied_len]);
 }

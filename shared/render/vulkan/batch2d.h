@@ -52,6 +52,12 @@ int pulse_batch_grid_region(uint32_t aw,uint32_t ah,uint32_t w,uint32_t h,
 int pulse_batch_atlas_rgba(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
     PulseBatchRegion region,const uint8_t *src,size_t bytes,uint32_t stride,
     uint32_t rows,uint32_t sx,uint32_t sy);
+/* Copy a premultiplied BGRA8 source rectangle (WIC, Shell thumbnails, D2D)
+ * directly into the premultiplied BGRA8 Vulkan atlas. Bounds, overlap, and
+ * premultiplied channel invariants are checked before writing. */
+int pulse_batch_atlas_pbgra(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
+    PulseBatchRegion region,const uint8_t *src,size_t bytes,uint32_t stride,
+    uint32_t rows,uint32_t sx,uint32_t sy);
 /* words: tiles+1 prefix offsets followed by ordered item indices.
  * scratch: tiles uint32_t counters, caller-provided, no allocations.
  * Returns used word count, 0 on invalid or over-budget scene. */

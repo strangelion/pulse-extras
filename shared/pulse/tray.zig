@@ -87,6 +87,11 @@ pub fn removeItem(table: Table, item_id: u64) host_mod.Error!void {
     try host_mod.mapStatus(f(table.context, item_id));
 }
 
+pub fn clearAll(table: Table) host_mod.Error!void {
+    const f = table.clear orelse return error.Unavailable;
+    try host_mod.mapStatus(f(table.context));
+}
+
 test "tray rejects malformed and over-budget snapshots" {
     try std.testing.expectError(error.InvalidSnapshot, entries(null));
     var snap: raw.PulseTraySnapshot = .{ .size = @sizeOf(raw.PulseTraySnapshot), .entry_count = 1 };

@@ -440,7 +440,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             l->vk_sw=cw;l->vk_sh=ch;l->vk_w=(UINT)width;l->vk_h=(UINT)height;
         }
         if(!l->vk_stable_since)l->vk_stable_since=now;
-        if(now-l->vk_stable_since>=250u){
+        if(now-l->vk_stable_since>=80u){
             PulseVkLiveFrame frame={.sw=cw,.sh=ch,.x=(uint32_t)params.crop[0],.y=(uint32_t)params.crop[1],
                 .w=(uint32_t)width,.h=(uint32_t)height,.radius=(uint32_t)(diameter/2),
                 .crop_left=l->crop.left,.crop_top=l->crop.top,.optics=optics,

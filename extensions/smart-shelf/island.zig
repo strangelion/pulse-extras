@@ -127,6 +127,16 @@ pub const Island = extern struct {
     power_init: u32 = 0,
     hud_until_ms: u64 = 0,
     hud_text: [48]u16 = @splat(0),
+    // Stage 2: Multi-Tab Expanded View + 4-Card Visual File Shelf with Shell Thumbnails
+    active_tab: u32 = 0,
+    shelf_slot_count: u32 = 0,
+    shelf_slot_selected: i32 = -1,
+    shelf_slot_reserved: u32 = 0,
+    shelf_slot_ids: [4]u64 = @splat(0),
+    shelf_thumb_valid: [4]u32 = @splat(0),
+    shelf_thumb_gen: [4]u64 = @splat(0),
+    shelf_thumb_bgra: [4]?[*]const u8 = @splat(null),
+    shelf_slot_names: [4][40]u16 = @splat(@splat(0)),
 
     fn encodeUtf16(dest: []u16, text: []const u8) void {
         @memset(dest, 0);
@@ -157,6 +167,17 @@ pub const Island = extern struct {
 
     pub fn setWeatherText(self: *Island, text: []const u8) void {
         encodeUtf16(&self.weather_text, text);
+    }
+
+    pub fn setShelfSlot(self: *Island, idx: usize, item_id: u64, name: []const u8) void {
+        if (idx >= 4) return;
+        self.shelf_slot_ids[idx] = item_id;
+        encodeUtf16(&self.shelf_slot_names[idx], name);
+    }
+
+    pub fn clearShelfThumbs(self: *Island) void {
+        self.shelf_thumb_valid = @splat(0);
+        self.shelf_thumb_bgra = @splat(null);
     }
 
     pub fn setLuaWidget(self: *Island, badge: []const u8, detail: []const u8) void {

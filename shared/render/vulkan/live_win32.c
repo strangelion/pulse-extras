@@ -23,7 +23,8 @@ struct PulseVkLive {
 };
 int pulse_vk_live_requested(void){
     WCHAR value[2]={0};
-    return GetEnvironmentVariableW(L"PULSE_SHELF_VULKAN",value,2)==1&&value[0]==L'1';
+    if(GetEnvironmentVariableW(L"PULSE_SHELF_VULKAN",value,2)==1&&value[0]==L'0')return 0;
+    return 1;
 }
 static int same_view(const PulseVkLiveFrame *a,const PulseVkLiveFrame *b){
     return a->sw==b->sw&&a->sh==b->sh&&a->x==b->x&&a->y==b->y&&a->w==b->w&&a->h==b->h&&

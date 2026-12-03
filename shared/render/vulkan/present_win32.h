@@ -66,6 +66,8 @@ VkResult pulse_vk_scene_open_export(PulseVkScene *s,PulseVkDxDevice *g,
 HRESULT pulse_vk_scene_duplicate_output(PulseVkScene *s,HANDLE authorized_process,HANDLE *remote_handle,LUID *adapter);
 VkResult pulse_vk_scene_upload(PulseVkScene *s,PulseBatchRegion region,
     const uint8_t *rgba,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy);
+VkResult pulse_vk_scene_upload_pbgra(PulseVkScene *s,PulseBatchRegion region,
+    const uint8_t *pbgra,size_t bytes,uint32_t stride,uint32_t rows,uint32_t sx,uint32_t sy);
 VkResult pulse_vk_scene_submit(PulseVkScene *s,const PulseBatchItem *items,uint32_t count,uint32_t clear);
 /* VK_SUCCESS after local presentation or exported output reclamation;
  * idle -> NOT_READY. A remote acknowledgment alone is not GPU retirement. */

@@ -50,6 +50,14 @@ typedef struct {
     uint32_t hud_kind,hud_value,hud_aux,prev_ac_line,prev_bat_pct,power_init;
     uint64_t hud_until_ms;
     WCHAR hud_text[48];
+    uint32_t active_tab,shelf_slot_count;
+    int32_t shelf_slot_selected;
+    uint32_t shelf_slot_reserved;
+    uint64_t shelf_slot_ids[4];
+    uint32_t shelf_thumb_valid[4];
+    uint64_t shelf_thumb_gen[4];
+    const uint8_t *shelf_thumb_bgra[4];
+    WCHAR shelf_slot_names[4][40];
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
@@ -409,6 +417,19 @@ int main(void) {
     InvalidateRect(input.window,NULL,FALSE);UpdateWindow(input.window);
     input.hud_kind=1;input.hud_value=64;input.hud_until_ms=shelf_now_ms()+1500;
     InvalidateRect(input.window,NULL,FALSE);UpdateWindow(input.window);
+    /* Stage 2: multi-tab expanded view + 2x2 visual file shelf cards + D2D vector icons */
+    input.expanded=1;
+    input.count=2;input.shelf_slot_count=2;input.shelf_slot_selected=0;
+    input.shelf_slot_ids[0]=101;input.shelf_slot_ids[1]=102;
+    lstrcpynW(input.shelf_slot_names[0],L"design.png",40);
+    lstrcpynW(input.shelf_slot_names[1],L"notes.md",40);
+    for(uint32_t tab=0;tab<3;tab++){
+        input.active_tab=tab;
+        shelf_island_update(&input);
+        InvalidateRect(input.window,NULL,FALSE);UpdateWindow(input.window);
+        CHECK(input.window&&IsWindow(input.window));
+    }
+    input.active_tab=0;input.expanded=0;input.shelf_slot_count=0;input.shelf_slot_selected=-1;
     input.hud_kind=0;input.media_active=0;input.media_playing=0;
     data=shelf_drag_data(source_path,sizeof(source_path)-1);CHECK(data);
     POINTL drop_point={0};DWORD effect=DROPEFFECT_COPY;

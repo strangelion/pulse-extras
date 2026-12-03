@@ -62,6 +62,31 @@ int pulse_batch_atlas_rgba(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah
     }
     return 1;
 }
+int pulse_batch_atlas_pbgra(uint32_t *atlas,size_t pixels,uint32_t aw,uint32_t ah,
+    PulseBatchRegion r,const uint8_t *src,size_t bytes,uint32_t stride,
+    uint32_t rows,uint32_t sx,uint32_t sy){
+    if(!atlas||!src||!dimensions(aw,ah)||pixels<(size_t)aw*ah||
+       !r.w||!r.h||r.w>aw||r.h>ah||r.x>aw-r.w||r.y>ah-r.h||
+       !stride||!rows||stride>8192u||rows>8192u||
+       r.w>stride||r.h>rows||sx>stride-r.w||sy>rows-r.h||
+       (uint64_t)stride*rows*4u>bytes)return 0;
+    size_t source_bytes=(size_t)stride*rows*4u,atlas_bytes=(size_t)aw*ah*4u;
+    uintptr_t a=(uintptr_t)src,b=(uintptr_t)atlas;
+    if((a<=b&&b-a<source_bytes)||(b<a&&a-b<atlas_bytes))return 0;
+    for(uint32_t y=0;y<r.h;y++){
+        const uint8_t *line=src+((size_t)(sy+y)*stride+sx)*4u;
+        uint32_t *dst=atlas+(size_t)(r.y+y)*aw+r.x;
+        for(uint32_t x=0;x<r.w;x++){
+            const uint8_t *p=line+x*4u;
+            uint32_t alpha=p[3];
+            uint32_t blue=p[0]>alpha?alpha:p[0];
+            uint32_t green=p[1]>alpha?alpha:p[1];
+            uint32_t red=p[2]>alpha?alpha:p[2];
+            dst[x]=blue|(green<<8)|(red<<16)|(alpha<<24);
+        }
+    }
+    return 1;
+}
 static int config_valid(PulseBatchConfig c){
     return dimensions(c.w,c.h)&&dimensions(c.aw,c.ah)&&c.count<=PULSE_BATCH_MAX_ITEMS&&
         c.tiles_x==(c.w+7u)/8u&&c.tiles_y==(c.h+7u)/8u&&c.tiles_x*c.tiles_y<=PULSE_BATCH_MAX_TILES;
