@@ -14,7 +14,7 @@ _Static_assert(PET_RENDER_SLOTS+1u<=PULSE_VK_SESSION_LIMIT,"one compute scene pl
 typedef HRESULT (WINAPI *D3DCreate)(IDXGIAdapter *,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,
     ID3D11Device **,D3D_FEATURE_LEVEL *,ID3D11DeviceContext **);
 typedef struct {
-    HANDLE process,issued_handle;
+    HANDLE process,issued_handle,notify;
     pet_render_mailbox *box;
     PulseVkPresent output;
     PulseCompChain chain;
@@ -38,7 +38,7 @@ static void fail_slot(BrokerSlot *s){
     s->failed=1;
     if(s->box){
         InterlockedCompareExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_ADMISSION,ERROR_GEN_FAILURE),0);
-        InterlockedExchange(&s->box->state,PET_RENDER_FAILED);
+        pet_render_publish_state(s->box,s->notify,PET_RENDER_FAILED);
     }
 }
 static int release_output(BrokerSlot *s){
@@ -62,8 +62,9 @@ static int release_slot(BrokerSlot *s,pet_render_registration *reg){
     if(!release_output(s))return 0;
     if(s->box)UnmapViewOfFile(s->box);
     if(s->process)CloseHandle(s->process);
+    if(s->notify)CloseHandle(s->notify);
     ZeroMemory(s,sizeof(*s));
-    reg->mapping=reg->process=0;reg->present_preference=0;
+    reg->mapping=reg->process=reg->notify=0;reg->present_preference=0;
     InterlockedExchange(&reg->state,PET_RENDER_FREE);return 1;
 }
 static void admit_output(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
@@ -91,7 +92,7 @@ static void admit_output(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDev
                     s->box->present_mode=PET_RENDER_COMPOSITION;
                     s->issued_handle=remote;
                     InterlockedExchange64(&s->box->texture,(LONG64)(uintptr_t)remote);
-                    InterlockedExchange(&s->box->state,PET_RENDER_IDLE);return;
+                    pet_render_publish_state(s->box,s->notify,PET_RENDER_IDLE);return;
                 }
             }
         }
@@ -112,12 +113,14 @@ static void admit_output(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDev
     s->box->adapter=luid;
     s->issued_handle=remote;
     InterlockedExchange64(&s->box->texture,(LONG64)(uintptr_t)remote);
-    InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
+    pet_render_publish_state(s->box,s->notify,PET_RENDER_IDLE);
 }
 static void admit(BrokerSlot *s,pet_render_registration *reg,PulseVkDxDevice *g,int ready){
     s->process=(HANDLE)(uintptr_t)reg->process;
+    s->notify=(HANDLE)(uintptr_t)reg->notify;
     HANDLE map=(HANDLE)(uintptr_t)reg->mapping;
     if(map){s->box=MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(*s->box));CloseHandle(map);}
+    if(s->box)InterlockedExchange(&s->box->notify_ready,s->notify?1:0);
     admit_output(s,reg,g,ready);
 }
 static int cache_region(BrokerBatch *b,const uint8_t *rgba,uint32_t *pinned,PulseBatchRegion *region){
@@ -237,7 +240,7 @@ static void batch_poll(BrokerBatch *b,BrokerSlot *slots){
         if(r!=VK_SUCCESS)ExitProcess(2);
         b->transfers&=~(1u<<i);
         if(s->chain.owner)s->present_since=GetTickCount64();
-        else InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
+        else pet_render_publish_state(s->box,s->notify,PET_RENDER_FRAME);
     }
     /* Only the GPU copies pin the shared output. A slow consumer owns
        its separate texture, not the batch output or shared atlas. */
@@ -266,7 +269,7 @@ static void present_chain(BrokerSlot *s,PulseVkDxDevice *g,DWORD *delay){
     if(hr==DXGI_ERROR_WAS_STILL_DRAWING){if(*delay>8u)*delay=8u;return;}
     if(hr!=S_OK)goto failed;
     s->copy_ready=0;s->present_since=0;
-    InterlockedExchange(&s->box->state,PET_RENDER_FRAME);
+    pet_render_publish_state(s->box,s->notify,PET_RENDER_FRAME);
     return;
 failed:
     InterlockedExchange64(&s->box->failure,pet_gpu_error(PET_GPU_STAGE_PRESENT,(uint32_t)hr));
@@ -319,7 +322,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                    A bind failure may request one texture-only generation. */
                 if(cancel==PET_RENDER_DOWNGRADE)reg->present_preference=PET_RENDER_TEXTURE;
                 if(!release_output(s)){if(delay>8u)delay=8u;waits[nwait++]=s->process;continue;}
-                InterlockedExchange(&s->box->state,PET_RENDER_PAUSED);
+                pet_render_publish_state(s->box,s->notify,PET_RENDER_PAUSED);
                 waits[nwait++]=s->process;continue;
             }
             if(dead||s->failed||cancel){
@@ -341,7 +344,7 @@ int pet_render_broker_run(HANDLE mapping,HANDLE wake){
                 present_chain(s,&group,&delay);
             }else if(state==PET_RENDER_ACK){
                 VkResult r=s->chain.owner?VK_SUCCESS:pulse_vk_present_poll(&s->output);
-                if(r==VK_SUCCESS)InterlockedExchange(&s->box->state,PET_RENDER_IDLE);
+                if(r==VK_SUCCESS)pet_render_publish_state(s->box,s->notify,PET_RENDER_IDLE);
                 else if(r==VK_NOT_READY){if(delay>8u)delay=8u;}
                 else fail_slot(s);
             }else if(state!=PET_RENDER_IDLE&&state!=PET_RENDER_REQUEST&&state!=PET_RENDER_FRAME){

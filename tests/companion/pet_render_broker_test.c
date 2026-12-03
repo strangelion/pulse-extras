@@ -141,6 +141,9 @@ int main(int argc,char **argv){
     CHECK(pet_render_peer_poll_ms(TRUE,64)==16);
     CHECK(pet_render_peer_poll_ms(TRUE,65)==24);
     CHECK(pet_render_peer_poll_ms(TRUE,100)==24);
+    CHECK(pet_render_completion_poll_ms(TRUE,TRUE,42)==64);
+    CHECK(pet_render_completion_poll_ms(TRUE,FALSE,42)==16);
+    CHECK(pet_render_completion_poll_ms(FALSE,TRUE,42)==8);
     CHECK(pet_render_metrics_due(0,0,FALSE,8));
     CHECK(!pet_render_metrics_due(99,0,TRUE,8));
     CHECK(pet_render_metrics_due(100,0,TRUE,8));
@@ -170,7 +173,7 @@ int main(int argc,char **argv){
     free(registrations);
     _Static_assert(PET_RENDER_SLOTS==63u,"broker registration capacity");
     _Static_assert(PET_RENDER_SLOTS+1u==MAXIMUM_WAIT_OBJECTS,"wake plus all client handles");
-    _Static_assert(PET_RENDER_CONTROL_VERSION==2u,"private registration layout revision");
+    _Static_assert(PET_RENDER_CONTROL_VERSION==3u,"private registration layout revision");
     /* Exercise the full Windows wait-set size without requiring a GPU. */
     HANDLE full_wait[PET_RENDER_SLOTS+1u]={0};
     for(unsigned i=0;i<PET_RENDER_SLOTS+1u;i++){full_wait[i]=CreateEventW(NULL,TRUE,FALSE,NULL);CHECK(full_wait[i]);}
@@ -197,6 +200,15 @@ int main(int argc,char **argv){
     /* Driver-independent IPC transition checks, even when GPU is absent. */
     pet_render_mailbox *transition=calloc(1,sizeof(*transition));CHECK(transition);
     transition->magic=PET_RENDER_MAGIC;transition->state=PET_RENDER_IDLE;
+    HANDLE notification=CreateEventW(NULL,FALSE,FALSE,NULL);CHECK(notification);
+    transition->notify_ready=1;
+    pet_render_publish_state(transition,notification,PET_RENDER_FRAME);
+    CHECK(WaitForSingleObject(notification,0)==WAIT_OBJECT_0);
+    CHECK(pet_render_read(&transition->state)==PET_RENDER_FRAME);
+    CHECK(WaitForSingleObject(notification,0)==WAIT_TIMEOUT);
+    pet_render_publish_state(transition,notification,PET_RENDER_IDLE);
+    CHECK(WaitForSingleObject(notification,0)==WAIT_OBJECT_0);
+    CHECK(CloseHandle(notification));
     CHECK(!pet_render_resume(transition,PET_FRAME_WIDTH,PET_FRAME_HEIGHT));
     transition->state=PET_RENDER_PAUSED;transition->cancel=PET_RENDER_RECYCLE;
     CHECK(!pet_render_resume(transition,1,1));

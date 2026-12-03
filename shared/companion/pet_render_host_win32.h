@@ -23,6 +23,7 @@ pet_render_reap pet_render_host_reap_idle(pet_render_host **host,uint64_t now,ui
 typedef struct {
     pet_render_host *host;
     HANDLE mapping,inherit[2];
+    HANDLE notify; /* borrowed auto-reset child wake event; optional */
     unsigned slot,present_preference;
 } pet_render_offer;
 int pet_render_host_offer(pet_render_host *host,pet_render_offer *offer,unsigned scale);

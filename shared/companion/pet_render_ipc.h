@@ -5,7 +5,7 @@
 #define PULSE_PET_RENDER_IPC_H
 #include "pet_surface_win32.h"
 #define PET_RENDER_SLOTS 63u
-#define PET_RENDER_CONTROL_VERSION 2u /* larger private registration block */
+#define PET_RENDER_CONTROL_VERSION 3u /* private completion notification handle */
 #define PET_RENDER_BROKER_COMMIT_MIB 128u
 _Static_assert(PET_RENDER_SLOTS+1u<=MAXIMUM_WAIT_OBJECTS,"bounded broker wait set");
 #define PET_RENDER_MAGIC UINT32_C(0x31524750)
@@ -17,7 +17,7 @@ enum { PET_RENDER_ACTIVE=0,PET_RENDER_CANCEL=1,PET_RENDER_RECYCLE=2,PET_RENDER_D
 typedef struct {
     volatile LONG state;
     uint32_t present_preference; /* supervisor-owned, not from child */
-    uint64_t mapping,process;
+    uint64_t mapping,process,notify; /* supervisor duplicates EVENT_MODIFY_STATE only */
 } pet_render_registration;
 typedef struct {
     uint32_t magic,version;
@@ -33,6 +33,7 @@ typedef struct {
     LUID adapter;
     volatile LONG64 texture,failure;
     uint8_t rgba[PET_FRAME_BYTES];
+    volatile LONG notify_ready; /* broker-owned; never a handle or command */
 } pet_render_mailbox;
 _Static_assert(offsetof(pet_render_mailbox,texture)%8==0,"atomic texture handle");
 static inline LONG pet_render_read(volatile LONG *value){
@@ -43,6 +44,12 @@ static inline LONG pet_render_read(volatile LONG *value){
 #else
     return InterlockedCompareExchange(value,0,0);
 #endif
+}
+/* The mailbox is authoritative. An auto-reset notification is only a
+ * wake hint; coalesced notifications do not lose a state transition. */
+static inline void pet_render_publish_state(pet_render_mailbox *box,HANDLE notify,LONG state){
+    InterlockedExchange(&box->state,state);
+    if(notify&&!SetEvent(notify))InterlockedExchange(&box->notify_ready,0);
 }
 static inline BOOL pet_render_size(unsigned w,unsigned h){
     return w>=PET_FRAME_WIDTH/2&&w<=PET_FRAME_WIDTH*2&&
@@ -59,6 +66,11 @@ static inline uint64_t pet_render_slot_bit(unsigned slot){
 static inline DWORD pet_render_peer_poll_ms(BOOL stable_light,unsigned population){
     if(!stable_light||population<=32u)return 8u;
     return population<=64u?16u:24u;
+}
+/* Keep a bounded watchdog for broker exit, missing notifications and
+ * drivers that do not support shared-light presentation. */
+static inline DWORD pet_render_completion_poll_ms(BOOL stable_light,BOOL notified,unsigned population){
+    return stable_light&&notified?64u:pet_render_peer_poll_ms(stable_light,population);
 }
 /* Diagnostics are sampled by the manager, not consumed by the render
  * protocol. Publish at most once per 100 ms while busy; flush before an

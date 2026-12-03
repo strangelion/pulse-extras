@@ -102,7 +102,7 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
     if(!o||!o->host||!o->mapping||!child)return 0;
     pet_render_host *h=o->host;
     pet_render_registration *slot=&h->control->slots[o->slot];
-    HANDLE remote_map=NULL,remote_child=NULL;
+    HANDLE remote_map=NULL,remote_child=NULL,remote_notify=NULL;
     if(h->closing||pet_render_read(&slot->state)!=PET_RENDER_FREE||
        WaitForSingleObject(h->process,0)!=WAIT_TIMEOUT||
        !DuplicateHandle(GetCurrentProcess(),o->mapping,h->process,&remote_map,SECTION_MAP_READ|SECTION_MAP_WRITE,FALSE,0)||
@@ -113,8 +113,14 @@ int pet_render_host_register(pet_render_offer *o,HANDLE child){
             InterlockedExchange64(&box->failure,pet_gpu_error(PET_GPU_STAGE_REGISTER,ERROR_GEN_FAILURE));
             InterlockedExchange(&box->state,PET_RENDER_FAILED);UnmapViewOfFile(box);
         }
+        if(o->notify)SetEvent(o->notify);
         return 0;
     }
+    /* An unavailable optional event leaves the original polling path intact.
+     * Never duplicate the stop event or pass a child-supplied handle. */
+    if(o->notify&&!DuplicateHandle(GetCurrentProcess(),o->notify,h->process,&remote_notify,
+        EVENT_MODIFY_STATE,FALSE,0))remote_notify=NULL;
+    slot->notify=(uint64_t)(uintptr_t)remote_notify;
     slot->mapping=(uint64_t)(uintptr_t)remote_map;slot->process=(uint64_t)(uintptr_t)remote_child;
     slot->present_preference=o->present_preference;
     h->idle_armed=FALSE; /* even if a short-lived client retires before next sample */

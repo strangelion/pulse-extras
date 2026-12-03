@@ -337,7 +337,11 @@ int pet_vk_copy_cell(const pet_vk *v,uint8_t *cell,size_t bytes){
     memcpy(cell,v->cell,sizeof(v->cell));return 1;
 }
 int pet_vk_busy(const pet_vk *v){return v&&(v->scene.phase||v->queued||v->peer_pending);}
-DWORD pet_vk_poll_ms(const pet_vk *v,unsigned population){return pet_render_peer_poll_ms(v&&v->presented&&v->light,population);}
+DWORD pet_vk_poll_ms(const pet_vk *v,unsigned population){
+    const BOOL stable=v&&v->presented&&v->light;
+    const BOOL notified=stable&&v->mailbox&&pet_render_read(&v->mailbox->notify_ready)==1;
+    return pet_render_completion_poll_ms(stable,notified,population);
+}
 static void retire(pet_vk *v,BOOL recycle){
     if(!v||v->retiring)return;
     v->retiring=1;

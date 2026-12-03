@@ -417,7 +417,13 @@ static pet_child_result start_child(pet_supervisor *owner, const wchar_t *approv
      * Normal unmonitored launches still require exactly one.
      * A renderer is not ready until the separate ready event is observed. */
 #ifdef PULSE_PET_BROKER
-    if(render_offer.mapping)(void)pet_render_host_register(&render_offer,child.hProcess);
+    if(render_offer.mapping){
+        /* Child already waits on this auto-reset event for state changes.
+         * A broker wake cannot fabricate a reaction: the read-only state
+         * generation is checked independently by the owner loop. */
+        render_offer.notify=event;
+        (void)pet_render_host_register(&render_offer,child.hProcess);
+    }
 #endif
     DWORD previous = ResumeThread(child.hThread);
     if (previous == (DWORD)-1) {
