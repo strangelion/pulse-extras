@@ -353,21 +353,32 @@ batching exposes premultiplied BGRA8 texture upload (`pulse_batch_atlas_pbgra` /
 automatic D3D11/CPU fallback.
 
 Real-host polish and Lua 2.0 additions:
-- **Liquid Glass & Expand/Collapse stability**: unified `GetTickCount64()` timestamps
-  across `liquid_win32.h` and `shared/render/vulkan/live_win32.c`, checking new-frame
-  submission delay instead of idle-frame age; locked Liquid Glass surface scale (`q=1`)
-  and retained last valid output across transient DXGI/resize waits; suppressed
-  hover-glow repaint bursts under Liquid Glass; drove expand/collapse morph frames
-  via lockstep `UpdateWindow` with continuous `expansion.current` cross-fade, plus
-  outside-click and mouse-leave auto-collapse.
+- **Liquid Glass, Vulkan device reuse & Expand/Collapse stability**: unified
+  `GetTickCount64()` timestamps across `liquid_win32.h` and
+  `shared/render/vulkan/live_win32.c`, raised `LIVE_MAX_DELAY_MS` to 300 ms above
+  idle poll intervals, kept the Vulkan instance/device open across resizes
+  (recycling only `PulseVkDxSession` after a 250 ms animation settle window to
+  eliminate UI-thread driver re-init stalls), preserved valid capture input across
+  collapse shrinks (eliminating 1-frame opaque flashes), locked Liquid Glass
+  surface scale (`q=1`), kept `hover_track` neutral under Liquid Glass, drove
+  expand/collapse morph frames via lockstep `UpdateWindow` with continuous
+  `expansion.current` cross-fade, and added outside-click and mouse-leave
+  auto-collapse.
+- **Zero-stutter audio cache & silent background jobs**: `native_audio.h` caches
+  `IAudioEndpointVolume` and `IAudioMeterInformation` per Island window (with a
+  3 s failure backoff and 2 s volume poll cadence) so 55 ms spectrum ticks never
+  issue UI-thread `CoCreateInstance`/`Activate` COM RPCs; `bg_work_win32.c` /
+  `bg_work.zig` execute silent internal UI jobs (weather, GSMTC media, Shell
+  thumbnails, Photo Frame decode) via one-shot OS Win32 Threadpool work items
+  with module pinning and SRWLOCK-protected WinHTTP request abort, keeping
+  routine refreshes completely out of Pulse's user-visible Task Progress dialog.
 - **File Shelf Shell drag-out, dynamic Tools tab & weather proxy**: outbound drag
   normalizes local paths (`/` / `\\?\` / trailing `\`), ignores self-drop while
   dragging, and binds a real Windows Shell `IShellItem` `BHID_DataObject` (copy-only
   with `CF_HDROP` fallback); disabled tool rows vanish completely from Tab 2 (and the
   Tools tab hides when all three tools are off); weather fetching tries explicit user
-  IE/manual proxy before automatic/direct fallback, backs off cleanly on failure
-  without retrying in a loop, and completes host tasks cleanly without triggering
-  host failure popups.
+  IE/manual proxy before automatic/direct fallback and backs off cleanly on failure
+  without retrying in a loop.
 - **Lua 2.0 (Safe Photo Frame, Rich Widgets & Simplified `.lua` Import)**:
   - Users pick up to 4 local photos via Pulse's `pickers.open_files` in Settings;
     the host decodes and scales them safely on a background task to bounded `64×64`

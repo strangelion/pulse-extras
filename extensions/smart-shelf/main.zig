@@ -52,6 +52,7 @@ const weather_job = @import("weather_job.zig");
 const media_job = @import("media_job.zig");
 const thumb_job = @import("thumb_job.zig");
 const photo_job = @import("photo_job.zig");
+const bg_work = @import("bg_work.zig");
 
 extern fn shelf_lua_worker_digest([*]u8) c_int;
 
@@ -528,7 +529,7 @@ pub const Instance = struct {
     edit_slot: usize = 0,
     session_open: bool = false,
     profile_dirty: bool = false,
-    weather_task: ?async_host.Task = null,
+    weather_task: bg_work.Slot = .{},
     weather_work: weather_job.Job = .{},
     weather_badge_buf: [64]u8 = @splat(0),
     weather_badge_len: usize = 0,
@@ -537,7 +538,7 @@ pub const Instance = struct {
     weather_fetched_ms: u64 = 0,
     weather_city_fetched: u32 = 0xFFFF,
     weather_failed: bool = false,
-    media_task: ?async_host.Task = null,
+    media_task: bg_work.Slot = .{},
     media_work: media_job.Job = .{},
     media_art_buf: [media_job.art_bytes]u8 = @splat(0),
     media_art_hash: u64 = 0,
@@ -547,13 +548,13 @@ pub const Instance = struct {
     media_pending_cmd: media_job.Command = .poll,
     media_pending_arg_ms: u64 = 0,
     media_pending_armed: bool = false,
-    thumb_task: ?async_host.Task = null,
+    thumb_task: bg_work.Slot = .{},
     thumb_work: thumb_job.Job = .{},
     thumb_buf: [thumb_job.max_slots][thumb_job.thumb_bytes]u8 = @splat(@splat(0)),
     thumb_hash: u64 = 0,
     thumb_gen: u64 = 0,
     thumb_dirty: bool = false,
-    photo_task: ?async_host.Task = null,
+    photo_task: bg_work.Slot = .{},
     photo_work: ?*photo_job.Job = null,
     photo_bufs: ?*photo_job.Batch = null,
     photo_valid: [photo_job.max_photos]bool = @splat(false),
@@ -606,11 +607,11 @@ pub const Instance = struct {
     }
 
     fn weatherBusy(self: *const Instance) bool {
-        return if (self.weather_task) |task| task.occupied() else false;
+        return self.weather_task.occupied();
     }
 
     fn mediaBusy(self: *const Instance) bool {
-        return if (self.media_task) |task| task.occupied() else false;
+        return self.media_task.occupied();
     }
 
     fn startMediaTask(self: *Instance, cmd: media_job.Command, arg_ms: u64) void {
@@ -623,84 +624,72 @@ pub const Instance = struct {
             }
             return;
         }
-        const table = async_host.taskTable(self.host) catch return;
         if (cmd == .poll) {
             self.media_work.preparePoll(self.media_art_hash, true);
         } else {
             self.media_work.prepareCommand(cmd, arg_ms, self.media_art_hash);
         }
-        self.media_task = async_host.Task.init(table) catch return;
-        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
-        desc.size = async_host.descriptor_v1_size;
-        desc.title = abi.view("Smart Shelf GSMTC media sync");
-        desc.type = abi.view("smart-shelf.media");
-        desc.work = &media_job.Job.work;
-        desc.on_cancel = &media_job.Job.cancel;
-        desc.user = &self.media_work;
         self.timer.set(true) catch return;
-        self.media_task.?.start(&desc) catch return;
+        if (!self.media_task.start(&media_job.Job.runSilent, &self.media_work)) return;
         self.media_polled_ms = native.nowMs();
     }
 
     fn finishMediaTask(self: *Instance) void {
-        if (self.media_task) |*task| {
-            if (!task.occupied()) return;
-            const state = (task.pollReleasedTerminal() catch return) orelse return;
-            if (!self.active or self.destroyed) return;
-            self.media_polled_ms = native.nowMs();
-            if (state == .completed and self.media_work.ok and self.visual.widget_media != 0) {
-                const snap = &self.media_work.snapshot;
-                if (snap.valid != 0) {
-                    self.island.media_active = 1;
-                    self.island.media_playing = snap.playing;
-                    self.island.media_pos_ms = snap.pos_ms;
-                    self.island.media_dur_ms = snap.dur_ms;
-                    self.island.media_updated_ms = self.media_polled_ms;
-                    self.island.media_title = snap.title;
-                    self.island.media_artist = snap.artist;
-                    if (snap.art_valid != 0) {
-                        @memcpy(&self.media_art_buf, &snap.art_bgra);
-                        self.media_art_hash = snap.art_hash;
-                        self.media_art_gen += 1;
-                        self.media_art_valid = true;
-                        self.island.media_art_bgra = &self.media_art_buf;
-                        self.island.media_art_w = snap.art_w;
-                        self.island.media_art_h = snap.art_h;
-                        self.island.media_art_gen = self.media_art_gen;
-                        self.island.media_art_valid = 1;
-                    } else if (snap.art_unchanged == 0) {
-                        self.media_art_hash = snap.art_hash;
-                        self.media_art_valid = false;
-                        self.island.media_art_valid = 0;
-                        self.island.media_art_bgra = null;
-                    } else if (self.media_art_valid) {
-                        self.island.media_art_bgra = &self.media_art_buf;
-                        self.island.media_art_valid = 1;
-                    }
-                } else {
-                    self.media_art_hash = 0;
+        if (!self.media_task.pollFinished()) return;
+        if (!self.active or self.destroyed) return;
+        self.media_polled_ms = native.nowMs();
+        const cancelled = self.media_work.cancelled.load(.acquire);
+        if (!cancelled and self.media_work.ok and self.visual.widget_media != 0) {
+            const snap = &self.media_work.snapshot;
+            if (snap.valid != 0) {
+                self.island.media_active = 1;
+                self.island.media_playing = snap.playing;
+                self.island.media_pos_ms = snap.pos_ms;
+                self.island.media_dur_ms = snap.dur_ms;
+                self.island.media_updated_ms = self.media_polled_ms;
+                self.island.media_title = snap.title;
+                self.island.media_artist = snap.artist;
+                if (snap.art_valid != 0) {
+                    @memcpy(&self.media_art_buf, &snap.art_bgra);
+                    self.media_art_hash = snap.art_hash;
+                    self.media_art_gen += 1;
+                    self.media_art_valid = true;
+                    self.island.media_art_bgra = &self.media_art_buf;
+                    self.island.media_art_w = snap.art_w;
+                    self.island.media_art_h = snap.art_h;
+                    self.island.media_art_gen = self.media_art_gen;
+                    self.island.media_art_valid = 1;
+                } else if (snap.art_unchanged == 0) {
+                    self.media_art_hash = snap.art_hash;
                     self.media_art_valid = false;
-                    self.island.clearMedia();
+                    self.island.media_art_valid = 0;
+                    self.island.media_art_bgra = null;
+                } else if (self.media_art_valid) {
+                    self.island.media_art_bgra = &self.media_art_buf;
+                    self.island.media_art_valid = 1;
                 }
-                self.island.update();
+            } else {
+                self.media_art_hash = 0;
+                self.media_art_valid = false;
+                self.island.clearMedia();
             }
-            if (self.media_pending_armed) {
-                const next_cmd = self.media_pending_cmd;
-                const next_arg = self.media_pending_arg_ms;
-                self.media_pending_armed = false;
-                self.startMediaTask(next_cmd, next_arg);
-            }
+            self.island.update();
+        }
+        if (self.media_pending_armed) {
+            const next_cmd = self.media_pending_cmd;
+            const next_arg = self.media_pending_arg_ms;
+            self.media_pending_armed = false;
+            self.startMediaTask(next_cmd, next_arg);
         }
     }
 
     fn cancelMediaTask(self: *Instance) void {
         self.media_pending_armed = false;
         media_job.Job.cancel(&self.media_work, 0);
-        if (self.media_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-media-cancel", @intFromError(err));
     }
 
     fn thumbBusy(self: *const Instance) bool {
-        return if (self.thumb_task) |task| task.occupied() else false;
+        return self.thumb_task.occupied();
     }
 
     fn startThumbLoad(self: *Instance, hash: u64, slices: []const []const u8) void {
@@ -715,57 +704,44 @@ pub const Instance = struct {
             self.thumb_dirty = true;
             return;
         }
-        const table = async_host.taskTable(self.host) catch return;
         self.thumb_work.prepare(hash, slices);
-        self.thumb_task = async_host.Task.init(table) catch return;
-        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
-        desc.size = async_host.descriptor_v1_size;
-        desc.title = abi.view("Smart Shelf Shell thumbnail load");
-        desc.type = abi.view("smart-shelf.thumb");
-        desc.work = &thumb_job.Job.work;
-        desc.on_cancel = &thumb_job.Job.cancel;
-        desc.user = &self.thumb_work;
         self.timer.set(true) catch return;
-        self.thumb_task.?.start(&desc) catch return;
+        if (!self.thumb_task.start(&thumb_job.Job.runSilent, &self.thumb_work)) return;
         self.thumb_hash = hash;
         self.thumb_dirty = false;
     }
 
     fn finishThumbLoad(self: *Instance) void {
-        if (self.thumb_task) |*task| {
-            if (!task.occupied()) return;
-            const state = (task.pollReleasedTerminal() catch return) orelse return;
-            if (!self.active or self.destroyed) return;
-            if (state == .completed and self.thumb_work.ok) {
-                self.thumb_gen += 1;
-                for (0..thumb_job.max_slots) |i| {
-                    if (self.thumb_work.batch.valid[i] != 0) {
-                        @memcpy(&self.thumb_buf[i], &self.thumb_work.batch.bgra[i]);
-                        self.island.shelf_thumb_valid[i] = 1;
-                        self.island.shelf_thumb_gen[i] = self.thumb_gen;
-                        self.island.shelf_thumb_bgra[i] = &self.thumb_buf[i];
-                    } else {
-                        self.island.shelf_thumb_valid[i] = 0;
-                        self.island.shelf_thumb_bgra[i] = null;
-                    }
+        if (!self.thumb_task.pollFinished()) return;
+        if (!self.active or self.destroyed) return;
+        if (!self.thumb_work.cancelled.load(.acquire) and self.thumb_work.ok) {
+            self.thumb_gen += 1;
+            for (0..thumb_job.max_slots) |i| {
+                if (self.thumb_work.batch.valid[i] != 0) {
+                    @memcpy(&self.thumb_buf[i], &self.thumb_work.batch.bgra[i]);
+                    self.island.shelf_thumb_valid[i] = 1;
+                    self.island.shelf_thumb_gen[i] = self.thumb_gen;
+                    self.island.shelf_thumb_bgra[i] = &self.thumb_buf[i];
+                } else {
+                    self.island.shelf_thumb_valid[i] = 0;
+                    self.island.shelf_thumb_bgra[i] = null;
                 }
-                self.island.update();
             }
-            if (self.thumb_dirty) {
-                self.thumb_dirty = false;
-                self.updateIsland();
-            }
+            self.island.update();
+        }
+        if (self.thumb_dirty) {
+            self.thumb_dirty = false;
+            self.updateIsland();
         }
     }
 
     fn cancelThumbLoad(self: *Instance) void {
         self.thumb_dirty = false;
         thumb_job.Job.cancel(&self.thumb_work, 0);
-        if (self.thumb_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-thumb-cancel", @intFromError(err));
     }
 
     fn photoBusy(self: *const Instance) bool {
-        return if (self.photo_task) |task| task.occupied() else false;
+        return self.photo_task.occupied();
     }
 
     fn choosePhotos(self: *Instance) void {
@@ -813,7 +789,6 @@ pub const Instance = struct {
 
     fn startPhotoLoad(self: *Instance, paths: []const []const u8) void {
         if (!self.active or self.destroyed or !self.panelActive() or self.photoBusy()) return;
-        const table = async_host.taskTable(self.host) catch return;
         if (!self.ensurePhotoStore()) return;
         const work = self.photo_work orelse return;
         if (!work.prepare(paths)) {
@@ -821,16 +796,8 @@ pub const Instance = struct {
             self.refreshPanel();
             return;
         }
-        self.photo_task = async_host.Task.init(table) catch return;
-        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
-        desc.size = async_host.descriptor_v1_size;
-        desc.title = abi.view("Smart Shelf photo frame load");
-        desc.type = abi.view("smart-shelf.photo");
-        desc.work = &photo_job.Job.work;
-        desc.on_cancel = &photo_job.Job.cancel;
-        desc.user = work;
         self.timer.set(true) catch return;
-        self.photo_task.?.start(&desc) catch return;
+        if (!self.photo_task.start(&photo_job.Job.runSilent, work)) return;
         self.setStatus("正在安全缩放加载相框照片...");
         self.refreshPanel();
     }
@@ -850,48 +817,44 @@ pub const Instance = struct {
     }
 
     fn finishPhotoLoad(self: *Instance) void {
-        if (self.photo_task) |*task| {
-            if (!task.occupied()) return;
-            const state = (task.pollReleasedTerminal() catch return) orelse return;
-            if (!self.active or self.destroyed) return;
-            const work = self.photo_work orelse return;
-            const bufs = self.photo_bufs orelse return;
-            if (state == .completed and work.ok) {
-                var loaded: u32 = 0;
-                for (0..photo_job.max_photos) |i| {
-                    if (work.batch.valid[i] != 0) {
-                        @memcpy(&bufs.bgra[loaded], &work.batch.bgra[i]);
-                        bufs.valid[loaded] = 1;
-                        self.photo_valid[loaded] = true;
-                        loaded += 1;
-                    }
-                }
-                for (loaded..photo_job.max_photos) |i| {
-                    bufs.valid[i] = 0;
-                    self.photo_valid[i] = false;
-                }
-                self.photo_count = loaded;
-                if (loaded > 0) {
-                    self.applyPhotoSlot(1);
-                    if (self.lua_island_id[0] == 0 and self.island.lua_badge[0] == 0) {
-                        var msg: [48]u8 = undefined;
-                        const detail = std.fmt.bufPrint(&msg, "已载入 {d} 张 · 点击切换", .{loaded}) catch "已载入相框照片";
-                        self.island.setLuaWidget("灵动相框", detail);
-                    }
-                    self.setStatus("相框照片已安全载入（Lua 可通过 sdk.island_image(1..4) 调用）");
-                    self.island.signal(2);
-                } else {
-                    self.setStatus("未能解码所选照片，请确认文件为常见图片格式");
-                    self.island.signal(3);
+        if (!self.photo_task.pollFinished()) return;
+        if (!self.active or self.destroyed) return;
+        const work = self.photo_work orelse return;
+        const bufs = self.photo_bufs orelse return;
+        if (!work.cancelled.load(.acquire) and work.ok) {
+            var loaded: u32 = 0;
+            for (0..photo_job.max_photos) |i| {
+                if (work.batch.valid[i] != 0) {
+                    @memcpy(&bufs.bgra[loaded], &work.batch.bgra[i]);
+                    bufs.valid[loaded] = 1;
+                    self.photo_valid[loaded] = true;
+                    loaded += 1;
                 }
             }
-            self.refreshPanel();
+            for (loaded..photo_job.max_photos) |i| {
+                bufs.valid[i] = 0;
+                self.photo_valid[i] = false;
+            }
+            self.photo_count = loaded;
+            if (loaded > 0) {
+                self.applyPhotoSlot(1);
+                if (self.lua_island_id[0] == 0 and self.island.lua_badge[0] == 0) {
+                    var msg: [48]u8 = undefined;
+                    const detail = std.fmt.bufPrint(&msg, "已载入 {d} 张 · 点击切换", .{loaded}) catch "已载入相框照片";
+                    self.island.setLuaWidget("灵动相框", detail);
+                }
+                self.setStatus("相框照片已安全载入（Lua 可通过 sdk.island_image(1..4) 调用）");
+                self.island.signal(2);
+            } else {
+                self.setStatus("未能解码所选照片，请确认文件为常见图片格式");
+                self.island.signal(3);
+            }
         }
+        self.refreshPanel();
     }
 
     fn cancelPhotoLoad(self: *Instance) void {
         if (self.photo_work) |work| photo_job.Job.cancel(work, 0);
-        if (self.photo_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-photo-cancel", @intFromError(err));
     }
 
     fn clearPhotos(self: *Instance) void {
@@ -910,24 +873,9 @@ pub const Instance = struct {
     fn startWeatherFetch(self: *Instance, explicit: bool) void {
         if (!self.active or self.destroyed or !self.panelActive() or self.visual.widget_weather == 0 or self.weatherBusy()) return;
         if (explicit) self.weather_failed = false;
-        const table = async_host.taskTable(self.host) catch {
-            if (explicit) {
-                self.setStatus("宿主任务接口不可用，无法联网获取天气");
-                self.refreshPanel();
-            }
-            return;
-        };
         if (!self.weather_work.prepare(self.visual.weather_city)) return;
-        self.weather_task = async_host.Task.init(table) catch return;
-        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
-        desc.size = async_host.descriptor_v1_size;
-        desc.title = abi.view("Smart Shelf weather fetch");
-        desc.type = abi.view("smart-shelf.weather");
-        desc.work = &weather_job.Job.work;
-        desc.on_cancel = &weather_job.Job.cancel;
-        desc.user = &self.weather_work;
         self.timer.set(true) catch return;
-        self.weather_task.?.start(&desc) catch return;
+        if (!self.weather_task.start(&weather_job.Job.runSilent, &self.weather_work)) return;
         if (explicit) {
             self.setStatus("正在后台获取天气（api.open-meteo.com）...");
             self.refreshPanel();
@@ -935,34 +883,31 @@ pub const Instance = struct {
     }
 
     fn finishWeatherFetch(self: *Instance) void {
-        if (self.weather_task) |*task| {
-            if (!task.occupied()) return;
-            const state = (task.pollReleasedTerminal() catch return) orelse return;
-            if (!self.active or self.destroyed) return;
-            if (state == .completed and self.weather_work.ok and self.visual.widget_weather != 0 and self.weather_work.city_index == self.visual.weather_city) {
-                const badge = weather_job.formatBadge(self.weather_work.city_index, self.weather_work.reading, &self.weather_badge_buf);
-                self.weather_badge_len = badge.len;
-                const detail = weather_job.formatDetail(self.weather_work.city_index, self.weather_work.reading, &self.weather_detail_buf);
-                self.weather_detail_len = detail.len;
-                self.weather_fetched_ms = native.nowMs();
-                self.weather_city_fetched = self.weather_work.city_index;
-                self.weather_failed = false;
-                self.setStatus("天气已更新");
-                self.island.signal(2);
-            } else if (state != .cancelled and self.visual.widget_weather != 0) {
-                self.weather_fetched_ms = native.nowMs();
-                self.weather_city_fetched = self.visual.weather_city;
-                self.weather_failed = true;
-                self.setStatus("天气获取失败（网络或代理超时）· 点天气卡片可重试");
-                self.island.signal(3);
-            }
-            self.refreshPanel();
+        if (!self.weather_task.pollFinished()) return;
+        if (!self.active or self.destroyed) return;
+        const cancelled = self.weather_work.cancelled.load(.acquire);
+        if (!cancelled and self.weather_work.ok and self.visual.widget_weather != 0 and self.weather_work.city_index == self.visual.weather_city) {
+            const badge = weather_job.formatBadge(self.weather_work.city_index, self.weather_work.reading, &self.weather_badge_buf);
+            self.weather_badge_len = badge.len;
+            const detail = weather_job.formatDetail(self.weather_work.city_index, self.weather_work.reading, &self.weather_detail_buf);
+            self.weather_detail_len = detail.len;
+            self.weather_fetched_ms = native.nowMs();
+            self.weather_city_fetched = self.weather_work.city_index;
+            self.weather_failed = false;
+            self.setStatus("天气已更新");
+            self.island.signal(2);
+        } else if (!cancelled and self.visual.widget_weather != 0) {
+            self.weather_fetched_ms = native.nowMs();
+            self.weather_city_fetched = self.visual.weather_city;
+            self.weather_failed = true;
+            self.setStatus("天气获取失败（网络或代理超时）· 点天气卡片可重试");
+            self.island.signal(3);
         }
+        self.refreshPanel();
     }
 
     fn cancelWeatherFetch(self: *Instance) void {
         weather_job.Job.cancel(&self.weather_work, 0);
-        if (self.weather_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-weather-cancel", @intFromError(err));
     }
 
     fn profileAction(self: *Instance, operation: u32) void {
@@ -4174,10 +4119,10 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.timer_retained_at_destroy = timer_outcome == .callback_retained;
     if (self.profile_task) |*task| task.retireAtHostDestroy();
-    if (self.weather_task) |*task| task.retireAtHostDestroy();
-    if (self.media_task) |*task| task.retireAtHostDestroy();
-    if (self.thumb_task) |*task| task.retireAtHostDestroy();
-    if (self.photo_task) |*task| task.retireAtHostDestroy();
+    self.weather_task.waitAndClose();
+    self.media_task.waitAndClose();
+    self.thumb_task.waitAndClose();
+    self.photo_task.waitAndClose();
     if (self.consent_task) |*task| task.retireAtHostDestroy();
     catalog_job.close(&self.catalog_scan.watch);
     catalog_job.close(&self.catalog_watch);

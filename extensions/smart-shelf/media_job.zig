@@ -91,22 +91,28 @@ pub const Job = struct {
         return @intFromBool(self.cancelled.load(.acquire));
     }
 
+    pub fn runSilent(user: ?*anyopaque) callconv(.c) void {
+        const self: *Job = @ptrCast(@alignCast(user orelse return));
+        if (self.cancelled.load(.acquire)) return;
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return;
+
+        if (self.cmd != .poll) {
+            self.cmd_ok = shelf_media_command(@backingInt(self.cmd), self.arg_ms, &isCancelled, self) != 0;
+            if (self.cancelled.load(.acquire)) return;
+        }
+        const ok = shelf_media_query(self.prev_art_hash, self.want_art, &self.snapshot, &isCancelled, self) != 0;
+        if (self.cancelled.load(.acquire)) return;
+        self.ok = ok;
+    }
+
     pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
         const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
         if (ctx == null) return raw.PULSE_TASK_FAILED;
         if (self.cancelled.load(.acquire) or (if (ctx[0].cancelled) |check| check(ctx[0].context) != 0 else false)) {
             return raw.PULSE_TASK_CANCELLED;
         }
-        if (comptime builtin.os.tag != .windows or builtin.is_test) return raw.PULSE_TASK_COMPLETED;
-
-        if (self.cmd != .poll) {
-            self.cmd_ok = shelf_media_command(@backingInt(self.cmd), self.arg_ms, &isCancelled, self) != 0;
-            if (self.cancelled.load(.acquire)) return raw.PULSE_TASK_CANCELLED;
-        }
-        const ok = shelf_media_query(self.prev_art_hash, self.want_art, &self.snapshot, &isCancelled, self) != 0;
-        if (self.cancelled.load(.acquire)) return raw.PULSE_TASK_CANCELLED;
-        self.ok = ok;
-        return raw.PULSE_TASK_COMPLETED;
+        runSilent(user);
+        return if (self.cancelled.load(.acquire)) raw.PULSE_TASK_CANCELLED else raw.PULSE_TASK_COMPLETED;
     }
 };
 

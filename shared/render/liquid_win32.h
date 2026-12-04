@@ -175,19 +175,20 @@ done:
     if(!ok){pulse_liquid_dispose(l);l->failed=1;}
     return ok;
 }
-static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT iw,UINT ih,UINT ow,UINT oh) {
+static inline int pulse_liquid_allocate_ex(PulseLiquid *l,ID3D11Device *device,UINT iw,UINT ih,UINT ow,UINT oh,int preserve_input) {
     PulseRenderCapacity in=pulse_render_gpu_capacity(iw,ih,l->iw,l->ih);
     PulseRenderCapacity out=pulse_render_gpu_capacity(ow,oh,l->ow,l->oh);
     if(!in.width||!out.width)return 0;
     D3D11_TEXTURE2D_DESC desc={0};
     desc.MipLevels=1;desc.ArraySize=1;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count=1;desc.Usage=D3D11_USAGE_DEFAULT;
-    if(!l->input||in.width!=l->iw||in.height!=l->ih){
+    int keep_input=preserve_input&&l->input&&l->valid&&iw<=l->iw&&ih<=l->ih;
+    if(!keep_input&&(!l->input||in.width!=l->iw||in.height!=l->ih)){
         if(l->srv)l->srv->lpVtbl->Release(l->srv);
         if(l->input)l->input->lpVtbl->Release(l->input);
         l->srv=NULL;l->input=NULL;l->valid=0;l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN
-        pulse_vk_live_release(&l->vk_live);l->vk_ready=0;
+        l->vk_ready=0;l->vk_stable_since=0;l->vk_sw=0;l->vk_sh=0;++l->vk_generation;
 #endif
         desc.Width=in.width;desc.Height=in.height;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->input))||
@@ -200,7 +201,7 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
         if(l->output)l->output->lpVtbl->Release(l->output);
         l->rtv=NULL;l->output=NULL;l->ready=0;l->last_w=l->last_h=0;
 #ifdef PULSE_ENABLE_VULKAN
-        pulse_vk_live_release(&l->vk_live);l->vk_ready=0;
+        l->vk_ready=0;l->vk_stable_since=0;l->vk_w=0;l->vk_h=0;++l->vk_generation;
 #endif
         desc.Width=out.width;desc.Height=out.height;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->lpVtbl->CreateTexture2D(device,&desc,NULL,&l->output))||
@@ -210,6 +211,9 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
     return 1;
 failed:
     pulse_liquid_images_release(l);return 0;
+}
+static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT iw,UINT ih,UINT ow,UINT oh) {
+    return pulse_liquid_allocate_ex(l,device,iw,ih,ow,oh,0);
 }
 static inline void pulse_liquid_ensure_state(PulseLiquid *l,ID3D11Device *device,ID3D11DeviceContext *ctx) {
     if(l->state_checked)return;
@@ -431,14 +435,11 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     }
     if(!covered||!l->valid){
         if(can_keep){l->ready=1;return 1;}
-#ifdef PULSE_ENABLE_VULKAN
-        pulse_vk_live_release(&l->vk_live);l->vk_ready=0;l->vk_stable_since=0;
-#endif
         return 0;
     }
     l->miss_since=0;
     UINT cw=(UINT)(l->crop.right-l->crop.left),ch=(UINT)(l->crop.bottom-l->crop.top);
-    if(!pulse_liquid_allocate(l,device,cw,ch,(UINT)width,(UINT)height)||!l->valid)return 0;
+    if(!pulse_liquid_allocate_ex(l,device,cw,ch,(UINT)width,(UINT)height,1)||!l->valid)return 0;
     PulseLiquidParams params={{(float)width,(float)height,(float)diameter*.5f,(float)optics.refraction},
         {(float)(r.left-l->crop.left),(float)(r.top-l->crop.top),(float)cw,(float)ch},
         {(float)l->iw,(float)l->ih,(float)optics.blur,(float)optics.dispersion},{(float)optics.highlight/100.0f,0,0,0}};
@@ -453,11 +454,12 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     l->vk_ready=0;
     if(!l->vk_disabled&&!l->masked_input){
         if(l->vk_sw!=cw||l->vk_sh!=ch||l->vk_w!=(UINT)width||l->vk_h!=(UINT)height){
-            pulse_vk_live_release(&l->vk_live);l->vk_stable_since=now;l->vk_ready=0;
+            /* Keep the Vulkan device open; recycle only its session once geometry settles. */
+            l->vk_stable_since=now;l->vk_ready=0;
             l->vk_sw=cw;l->vk_sh=ch;l->vk_w=(UINT)width;l->vk_h=(UINT)height;
         }
         if(!l->vk_stable_since)l->vk_stable_since=now;
-        if(now-l->vk_stable_since>=80u){
+        if(now-l->vk_stable_since>=250u){
             PulseVkLiveFrame frame={.sw=cw,.sh=ch,.x=(uint32_t)params.crop[0],.y=(uint32_t)params.crop[1],
                 .w=(uint32_t)width,.h=(uint32_t)height,.radius=(uint32_t)(diameter/2),
                 .crop_left=l->crop.left,.crop_top=l->crop.top,.optics=optics,

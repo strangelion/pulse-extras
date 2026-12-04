@@ -130,10 +130,29 @@ static void island_show_hud(Island *s,HWND w,uint32_t kind,uint32_t value,uint32
         InvalidateRect(w,NULL,FALSE);
     }
 }
+static const WCHAR audio_cache_prop[]=L"PulseExtras.Shelf.AudioCache.v1";
+static ShelfAudioCache *island_audio_cache(HWND w){
+    if(!w||!IsWindow(w))return NULL;
+    ShelfAudioCache *c=(ShelfAudioCache *)GetPropW(w,audio_cache_prop);
+    if(!c){
+        c=(ShelfAudioCache *)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*c));
+        if(c&&!SetPropW(w,audio_cache_prop,(HANDLE)c)){HeapFree(GetProcessHeap(),0,c);c=NULL;}
+    }
+    return c;
+}
+static void island_audio_cache_free(HWND w){
+    if(!w)return;
+    ShelfAudioCache *c=(ShelfAudioCache *)RemovePropW(w,audio_cache_prop);
+    if(c){shelf_audio_cache_release(c);HeapFree(GetProcessHeap(),0,c);}
+}
 static int island_refresh_audio(Island *s,HWND w,int emit_hud){
     if(!s->visual.widget_media)return 0;
+    uint64_t now=shelf_now_ms();
+    ShelfAudioCache *c=island_audio_cache(w);
+    if(emit_hud&&c&&c->last_poll_ms&&now>=c->last_poll_ms&&now-c->last_poll_ms<2000u)return 0;
+    if(c)c->last_poll_ms=now;
     uint32_t pct=0,muted=0;
-    uint32_t valid=(uint32_t)shelf_audio_query(&pct,&muted);
+    uint32_t valid=(uint32_t)shelf_audio_cache_query(c,now,&pct,&muted);
     int had=s->volume_valid!=0;
     int changed=(valid!=s->volume_valid)||(valid&&(pct!=s->volume_percent||muted!=s->volume_muted));
     s->volume_valid=valid;
@@ -178,9 +197,9 @@ static void sync_spectrum_timer(Island *s,HWND w){
         for(int i=0;i<5;i++)s->spectrum[i]*=0.2f;
     }
 }
-static void island_step_spectrum(Island *s){
+static void island_step_spectrum(Island *s,HWND w){
     float peak=0.0f;
-    if(shelf_audio_peak(&peak))s->audio_peak=peak;
+    if(shelf_audio_cache_peak(island_audio_cache(w),shelf_now_ms(),&peak))s->audio_peak=peak;
     else s->audio_peak=s->media_playing?0.42f:0.0f;
     float base=s->media_playing?(s->audio_peak>0.03f?s->audio_peak:0.22f):0.0f;
     s->spectrum_phase=(s->spectrum_phase+1u)%360u;
@@ -1392,7 +1411,7 @@ static void signal_feedback(Island *s,uint32_t kind) {
     schedule(s,s->window);
 }
 static void raw_mouse_sync(Island *s,HWND w) {
-    int want=(!s->closing&&!s->recording&&(s->visual.trigger==4||s->visual.trigger==1||s->visual.trigger==2));
+    int want=(!s->closing&&!s->recording&&(s->visual.trigger==4||s->visual.trigger==1));
     if(s->raw_mouse_registered&&!want){
         RAWINPUTDEVICE rid={0x01,0x02,RIDEV_REMOVE,NULL};
         (void)RegisterRawInputDevices(&rid,1,sizeof(rid));
@@ -1619,7 +1638,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                 if(s->closing||s->fullscreen_hidden||!s->visual.widget_media||!s->media_active||!s->media_playing||!shelf_visual_motion(s->visual)){
                     KillTimer(w,spectrum_timer);
                 }else{
-                    island_step_spectrum(s);
+                    island_step_spectrum(s,w);
                     InvalidateRect(w,NULL,FALSE);
                 }
                 return 0;
@@ -1809,7 +1828,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                 s->hovered=1;
                 sync_tuck(s,w,1);
                 if(pulse_liquid_enabled(w)){
-                    shelf_snap(&s->hover_track,1.0f);
+                    shelf_snap(&s->hover_track,0.0f);
                 }else{
                     shelf_retarget_mode(&s->hover_track,1.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);
                     schedule(s,w);
@@ -1845,7 +1864,6 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             sync_tuck(s,w,1);
             if(pulse_liquid_enabled(w)){
                 shelf_snap(&s->hover_track,0.0f);
-                InvalidateRect(w,NULL,FALSE);
             }else{
                 shelf_retarget_mode(&s->hover_track,0.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);
                 schedule(s,w);
@@ -2075,6 +2093,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             KillTimer(w,hover_timer);
             KillTimer(w,spectrum_timer);
             shelf_cache_destroy(w);
+            island_audio_cache_free(w);
             RemovePropW(w,PULSE_LIQUID_PROP);
             RemovePropW(w,PULSE_LIQUID_ERROR_PROP);
             RemovePropW(w,PULSE_LIQUID_MASK_PROP);

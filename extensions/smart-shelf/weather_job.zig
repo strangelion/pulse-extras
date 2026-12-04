@@ -141,6 +141,7 @@ pub const Job = struct {
     pub fn cancel(user: ?*anyopaque, _: u64) callconv(.c) void {
         const self: *Job = @ptrCast(@alignCast(user orelse return));
         self.cancelled.store(true, .release);
+        if (comptime builtin.os.tag == .windows and !builtin.is_test) shelf_weather_abort();
     }
 
     fn isCancelled(user: ?*anyopaque) callconv(.c) c_int {
@@ -148,30 +149,37 @@ pub const Job = struct {
         return @intFromBool(self.cancelled.load(.acquire));
     }
 
-    pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
-        const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
-        if (ctx == null) return raw.PULSE_TASK_FAILED;
-        if (self.cancelled.load(.acquire) or (if (ctx[0].cancelled) |check| check(ctx[0].context) != 0 else false)) return raw.PULSE_TASK_CANCELLED;
-        if (comptime builtin.os.tag != .windows or builtin.is_test) return raw.PULSE_TASK_COMPLETED;
+    pub fn runSilent(user: ?*anyopaque) callconv(.c) void {
+        const self: *Job = @ptrCast(@alignCast(user orelse return));
+        if (self.cancelled.load(.acquire)) return;
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return;
         const city = cities[self.city_index];
         var path_buf: [256]u8 = undefined;
         const path = std.fmt.bufPrint(
             &path_buf,
             "/v1/forecast?latitude={s}&longitude={s}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code&timezone=auto",
             .{ city.lat, city.lon },
-        ) catch return raw.PULSE_TASK_COMPLETED;
+        ) catch return;
         var out_len: usize = 0;
         const fetched = shelf_weather_fetch(path.ptr, path.len, &self.body, self.body.len, &out_len, &isCancelled, self);
-        if (self.cancelled.load(.acquire)) return raw.PULSE_TASK_CANCELLED;
-        if (fetched == 0 or out_len == 0 or out_len > self.body.len) return raw.PULSE_TASK_COMPLETED;
-        const parsed = parseOpenMeteo(self.body[0..out_len]) orelse return raw.PULSE_TASK_COMPLETED;
+        if (self.cancelled.load(.acquire)) return;
+        if (fetched == 0 or out_len == 0 or out_len > self.body.len) return;
+        const parsed = parseOpenMeteo(self.body[0..out_len]) orelse return;
         self.reading = parsed;
         self.ok = true;
-        return raw.PULSE_TASK_COMPLETED;
+    }
+
+    pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
+        const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
+        if (ctx == null) return raw.PULSE_TASK_FAILED;
+        if (self.cancelled.load(.acquire) or (if (ctx[0].cancelled) |check| check(ctx[0].context) != 0 else false)) return raw.PULSE_TASK_CANCELLED;
+        runSilent(user);
+        return if (self.cancelled.load(.acquire)) raw.PULSE_TASK_CANCELLED else raw.PULSE_TASK_COMPLETED;
     }
 };
 
 extern fn shelf_weather_fetch([*]const u8, usize, [*]u8, usize, *usize, *const fn (?*anyopaque) callconv(.c) c_int, ?*anyopaque) c_int;
+extern fn shelf_weather_abort() void;
 
 test "Open-Meteo parser extracts temperature, humidity, feels-like and weather code safely" {
     const sample =

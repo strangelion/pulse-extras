@@ -6,7 +6,7 @@
 /* Only delayed results from a still-valid capture of the same geometry
  * may bridge a newer desktop frame. Exact-generation static frames do
  * not expire. No result can cross a capture session boundary. */
-#define LIVE_MAX_DELAY_MS 100u
+#define LIVE_MAX_DELAY_MS 300u
 /* Globally bounded per module: includes pending retirements. Slot owner
  * is acquired atomically; only that owner touches its object pointer.
  * A failed driver cannot cause unbounded allocation or timer growth. */
@@ -17,7 +17,7 @@ struct PulseVkLive {
     PulseVkDxDevice group;
     PulseVkDxSession session;
     PulseVkLiveFrame submitted,presented;
-    unsigned slot;
+    unsigned slot,resizing;
     UINT_PTR timer;
     ULONGLONG retired_at;
 };
@@ -114,7 +114,20 @@ int pulse_vk_live_try(PulseVkLive **live,ID3D11Device *device,ID3D11Texture2D *s
         return 0;
     }
     PulseVkLive *l=*live;
-    if(l&&!dimensions_same(l,f)){pulse_vk_live_release(live);return 0;}
+    if(l&&(l->resizing||!dimensions_same(l,f))){
+        /* Recycle only the interop session; keep the Vulkan instance/device open
+         * so window expand/collapse never stalls the host UI thread. */
+        l->resizing=1;
+        VkResult cr=pulse_vk_session_close(&l->session);
+        if(cr==VK_NOT_READY)return 0;
+        if(cr!=VK_SUCCESS){note_failure("session resize close",cr);pulse_vk_live_release(live);return -1;}
+        l->submitted=(PulseVkLiveFrame){0};
+        l->presented=(PulseVkLiveFrame){0};
+        VkResult or=pulse_vk_session_open(&l->session,&l->group,f->sw,f->sh,f->w,f->h,
+            pulse_lens_spv,sizeof(pulse_lens_spv));
+        if(or!=VK_SUCCESS){note_failure("session resize open",or);pulse_vk_live_release(live);return -1;}
+        l->resizing=0;
+    }
     if(!l){
         int unsupported=0;
         l=open_live(device,f,&unsupported);*live=l;

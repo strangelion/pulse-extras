@@ -20,11 +20,22 @@ static int weather_stopped(ShelfWeatherCancel cancel, void *user, ULONGLONG end)
     return (cancel && cancel(user)) || GetTickCount64() >= end;
 }
 
+static SRWLOCK weather_abort_lock = SRWLOCK_INIT;
+static HINTERNET weather_active_req = NULL;
+
+void shelf_weather_abort(void) {
+    AcquireSRWLockExclusive(&weather_abort_lock);
+    HINTERNET req = weather_active_req;
+    weather_active_req = NULL;
+    ReleaseSRWLockExclusive(&weather_abort_lock);
+    if (req) WinHttpCloseHandle(req);
+}
+
 static int weather_timeouts(HINTERNET handle, ShelfWeatherCancel cancel, void *user, ULONGLONG end) {
     if (weather_stopped(cancel, user, end)) return 0;
     ULONGLONG now = GetTickCount64();
     if (now >= end) return 0;
-    int budget = (int)((end - now) < 3500u ? (end - now) : 3500u);
+    int budget = (int)((end - now) < 2500u ? (end - now) : 2500u);
     return budget > 0 && WinHttpSetTimeouts(handle, budget, budget, budget, budget);
 }
 
@@ -45,6 +56,14 @@ static int weather_try_once(unsigned mode_id, DWORD access_type, LPCWSTR proxy_n
     step = 3;
     request = WinHttpOpenRequest(connect, L"GET", wpath, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!request) { err = GetLastError(); goto done; }
+
+    AcquireSRWLockExclusive(&weather_abort_lock);
+    if (weather_stopped(cancel, user, deadline)) {
+        ReleaseSRWLockExclusive(&weather_abort_lock);
+        goto done;
+    }
+    weather_active_req = request;
+    ReleaseSRWLockExclusive(&weather_abort_lock);
 
     step = 4;
     DWORD disabled = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
@@ -104,7 +123,13 @@ done:
             mode_id, step, (unsigned long)err, (unsigned long)code);
         OutputDebugStringA(dbg);
     }
-    if (request) WinHttpCloseHandle(request);
+    if (request) {
+        AcquireSRWLockExclusive(&weather_abort_lock);
+        if (weather_active_req == request) weather_active_req = NULL;
+        else request = NULL; /* already closed by shelf_weather_abort() */
+        ReleaseSRWLockExclusive(&weather_abort_lock);
+        if (request) WinHttpCloseHandle(request);
+    }
     if (connect) WinHttpCloseHandle(connect);
     if (session) WinHttpCloseHandle(session);
     return ok && !weather_stopped(cancel, user, deadline);
