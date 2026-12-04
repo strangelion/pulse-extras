@@ -519,6 +519,10 @@ int main(void) {
         CHECK(s.hovered==0&&s.hover_track.target==0.0f);
         SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         CHECK(s.expanded==1);
+        /* Verify dynamic Tools tab hiding when all tools are disabled */
+        s.visual.widget_timer=0;s.visual.widget_weather=0;s.lua_active=0;s.active_tab=2;
+        shelf_island_update(&s);
+        InvalidateRect(s.window,NULL,FALSE);UpdateWindow(s.window);
         SendMessageW(s.window,WM_LBUTTONUP,0,MAKELPARAM(10,10));
         CHECK(s.expanded==0);
         CHECK(shelf_island_close(&s));

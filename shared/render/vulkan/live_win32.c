@@ -34,7 +34,7 @@ static int same_view(const PulseVkLiveFrame *a,const PulseVkLiveFrame *b){
 }
 static int usable(const PulseVkLiveFrame *a,const PulseVkLiveFrame *b,ULONGLONG now){
     return a->generation&&same_view(a,b)&&(a->generation==b->generation||
-        (a->generation<b->generation&&now>=a->sampled_at&&now-a->sampled_at<=LIVE_MAX_DELAY_MS));
+        (a->generation<b->generation&&now>=b->sampled_at&&now-b->sampled_at<=LIVE_MAX_DELAY_MS));
 }
 static void note_failure(const char *stage,VkResult result){
     char message[160];

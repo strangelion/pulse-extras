@@ -507,9 +507,14 @@ static inline void pulse_d2d_icon(PulseD2D *d,int kind,RECT box,COLORREF color,f
             break;
         }
         case PULSE_ICON_GEAR:{
-            D2D1_ELLIPSE o={{cx,cy},s*0.70f,s*0.70f},in={{cx,cy},s*0.26f,s*0.26f};
-            ID2D1RenderTarget_DrawEllipse(d->target,&o,br,stroke*1.2f,NULL);
-            ID2D1RenderTarget_DrawEllipse(d->target,&in,br,stroke,NULL);
+            D2D1_ELLIPSE o={{cx,cy},s*0.54f,s*0.54f},in={{cx,cy},s*0.22f,s*0.22f};
+            ID2D1RenderTarget_DrawEllipse(d->target,&o,br,stroke*1.15f,NULL);
+            ID2D1RenderTarget_FillEllipse(d->target,&in,br);
+            static const float gx[6]={1.0f,0.5f,-0.5f,-1.0f,-0.5f,0.5f};
+            static const float gy[6]={0.0f,0.866f,0.866f,0.0f,-0.866f,-0.866f};
+            for(int t=0;t<6;t++){
+                pulse_d2d_line(d,(D2D1_POINT_2F){cx+gx[t]*s*0.56f,cy+gy[t]*s*0.56f},(D2D1_POINT_2F){cx+gx[t]*s*0.92f,cy+gy[t]*s*0.92f},color,stroke*1.25f);
+            }
             break;
         }
         case PULSE_ICON_CLOSE:

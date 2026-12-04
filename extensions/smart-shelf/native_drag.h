@@ -91,36 +91,72 @@ static HRESULT STDMETHODCALLTYPE ss_continue(IDropSource *p,BOOL escape,DWORD ke
 static HRESULT STDMETHODCALLTYPE ss_feedback(IDropSource *p,DWORD effect) {(void)p;(void)effect;return DRAGDROP_S_USEDEFAULTCURSORS;}
 static IDropSourceVtbl ss_vtable={ss_query,ss_add,ss_release,ss_continue,ss_feedback};
 
+static inline int shelf_drag_normalize(const unsigned char *path,size_t n,WCHAR *out,int cap) {
+    if(!path||n<3||n>32768u||cap<4) return 0;
+    int units=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)path,(int)n,NULL,0);
+    if(units<3||units>=cap) return 0;
+    int got=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)path,(int)n,out,units);
+    if(got!=units) return 0;
+    out[units]=0;
+    for(int k=0;k<units;k++){
+        if(!out[k]) return 0;
+        if(out[k]==L'/') out[k]=L'\\';
+    }
+    if(units>=7&&out[0]==L'\\'&&out[1]==L'\\'&&out[2]==L'?'&&out[3]==L'\\'&&out[5]==L':'&&out[6]==L'\\'){
+        memmove(out,out+4,(size_t)(units-4+1)*sizeof(WCHAR));
+        units-=4;
+    }
+    while(units>3&&out[units-1]==L'\\'){out[--units]=0;}
+    if(units<3||out[1]!=L':'||out[2]!=L'\\') return 0;
+    return units;
+}
 static inline ShelfData *shelf_drag_data(const unsigned char *path,size_t n) {
     if(!path||n<3||n>32768u) return NULL;
-    int units=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)path,(int)n,NULL,0);
-    if(units<3||units>32768) return NULL;
+    int cap=(int)n+4;
+    WCHAR *tmp=(WCHAR *)HeapAlloc(GetProcessHeap(),0,(SIZE_T)cap*sizeof(WCHAR));
+    if(!tmp) return NULL;
+    int units=shelf_drag_normalize(path,n,tmp,cap);
+    if(units<3){HeapFree(GetProcessHeap(),0,tmp);return NULL;}
     SIZE_T size=sizeof(DROPFILES)+(SIZE_T)(units+2)*sizeof(WCHAR);
     HGLOBAL payload=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,size);
-    if(!payload) return NULL;
+    if(!payload){HeapFree(GetProcessHeap(),0,tmp);return NULL;}
     DROPFILES *df=GlobalLock(payload);
-    if(!df) {GlobalFree(payload);return NULL;}
+    if(!df){GlobalFree(payload);HeapFree(GetProcessHeap(),0,tmp);return NULL;}
     df->pFiles=sizeof(*df);df->fWide=TRUE;
     WCHAR *wide=(WCHAR *)((unsigned char *)df+sizeof(*df));
-    int got=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)path,(int)n,wide,units);
-    int valid=got==units&&wide[1]==L':'&&wide[2]==L'\\';
-    for(int k=0;k<units&&valid;k++) if(!wide[k]) valid=0;
+    memcpy(wide,tmp,(size_t)units*sizeof(WCHAR));
+    wide[units]=0;wide[units+1]=0;
     GlobalUnlock(payload);
-    if(!valid) {GlobalFree(payload);return NULL;}
+    HeapFree(GetProcessHeap(),0,tmp);
     ShelfData *s=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*s));
-    if(!s) {GlobalFree(payload);return NULL;}
+    if(!s){GlobalFree(payload);return NULL;}
     s->iface.lpVtbl=&sd_vtable;s->refs=1;s->payload=payload;return s;
 }
+static inline IDataObject *shelf_shell_data_object(const unsigned char *path,size_t n) {
+    WCHAR wide[1024];
+    int units=shelf_drag_normalize(path,n,wide,1024);
+    if(units<3) return NULL;
+    IShellItem *item=NULL;
+    if(FAILED(SHCreateItemFromParsingName(wide,NULL,&IID_IShellItem,(void **)&item))||!item) return NULL;
+    IDataObject *obj=NULL;
+    HRESULT hr=item->lpVtbl->BindToHandler(item,NULL,&BHID_DataObject,&IID_IDataObject,(void **)&obj);
+    item->lpVtbl->Release(item);
+    return SUCCEEDED(hr)?obj:NULL;
+}
 static inline int shelf_drag_run(HWND window,const unsigned char *path,size_t len) {
-    if(FAILED(OleInitialize(NULL))) return 0;
-    ShelfData *data=shelf_drag_data(path,len);
+    HRESULT ohr=OleInitialize(NULL);
+    int own_ole=SUCCEEDED(ohr);
+    if(FAILED(ohr)&&ohr!=RPC_E_CHANGED_MODE) return 0;
+    IDataObject *shell_obj=shelf_shell_data_object(path,len);
+    ShelfData *fallback=shell_obj?NULL:shelf_drag_data(path,len);
+    IDataObject *data=shell_obj?shell_obj:(fallback?&fallback->iface:NULL);
     ShelfSource *source=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*source));
     int result=0;
     if(data&&source) {
         source->iface.lpVtbl=&ss_vtable;source->refs=1;source->window=window;
         if(SetPropW(window,shelf_drag_prop,(HANDLE)source)) {
             DWORD effect=0;
-            HRESULT hr=DoDragDrop(&data->iface,&source->iface,DROPEFFECT_COPY,&effect);
+            HRESULT hr=DoDragDrop(data,&source->iface,DROPEFFECT_COPY,&effect);
             if(GetPropW(window,shelf_drag_prop)==(HANDLE)source) RemovePropW(window,shelf_drag_prop);
             source->window=NULL;
             result=hr==DRAGDROP_S_DROP&&(effect&DROPEFFECT_COPY)?1:hr==DRAGDROP_S_CANCEL?2:0;
@@ -128,11 +164,13 @@ static inline int shelf_drag_run(HWND window,const unsigned char *path,size_t le
         if(InterlockedCompareExchange(&source->refs,0,0)>1) shelf_pin_callback((const void *)(uintptr_t)&ss_release);
         IDropSource_Release(&source->iface);
     } else if(source) HeapFree(GetProcessHeap(),0,source);
-    if(data) {
-        if(InterlockedCompareExchange(&data->refs,0,0)>1) shelf_pin_callback((const void *)(uintptr_t)&sd_release);
-        IDataObject_Release(&data->iface);
+    if(fallback) {
+        if(InterlockedCompareExchange(&fallback->refs,0,0)>1) shelf_pin_callback((const void *)(uintptr_t)&sd_release);
+        IDataObject_Release(&fallback->iface);
+    } else if(shell_obj) {
+        IDataObject_Release(shell_obj);
     }
-    OleUninitialize();
+    if(own_ole) OleUninitialize();
     return result;
 }
 #endif

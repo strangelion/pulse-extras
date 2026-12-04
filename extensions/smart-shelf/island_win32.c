@@ -192,8 +192,8 @@ static void island_step_spectrum(Island *s){
 }
 static void sync_aux_timer(Island *s,HWND w){
     int follow=(s->visual.island_monitor==PULSE_MONITOR_FOLLOW_CURSOR);
-    if(!s->closing&&(s->visual.widget_clock||s->visual.hide_fullscreen||s->visual.widget_timer||s->visual.widget_media||s->visual.auto_hide||follow)){
-        uint32_t ms=(!s->fullscreen_hidden&&(s->visual.auto_hide||follow))?200u:(!s->fullscreen_hidden&&s->visual.widget_media)?350u:1000u;
+    if(!s->closing&&(s->expanded||s->visual.widget_clock||s->visual.hide_fullscreen||s->visual.widget_timer||s->visual.widget_media||s->visual.auto_hide||follow)){
+        uint32_t ms=(!s->fullscreen_hidden&&s->expanded)?150u:(!s->fullscreen_hidden&&(s->visual.auto_hide||follow))?200u:(!s->fullscreen_hidden&&s->visual.widget_media)?350u:1000u;
         (void)SetTimer(w,aux_timer,ms,NULL);
     }else KillTimer(w,aux_timer);
     sync_spectrum_timer(s,w);
@@ -260,23 +260,25 @@ static HRESULT STDMETHODCALLTYPE enter(IDropTarget *p,IDataObject *obj,DWORD key
     (void)keys;(void)pt;
     if(!effect) return E_POINTER;
     Island *owner=target(p)->owner;
+    if(owner&&owner->dragging){*effect=DROPEFFECT_NONE;return S_OK;}
     FORMATETC f=file_format();
     *effect=owner&&owner->drop_ready&&obj&&(*effect&DROPEFFECT_COPY)&&
         IDataObject_QueryGetData(obj,&f)==S_OK?DROPEFFECT_COPY:DROPEFFECT_NONE;
     owner=target(p)->owner;
-    if(owner) {owner->drag_active=*effect==DROPEFFECT_COPY;if(owner->drag_active)owner->active_tab=1;signal_feedback(owner,owner->drag_active?1u:3u);}
+    if(owner&&!owner->dragging) {owner->drag_active=*effect==DROPEFFECT_COPY;if(owner->drag_active)owner->active_tab=1;signal_feedback(owner,owner->drag_active?1u:3u);}
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE over(IDropTarget *p,DWORD keys,POINTL pt,DWORD *effect) {
     (void)keys;(void)pt;
     if(!effect) return E_POINTER;
     Island *owner=target(p)->owner;
+    if(owner&&owner->dragging){*effect=DROPEFFECT_NONE;return S_OK;}
     *effect=owner&&owner->drop_ready&&(*effect&DROPEFFECT_COPY)?DROPEFFECT_COPY:DROPEFFECT_NONE;
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE leave(IDropTarget *p) {
     Island *owner=target(p)->owner;
-    if(owner) {owner->drag_active=0;signal_feedback(owner,4);}
+    if(owner&&!owner->dragging) {owner->drag_active=0;signal_feedback(owner,4);}
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE drop_files(IDropTarget *p,IDataObject *obj,DWORD keys,POINTL pt,DWORD *effect) {
@@ -285,7 +287,7 @@ static HRESULT STDMETHODCALLTYPE drop_files(IDropTarget *p,IDataObject *obj,DWOR
     DWORD allowed=*effect;
     *effect=DROPEFFECT_NONE;
     Target *t=target(p);
-    if(!t->owner||!t->owner->drop_ready||!obj||!(allowed&DROPEFFECT_COPY)) return S_OK;
+    if(!t->owner||t->owner->dragging||!t->owner->drop_ready||!obj||!(allowed&DROPEFFECT_COPY)) return S_OK;
     IDropTarget_AddRef(p);
     FORMATETC f=file_format();
     STGMEDIUM st={0};
@@ -370,7 +372,7 @@ typedef struct {
     RECT tool_weather_box,tool_lua_box;
     RECT lua_box;
     RECT actions[3];
-    int tab,has_media,has_media_card,has_weather,has_timer,has_remove,has_lua;
+    int tab,tab_count,has_media,has_media_card,has_weather,has_timer,has_remove,has_lua,tool_count;
 } IslandLayout;
 static int island_expanded_height_dip(const Island *s){
     (void)s;
@@ -389,29 +391,32 @@ static IslandLayout island_compute_layout(Island *s,HWND w,int width,int height,
     IslandLayout l={0};
     int pad=scaled(w,10)*q,gap=scaled(w,6)*q;
     int r0=vertical(s,w,40)*q;
-    l.tab=(int)(s->active_tab%3u);
+    l.has_weather=(s->visual.widget_weather!=0);
+    l.has_timer=(s->visual.widget_timer!=0);
+    l.has_lua=(s->lua_active!=0);
+    l.tool_count=l.has_timer+l.has_weather+l.has_lua;
+    l.tab_count=l.tool_count>0?3:2;
+    l.tab=(int)(s->active_tab<(uint32_t)l.tab_count?s->active_tab:0u);
     l.header=(RECT){0,0,width,r0};
     int right_edge=width-pad;
-    l.has_weather=(s->visual.widget_weather!=0);
     if(l.has_weather){
         int ww=scaled(w,94)*q;
         if(ww>width/3)ww=width/3;
         l.weather_btn=(RECT){right_edge-ww,scaled(w,6)*q,right_edge,r0-scaled(w,6)*q};
         right_edge=l.weather_btn.left-gap;
     }
-    l.has_timer=(s->visual.widget_timer!=0);
     if(l.has_timer){
         int tw=scaled(w,70)*q;
         if(tw>width/4)tw=width/4;
         l.timer_btn=(RECT){right_edge-tw,scaled(w,6)*q,right_edge,r0-scaled(w,6)*q};
     }
-    /* Segmented 3-tab bar */
+    /* Segmented 2- or 3-tab bar (Tools tab hidden when all tools are off) */
     int tab_top=r0+scaled(w,2)*q,tab_bot=tab_top+vertical(s,w,26)*q;
-    int tab_avail=width-pad*2-gap*2;
-    int tw=tab_avail>0?tab_avail/3:0;
-    for(int i=0;i<3;i++){
+    int tab_avail=width-pad*2-gap*(l.tab_count-1);
+    int tw=tab_avail>0?tab_avail/l.tab_count:0;
+    for(int i=0;i<l.tab_count;i++){
         int x0=pad+i*(tw+gap);
-        int x1=(i==2)?(width-pad):(x0+tw);
+        int x1=(i==l.tab_count-1)?(width-pad):(x0+tw);
         l.tabs[i]=(RECT){x0,tab_top,x1,tab_bot};
     }
     int body_top=tab_bot+scaled(w,6)*q;
@@ -429,7 +434,6 @@ static IslandLayout island_compute_layout(Island *s,HWND w,int width,int height,
     l.has_media=(s->visual.widget_media!=0);
     l.has_media_card=(s->visual.widget_media!=0&&s->media_active!=0);
     l.has_remove=(s->shown_count>0);
-    l.has_lua=(s->lua_active!=0);
 
     if(l.tab==0){
         /* Tab 0: Overview (Now Playing Card + Vector Media Controls, or Quick Shelf when media off) */
@@ -504,27 +508,37 @@ static IslandLayout island_compute_layout(Island *s,HWND w,int width,int height,
         l.next_btn=(RECT){l.prev_btn.right+gap,c_top,l.prev_btn.right+gap+cw,c_bot};
         l.remove_btn=(RECT){l.next_btn.right+gap,c_top,l.next_btn.right+gap+cw,c_bot};
         l.clear_btn=(RECT){l.remove_btn.right+gap,c_top,width-pad,c_bot};
-    }else{
-        /* Tab 2: Tools Hub (Custom Focus Timer + Presets, Weather, Lua Widget) */
-        int row_h=(body_bot-body_top-gap*2)/3;
-        int y0=body_top;
-        l.tool_timer_box=(RECT){pad,y0,width-pad,y0+row_h};
-        int tbtn_w=scaled(w,86)*q;
-        l.tool_timer_btn=(RECT){pad+scaled(w,4)*q,y0+scaled(w,3)*q,pad+scaled(w,4)*q+tbtn_w,y0+row_h-scaled(w,3)*q};
-        int px0=l.tool_timer_btn.right+scaled(w,6)*q;
-        int px1=width-pad-scaled(w,4)*q;
-        int pg=scaled(w,4)*q;
-        int pw=(px1-px0-pg*3)/4;
-        for(int i=0;i<4;i++){
-            int x0=px0+i*(pw+pg);
-            int x1=(i==3)?px1:(x0+pw);
-            l.tool_presets[i]=(RECT){x0,y0+scaled(w,4)*q,x1,y0+row_h-scaled(w,4)*q};
+    }else if(l.tool_count>0){
+        /* Tab 2: Tools Hub — pack ONLY enabled tools (disabled tools vanish completely) */
+        int avail_h=body_bot-body_top;
+        int row_h=(avail_h-gap*(l.tool_count-1))/l.tool_count;
+        int max_row=vertical(s,w,44)*q;
+        if(row_h>max_row)row_h=max_row;
+        int total_h=row_h*l.tool_count+gap*(l.tool_count-1);
+        int cur_y=body_top+(avail_h>total_h?(avail_h-total_h)/2:0);
+        if(l.has_timer){
+            l.tool_timer_box=(RECT){pad,cur_y,width-pad,cur_y+row_h};
+            int tbtn_w=scaled(w,86)*q;
+            l.tool_timer_btn=(RECT){pad+scaled(w,4)*q,cur_y+scaled(w,3)*q,pad+scaled(w,4)*q+tbtn_w,cur_y+row_h-scaled(w,3)*q};
+            int px0=l.tool_timer_btn.right+scaled(w,6)*q;
+            int px1=width-pad-scaled(w,4)*q;
+            int pg=scaled(w,4)*q;
+            int pw=(px1-px0-pg*3)/4;
+            for(int i=0;i<4;i++){
+                int x0=px0+i*(pw+pg);
+                int x1=(i==3)?px1:(x0+pw);
+                l.tool_presets[i]=(RECT){x0,cur_y+scaled(w,4)*q,x1,cur_y+row_h-scaled(w,4)*q};
+            }
+            cur_y+=row_h+gap;
         }
-        int y1=y0+row_h+gap;
-        l.tool_weather_box=(RECT){pad,y1,width-pad,y1+row_h};
-        int y2=y1+row_h+gap;
-        l.tool_lua_box=(RECT){pad,y2,width-pad,body_bot};
-        l.lua_box=l.tool_lua_box;
+        if(l.has_weather){
+            l.tool_weather_box=(RECT){pad,cur_y,width-pad,cur_y+row_h};
+            cur_y+=row_h+gap;
+        }
+        if(l.has_lua){
+            l.tool_lua_box=(RECT){pad,cur_y,width-pad,cur_y+row_h};
+            l.lua_box=l.tool_lua_box;
+        }
     }
     return l;
 }
@@ -548,7 +562,7 @@ static uint32_t island_hit_btn(Island *s,HWND w,int x,int y){
     if(l.has_weather&&pt_in(l.weather_btn,x,y))return IBTN_WEATHER;
     if(l.has_timer&&pt_in(l.timer_btn,x,y))return IBTN_TIMER;
     if(pt_in(l.header,x,y))return IBTN_HEADER;
-    for(int i=0;i<3;i++)if(pt_in(l.tabs[i],x,y))return (uint32_t)(IBTN_TAB_0+i);
+    for(int i=0;i<l.tab_count;i++)if(pt_in(l.tabs[i],x,y))return (uint32_t)(IBTN_TAB_0+i);
     if(l.tab==0){
         if(l.has_media){
             if(l.has_media_card&&s->media_dur_ms>0&&pt_in(l.media_seek,x,y))return IBTN_MEDIA_SEEK;
@@ -568,9 +582,11 @@ static uint32_t island_hit_btn(Island *s,HWND w,int x,int y){
         if(l.has_remove&&pt_in(l.remove_btn,x,y))return IBTN_REMOVE;
         if(s->shown_count>0&&pt_in(l.clear_btn,x,y))return IBTN_CLEAR_TRAY;
     }else{
-        if(pt_in(l.tool_timer_btn,x,y))return IBTN_TIMER;
-        for(int i=0;i<4;i++)if(pt_in(l.tool_presets[i],x,y))return (uint32_t)(IBTN_TIMER_P0+i);
-        if(pt_in(l.tool_weather_box,x,y))return IBTN_WEATHER;
+        if(l.has_timer){
+            if(pt_in(l.tool_timer_btn,x,y))return IBTN_TIMER;
+            for(int i=0;i<4;i++)if(pt_in(l.tool_presets[i],x,y))return (uint32_t)(IBTN_TIMER_P0+i);
+        }
+        if(l.has_weather&&pt_in(l.tool_weather_box,x,y))return IBTN_WEATHER;
         if(l.has_lua&&pt_in(l.tool_lua_box,x,y))return IBTN_LUA;
     }
     for(int i=0;i<3;i++)if(pt_in(l.actions[i],x,y))return (uint32_t)(IBTN_WHEEL+i);
@@ -817,6 +833,8 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         }
     }
     IslandLayout l=island_compute_layout(s,w,rc.right,rc.bottom,q);
+    float exp=shelf_unit(s->expansion.current);
+    int show_exp=(exp>0.15f);
     WCHAR text[160];
     SYSTEMTIME st={0};
     WCHAR clock_buf[32]={0};
@@ -824,12 +842,12 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         GetLocalTime(&st);
         s->clock_minute=(uint32_t)(st.wHour*60u+st.wMinute);
         static const WCHAR *const wdays[7]={L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
-        if(s->expanded)swprintf(clock_buf,32,L"%02u/%02u %ls %02u:%02u",(unsigned)st.wMonth,(unsigned)st.wDay,wdays[st.wDayOfWeek%7],(unsigned)st.wHour,(unsigned)st.wMinute);
+        if(show_exp)swprintf(clock_buf,32,L"%02u/%02u %ls %02u:%02u",(unsigned)st.wMonth,(unsigned)st.wDay,wdays[st.wDayOfWeek%7],(unsigned)st.wHour,(unsigned)st.wMinute);
         else swprintf(clock_buf,32,L"%02u:%02u",(unsigned)st.wHour,(unsigned)st.wMinute);
     }
     const WCHAR *status=s->recording?L"请按快捷键或侧键":s->task_active?L"任务运行中":s->drag_active?L"松开即可暂存":s->feedback==2?L"已完成":s->feedback==3?L"操作失败":s->feedback==4?L"已取消":(s->feedback==5||s->feedback==6)?L"已提交":L"灵动架";
     RECT top=l.header;
-    if(s->expanded){
+    if(show_exp){
         if(l.has_timer)top.right=l.timer_btn.left-scaled(w,4)*q;
         else if(l.has_weather)top.right=l.weather_btn.left-scaled(w,4)*q;
     }
@@ -837,14 +855,14 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
     if(s->visual.widget_timer){
         unsigned mins=(unsigned)(s->timer_seconds/60u),secs=(unsigned)(s->timer_seconds%60u);
         if(s->timer_seconds==0)swprintf(timer_buf,24,L"✓ 完成");
-        else if(s->expanded)swprintf(timer_buf,24,L"%02u:%02u",mins,secs);
+        else if(show_exp)swprintf(timer_buf,24,L"%02u:%02u",mins,secs);
         else swprintf(timer_buf,24,L"⏱ %02u:%02u",mins,secs);
     }
     COLORREF ink=high?GetSysColor(COLOR_WINDOWTEXT):pulse_window_rgb(material.ink);
     COLORREF muted=high?GetSysColor(COLOR_WINDOWTEXT):shelf_blend(background,ink,.72f);
-    int hud_live=(!s->expanded&&!s->recording&&!s->drag_active&&s->hud_kind!=0&&now<s->hud_until_ms);
-    int compact_media=(!s->expanded&&!hud_live&&!s->recording&&!s->drag_active&&!s->task_active&&s->visual.widget_media&&s->media_active&&s->media_playing);
-    if(!s->expanded&&!hud_live&&s->tuck_track.current>0.55f){
+    int hud_live=(!show_exp&&!s->recording&&!s->drag_active&&s->hud_kind!=0&&now<s->hud_until_ms);
+    int compact_media=(!show_exp&&!hud_live&&!s->recording&&!s->drag_active&&!s->task_active&&s->visual.widget_media&&s->media_active&&s->media_playing);
+    if(!show_exp&&!hud_live&&s->tuck_track.current>0.55f){
         int bar_w=scaled(w,36)*q,bar_h=scaled(w,3)*q;
         if(bar_h<2)bar_h=2;
         if(bar_w>rc.right-scaled(w,16)*q)bar_w=rc.right/2;
@@ -930,21 +948,21 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
             int pos=swprintf(text,160,L"%ls · %u 项",status,s->shown_count);
             if(pos<0)pos=0;
             if(s->visual.widget_clock&&pos<126)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",clock_buf);
-            if(!s->expanded&&s->visual.widget_timer&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",timer_buf);
-            if(!s->expanded&&s->visual.widget_weather&&s->weather_text[0]&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",s->weather_text);
-            if(!s->expanded&&s->lua_active&&s->lua_badge[0]&&pos<136)(void)swprintf(text+pos,(size_t)(160-pos),L"  ⚡%ls",s->lua_badge);
+            if(!show_exp&&s->visual.widget_timer&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",timer_buf);
+            if(!show_exp&&s->visual.widget_weather&&s->weather_text[0]&&pos<132)pos+=swprintf(text+pos,(size_t)(160-pos),L"  %ls",s->weather_text);
+            if(!show_exp&&s->lua_active&&s->lua_badge[0]&&pos<136)(void)swprintf(text+pos,(size_t)(160-pos),L"  ⚡%ls",s->lua_badge);
         }
         island_text(d,dc,text,top,current_ink);
         if(text_clip){if(d)pulse_d2d_pop_clip(d);else RestoreDC(dc,text_clip);}
     }
-    if(s->expanded&&l.has_timer){
-        float ta=shelf_smoother((s->expansion.current-.25f)/.55f);
+    if(show_exp&&l.has_timer){
+        float ta=shelf_smoother((exp-.18f)/.55f);
         int active=(s->hover_btn==IBTN_TIMER)||(s->focus_part==8)||s->timer_running;
         int ticon=s->timer_seconds==0?PULSE_ICON_TIMER:(s->timer_running?PULSE_ICON_PAUSE:PULSE_ICON_PLAY);
         island_draw_pill_icon(d,dc,w,q,l.timer_btn,ticon,timer_buf,timer_buf,background,accent,ink,ta,active,s->press_btn==IBTN_TIMER,high);
     }
-    if(s->expanded&&l.has_weather){
-        float wa=shelf_smoother((s->expansion.current-.25f)/.55f);
+    if(show_exp&&l.has_weather){
+        float wa=shelf_smoother((exp-.18f)/.55f);
         const WCHAR *wtxt=s->weather_text[0]?s->weather_text:L"点击查天气";
         int active=(s->hover_btn==IBTN_WEATHER)||(s->focus_part==7);
         island_draw_pill(d,dc,w,q,l.weather_btn,wtxt,background,accent,ink,wa,active,s->press_btn==IBTN_WEATHER,high);
@@ -980,16 +998,16 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         COLORREF bar=shelf_blend(background,color,s->drag_active||s->task_active?1.0f:0.3f+0.7f*s->feedback_track.current);
         if(d)pulse_d2d_fill(d,line,bar);else island_fill(dc,line,bar);
     }
-    if(s->expansion.current>0.05f) {
-        float item_a=shelf_smoother((s->expansion.current-.12f)/.58f);
-        /* Segmented 3-tab bar: Overview / Shelf / Tools */
+    if(exp>0.06f) {
+        float item_a=shelf_smoother((exp-.10f)/.56f);
+        /* Segmented 2- or 3-tab bar: Overview / Shelf [/ Tools] */
         if(rc.bottom>=l.tabs[0].bottom){
             WCHAR t1[32]={0};
             if(s->shown_count>0)swprintf(t1,32,L"暂存架 (%u)",s->shown_count);
             else lstrcpynW(t1,L"暂存架",32);
             const WCHAR *tlabels[3]={L"总览",t1,L"工具"};
             const int ticons[3]={PULSE_ICON_MUSIC,PULSE_ICON_FOLDER,PULSE_ICON_TIMER};
-            for(int i=0;i<3;i++){
+            for(int i=0;i<l.tab_count;i++){
                 uint32_t bid=(uint32_t)(IBTN_TAB_0+i);
                 int selected=(l.tab==i);
                 int hovered=(s->hover_btn==bid);
@@ -1123,10 +1141,10 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
                 island_draw_pill_icon(d,dc,w,q,l.remove_btn,PULSE_ICON_CLOSE,L"移除",L"✕",background,accent,ink,s->shown_count?ca:ca*.45f,s->hover_btn==IBTN_REMOVE,s->press_btn==IBTN_REMOVE,high);
                 island_draw_pill_icon(d,dc,w,q,l.clear_btn,PULSE_ICON_TRASH,L"清空",L"清空",background,accent,ink,s->shown_count?ca:ca*.45f,s->hover_btn==IBTN_CLEAR_TRAY,s->press_btn==IBTN_CLEAR_TRAY,high);
             }
-        }else{
-            /* Tab 2: Tools Hub (Focus Timer + Custom Presets, Weather, Lua) */
-            float ta=shelf_smoother((s->expansion.current-.24f)/.50f);
-            if(rc.bottom>=l.tool_timer_box.bottom){
+        }else if(l.tool_count>0){
+            /* Tab 2: Tools Hub — draw ONLY enabled tools */
+            float ta=shelf_smoother((exp-.22f)/.50f);
+            if(l.has_timer&&rc.bottom>=l.tool_timer_box.bottom){
                 if(!high)island_round(d,dc,l.tool_timer_box,scaled(w,10)*q,shelf_blend(background,shelf_blend(background,ink,.08f),ta),0);
                 unsigned mins=(unsigned)(s->timer_seconds/60u),secs=(unsigned)(s->timer_seconds%60u);
                 WCHAR tdisp[20]={0};
@@ -1141,20 +1159,16 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
                     island_draw_pill(d,dc,w,q,l.tool_presets[i],plbls[i],background,accent,ink,ta,active,s->press_btn==bid,high);
                 }
             }
-            if(rc.bottom>=l.tool_weather_box.bottom){
-                const WCHAR *wtxt=s->visual.widget_weather?(s->weather_detail[0]?s->weather_detail:(s->weather_text[0]?s->weather_text:L"点击刷新当前天气")):L"天气未开启 · 在设置中启用";
+            if(l.has_weather&&rc.bottom>=l.tool_weather_box.bottom){
+                const WCHAR *wtxt=s->weather_detail[0]?s->weather_detail:(s->weather_text[0]?s->weather_text:L"点击刷新当前天气");
                 island_draw_pill_icon(d,dc,w,q,l.tool_weather_box,PULSE_ICON_CLOUD,wtxt,wtxt,background,accent,ink,ta,s->hover_btn==IBTN_WEATHER,s->press_btn==IBTN_WEATHER,high);
             }
-            if(rc.bottom>=l.tool_lua_box.bottom){
+            if(l.has_lua&&rc.bottom>=l.tool_lua_box.bottom){
                 WCHAR ltxt[96]={0};
-                if(s->lua_active){
-                    if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
-                    else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
-                    else lstrcpynW(ltxt,L"Lua 拓展挂件 · 点击运行",96);
-                }else{
-                    lstrcpynW(ltxt,L"未挂载 Lua 挂件 · 在设置/面板中启用",96);
-                }
-                island_draw_pill_icon(d,dc,w,q,l.tool_lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,s->lua_active?ta:ta*.65f,s->lua_active&&(s->hover_btn==IBTN_LUA),s->press_btn==IBTN_LUA,high);
+                if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
+                else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
+                else lstrcpynW(ltxt,L"Lua 拓展挂件 · 点击运行",96);
+                island_draw_pill_icon(d,dc,w,q,l.tool_lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,ta,s->hover_btn==IBTN_LUA,s->press_btn==IBTN_LUA,high);
             }
         }
         /* Primary Action Bar (Wheel / Settings / Close) */
@@ -1244,6 +1258,9 @@ static void paint(Island *s,HWND w) {
     s->gpu_backend=0;
     if(IsWindow(w)){note_material(w,1);if(!s->expansion.active&&!s->moving)publish_access(s,w);}
 }
+static uint32_t island_expand_ms(const Island *s){
+    return shelf_duration(s->visual,s->expanded?(s->visual.effect?380u:240u):(s->visual.effect?260u:180u));
+}
 static void animate(Island *s,HWND w) {
     uint64_t now=shelf_now_ms();
     uint32_t was_expanding=s->expansion.active;
@@ -1257,7 +1274,7 @@ static void animate(Island *s,HWND w) {
         shelf_snap(&s->count_track,1.0f);
         shelf_snap(&s->wheel_track,0.0f);
     }
-    (void)shelf_advance(&s->expansion,now,shelf_duration(s->visual,s->visual.effect?320:210));
+    (void)shelf_advance(&s->expansion,now,island_expand_ms(s));
     (void)shelf_advance(&s->opacity,now,shelf_duration(s->visual,150));
     (void)shelf_advance(&s->feedback_track,now,1800);
     (void)shelf_advance(&s->hover_track,now,160);
@@ -1283,6 +1300,7 @@ static void animate(Island *s,HWND w) {
         s->layer_alpha=(uint32_t)((float)s->layer_alpha*m.opacity+.5f);
     }
     InvalidateRect(w,NULL,FALSE);
+    if((s->expansion.active||s->tuck_track.active||s->drop_track.active)&&IsWindowVisible(w))UpdateWindow(w);
     if(was_expanding&&!s->expansion.active&&IsWindow(w))publish_access(s,w);
     if(!s->expansion.active&&!s->opacity.active&&!s->feedback_track.active&&!s->task_phase.active&&!s->hover_track.active&&!s->drop_track.active&&!s->tuck_track.active&&!s->count_track.active&&!s->wheel_track.active&&!pulse_render_material_active(&s->material,now)) shelf_stop_animation_timer(w,island_timer);
 }
@@ -1353,14 +1371,14 @@ static void set_expanded(Island *s,HWND w,uint32_t expanded) {
     if(s->expanded)(void)island_refresh_audio(s,w,0);
     sync_tuck(s,w,1);
     sync_aux_timer(s,w);
-    shelf_retarget_mode(&s->expansion,s->expanded?1.0f:0.0f,shelf_now_ms(),shelf_duration(s->visual,s->visual.effect?320:210),shelf_visual_motion(s->visual),s->visual.effect!=0);
+    shelf_retarget_mode(&s->expansion,s->expanded?1.0f:0.0f,shelf_now_ms(),island_expand_ms(s),shelf_visual_motion(s->visual),s->expanded&&s->visual.effect!=0);
     schedule(s,w);
     if(s->window==w&&!s->expansion.active) publish_access(s,w);
 }
 static void toggle_expansion(Island *s,HWND w) {
     s->hover_intent=0;KillTimer(w,hover_timer);
     uint32_t next=!s->expanded;
-    s->hover_pinned=next;
+    s->hover_pinned=(next&&!s->visual.hover_expand)?1u:0u;
     set_expanded(s,w,next);
 }
 static void island_toggle_timer(Island *s,HWND w){
@@ -1549,12 +1567,13 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(wp==liquid_timer){
                 if(!s->closing&&pulse_liquid_admitted(w)){
                     uint64_t now=shelf_now_ms();
-                    int active=(s->hover_track.active||s->expansion.active||s->moving||pulse_render_material_active(&s->material,now));
+                    int active=(s->expansion.active||s->moving||pulse_render_material_active(&s->material,now));
                     ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);
                     uint32_t ms=c&&c->gpu&&c->gpu->liquid.poll_interval?c->gpu->liquid.poll_interval:
                         pulse_render_lens_interval_active(s->visual.lens_refresh,s->visual.render_quality,0,0,active);
                     if(active)ms=pulse_render_lens_interval_active(s->visual.lens_refresh,s->visual.render_quality,0,0,1);
-                    arm_liquid_timer(w,ms);InvalidateRect(w,NULL,FALSE);
+                    arm_liquid_timer(w,ms);
+                    if(!s->expansion.active&&!s->tuck_track.active)InvalidateRect(w,NULL,FALSE);
                 }
                 else {stop_liquid_timer(w);ShelfCache *c=(ShelfCache *)GetPropW(w,SHELF_CACHE_PROP);if(c&&c->gpu&&!c->busy)pulse_liquid_capture_release(&c->gpu->liquid);}
                 return 0;
@@ -1562,11 +1581,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             if(wp==hover_timer){
                 KillTimer(w,hover_timer);
                 uint32_t intent=s->hover_intent;s->hover_intent=0;
-                if(s->closing||s->recording||s->moving||s->dragging||s->drag_armed||!s->visual.hover_expand)return 0;
+                if(s->closing||s->recording||s->moving||s->dragging||s->drag_armed||s->menu_window||!s->visual.hover_expand)return 0;
                 if(intent==1&&s->hovered&&!s->expanded){
                     s->hover_pinned=0;
                     set_expanded(s,w,1);
-                }else if(intent==2&&!s->hovered&&s->expanded&&!s->hover_pinned){
+                }else if(intent==2&&!s->hovered&&s->expanded){
+                    s->hover_pinned=0;
                     set_expanded(s,w,0);
                 }
                 return 0;
@@ -1604,6 +1624,21 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                     dirty=1;
                 }
                 if(!s->fullscreen_hidden){
+                    /* Auto-collapse when clicking outside the expanded Island, or when cursor leaves in hover-expand mode */
+                    if(s->expanded&&!s->expansion.active&&!s->moving&&!s->dragging&&!s->drag_armed&&!s->recording&&!s->menu_window){
+                        POINT pt={0};RECT wr={0};
+                        if(GetCursorPos(&pt)&&GetWindowRect(w,&wr)&&!PtInRect(&wr,pt)){
+                            SHORT lb=GetAsyncKeyState(VK_LBUTTON),rb=GetAsyncKeyState(VK_RBUTTON);
+                            if((lb&0x8000)||(rb&0x8000)){
+                                s->hovered=0;s->hover_pinned=0;s->hover_intent=0;KillTimer(w,hover_timer);
+                                set_expanded(s,w,0);
+                                return 0;
+                            }
+                            if(s->visual.hover_expand&&s->hover_intent!=2){
+                                s->hovered=0;s->hover_intent=2;(void)SetTimer(w,hover_timer,450u,NULL);
+                            }
+                        }
+                    }
                     if(s->visual.island_monitor==PULSE_MONITOR_FOLLOW_CURSOR&&!s->moving&&!s->dragging&&!s->menu_window){
                         POINT pt={0};
                         if(GetCursorPos(&pt)){
@@ -1675,7 +1710,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                     s->drag_armed=1;s->drag_start=(POINT){px,py};
                     SetCapture(w);InvalidateRect(w,NULL,FALSE);return 0;
                 }
-                if(s->drag_ready&&btn==IBTN_NONE) {
+                if(s->shown_count>0&&btn==IBTN_NONE) {
                     RECT rc={0};GetClientRect(w,&rc);
                     IslandLayout l=island_compute_layout(s,w,rc.right,rc.bottom,1);
                     if(pt_in(l.item_box,px,py)) {
@@ -1713,7 +1748,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                 TRACKMOUSEEVENT tracking={sizeof(tracking),TME_LEAVE,w,0};TrackMouseEvent(&tracking);
                 s->hovered=1;
                 sync_tuck(s,w,1);
-                shelf_retarget_mode(&s->hover_track,1.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);schedule(s,w);
+                if(pulse_liquid_enabled(w)){
+                    shelf_snap(&s->hover_track,1.0f);
+                }else{
+                    shelf_retarget_mode(&s->hover_track,1.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);
+                    schedule(s,w);
+                }
                 if(s->visual.hover_expand&&!s->expanded&&!s->recording&&!s->moving){
                     s->hover_intent=1;(void)SetTimer(w,hover_timer,220u,NULL);
                 }
@@ -1728,7 +1768,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
                     if(card_btn>=IBTN_SHELF_0&&card_btn<=IBTN_SHELF_3){
                         invoke_event(s,20u+(card_btn-IBTN_SHELF_0));
                     }
-                    if(s->event&&s->drag_ready) {Event cb=s->event;void *user=s->user;cb(user,4);}
+                    if(s->event) {Event cb=s->event;void *user=s->user;cb(user,4);}
                 }
             }
             {
@@ -1739,12 +1779,18 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         case WM_MOUSELEAVE:
             s->hovered=0;s->hover_btn=IBTN_NONE;
             if(s->hover_intent==1){s->hover_intent=0;KillTimer(w,hover_timer);}
-            if(s->visual.hover_expand&&s->expanded&&!s->hover_pinned&&!s->dragging&&!s->drag_armed&&!s->recording&&!s->moving){
+            if(s->visual.hover_expand&&s->expanded&&!s->dragging&&!s->drag_armed&&!s->recording&&!s->moving&&!s->menu_window){
                 s->hover_intent=2;(void)SetTimer(w,hover_timer,450u,NULL);
             }
             sync_tuck(s,w,1);
-            shelf_retarget_mode(&s->hover_track,0.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);
-            schedule(s,w);return 0;
+            if(pulse_liquid_enabled(w)){
+                shelf_snap(&s->hover_track,0.0f);
+                InvalidateRect(w,NULL,FALSE);
+            }else{
+                shelf_retarget_mode(&s->hover_track,0.0f,shelf_now_ms(),160,shelf_visual_motion(s->visual),s->visual.effect!=0);
+                schedule(s,w);
+            }
+            return 0;
         case WM_CANCELMODE:case WM_CAPTURECHANGED:
             if(s->moving){int moved=s->moving==2;s->moving=0;if(moved){publish_access(s,w);if(s->event)s->event(s->user,7);}}
             s->drag_armed=0;

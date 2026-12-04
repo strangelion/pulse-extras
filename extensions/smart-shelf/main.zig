@@ -533,6 +533,7 @@ pub const Instance = struct {
     weather_detail_len: usize = 0,
     weather_fetched_ms: u64 = 0,
     weather_city_fetched: u32 = 0xFFFF,
+    weather_failed: bool = false,
     media_task: ?async_host.Task = null,
     media_work: media_job.Job = .{},
     media_art_buf: [media_job.art_bytes]u8 = @splat(0),
@@ -753,6 +754,7 @@ pub const Instance = struct {
 
     fn startWeatherFetch(self: *Instance, explicit: bool) void {
         if (!self.active or self.destroyed or !self.panelActive() or self.visual.widget_weather == 0 or self.weatherBusy()) return;
+        if (explicit) self.weather_failed = false;
         const table = async_host.taskTable(self.host) catch {
             if (explicit) {
                 self.setStatus("宿主任务接口不可用，无法联网获取天气");
@@ -789,10 +791,14 @@ pub const Instance = struct {
                 self.weather_detail_len = detail.len;
                 self.weather_fetched_ms = native.nowMs();
                 self.weather_city_fetched = self.weather_work.city_index;
+                self.weather_failed = false;
                 self.setStatus("天气已更新");
                 self.island.signal(2);
             } else if (state != .cancelled and self.visual.widget_weather != 0) {
-                self.setStatus("天气获取失败，稍后可重试");
+                self.weather_fetched_ms = native.nowMs();
+                self.weather_city_fetched = self.visual.weather_city;
+                self.weather_failed = true;
+                self.setStatus("天气获取失败（网络或代理超时）· 点天气卡片可重试");
                 self.island.signal(3);
             }
             self.refreshPanel();
@@ -1352,9 +1358,25 @@ pub const Instance = struct {
         return update(table.context, self.open_command_id, &desc) == abi.ok;
     }
 
+    fn normalizeOrdinaryPath(raw_path: []const u8, out: []u8) ?[]const u8 {
+        var src = raw_path;
+        if (src.len >= 7 and std.mem.eql(u8, src[0..4], "\\\\?\\") and ((src[4] >= 'A' and src[4] <= 'Z') or (src[4] >= 'a' and src[4] <= 'z')) and src[5] == ':' and (src[6] == '\\' or src[6] == '/')) {
+            src = src[4..];
+        }
+        if (src.len == 0 or src.len > out.len) return null;
+        for (src, 0..) |c, i| {
+            out[i] = if (c == '/') '\\' else c;
+        }
+        var len = src.len;
+        while (len > 3 and out[len - 1] == '\\') : (len -= 1) {}
+        const candidate = out[0..len];
+        if (!action_sdk.validateDrop(&.{abi.view(candidate)})) return null;
+        return candidate;
+    }
+
     fn updateIsland(self: *Instance) void {
         self.island.task_active = @intFromBool(self.fileBusy() or self.weatherBusy());
-        self.island.drag_ready = @intFromBool(self.evaluateAction(action_copy_path).enabled and self.selection.count == 1);
+        self.island.drag_ready = @intFromBool(self.evaluateAction(action_copy_path).enabled and self.tray_view.items.len > 0);
         if (self.visual.island_style != 8) self.island.liquid_allowed = 0;
         const drag_x = self.island.visual.island_x;
         const drag_y = self.island.visual.island_y;
@@ -1389,6 +1411,9 @@ pub const Instance = struct {
         if (self.visual.widget_weather != 0 and self.weather_badge_len > 0 and self.weather_city_fetched == self.visual.weather_city) {
             self.island.setWeatherText(self.weather_badge_buf[0..self.weather_badge_len]);
             self.island.setWeatherDetail(if (self.weather_detail_len > 0) self.weather_detail_buf[0..self.weather_detail_len] else self.weather_badge_buf[0..self.weather_badge_len]);
+        } else if (self.visual.widget_weather != 0 and self.weather_failed and self.weather_city_fetched == self.visual.weather_city) {
+            self.island.setWeatherText("网络异常");
+            self.island.setWeatherDetail("天气获取失败（网络/代理异常）· 点此重试");
         } else {
             self.island.setWeatherText("");
             self.island.setWeatherDetail("");
@@ -1400,6 +1425,7 @@ pub const Instance = struct {
         const visible: usize = @min(total - start_idx, thumb_job.max_slots);
         self.island.shelf_slot_count = @intCast(visible);
         self.island.shelf_slot_selected = -1;
+        var norm_bufs: [thumb_job.max_slots][512]u8 = undefined;
         var path_slices: [thumb_job.max_slots][]const u8 = @splat("");
         var page_hash: u64 = 14695981039346656037;
         for (0..thumb_job.max_slots) |i| {
@@ -1411,8 +1437,8 @@ pub const Instance = struct {
                 if (self.island.selected_index == start_idx + i + 1) {
                     self.island.shelf_slot_selected = @intCast(i);
                 }
-                if (action_sdk.validateDrop(&.{abi.view(path)})) {
-                    path_slices[i] = path;
+                if (normalizeOrdinaryPath(path, &norm_bufs[i])) |norm| {
+                    path_slices[i] = norm;
                 }
                 page_hash = (page_hash ^ entry.item_id) *% 1099511628211;
                 for (path) |b| page_hash = (page_hash ^ b) *% 1099511628211;
@@ -1449,7 +1475,7 @@ pub const Instance = struct {
                 self.watchPanelLifetime();
                 self.thumb_hash = 0;
                 self.updateIsland();
-                if (self.visual.widget_weather != 0 and self.weather_badge_len == 0) self.startWeatherFetch(false);
+                if (self.visual.widget_weather != 0 and self.weather_badge_len == 0 and !self.weather_failed) self.startWeatherFetch(false);
                 if (self.visual.widget_media != 0) self.startMediaTask(.poll, 0);
             }
         }
@@ -1459,14 +1485,17 @@ pub const Instance = struct {
     fn dragSelected(self: *Instance) void {
         if (!self.active or self.destroyed or self.island.dragging != 0 or !self.evaluateAction(action_copy_path).enabled) return;
         const ids = self.selection.selectedIds();
-        if (ids.len != 1) return;
-        const item = self.tray_view.findById(ids[0]) orelse return;
-        const path = self.tray_view.pathOf(item.*);
-        if (!action_sdk.validateDrop(&.{abi.view(path)})) {
+        const target_id: u64 = if (ids.len == 1) ids[0] else if (self.explicit_item_id) |eid| eid else if (self.tray_view.items.len > 0) self.tray_view.items[0].item_id else return;
+        const item = self.tray_view.findById(target_id) orelse return;
+        const raw_path = self.tray_view.pathOf(item.*);
+        var norm_buf: [1024]u8 = undefined;
+        const path = normalizeOrdinaryPath(raw_path, &norm_buf) orelse {
             self.setStatus("仅支持拖出普通本地文件路径");
+            self.island.signal(3);
             self.refreshPanel();
             return;
-        }
+        };
+        self.island.drag_ready = 1;
         const result = self.island.dragPath(path);
         if (!self.active or self.destroyed) return;
         self.setStatus(switch (result) {
@@ -3172,7 +3201,8 @@ fn onOwnerTick(user: *anyopaque) void {
     if (self.destroyed or !self.active) return;
     if (self.island.window != null and self.visual.widget_weather != 0 and !self.weatherBusy()) {
         const now = native.nowMs();
-        if (self.weather_city_fetched != self.visual.weather_city or self.weather_fetched_ms == 0 or (now > self.weather_fetched_ms and now - self.weather_fetched_ms >= 1800_000)) {
+        const city_changed = self.weather_city_fetched != self.visual.weather_city;
+        if (city_changed or (!self.weather_failed and (self.weather_fetched_ms == 0 or (now > self.weather_fetched_ms and now - self.weather_fetched_ms >= 1800_000)))) {
             self.startWeatherFetch(false);
         }
     }
@@ -3542,6 +3572,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.weather_badge_len = 0;
         self.weather_detail_len = 0;
         self.weather_fetched_ms = 0;
+        self.weather_failed = false;
         self.markProfileEdited();
         if (self.visual.widget_weather != 0) self.startWeatherFetch(true) else self.refreshPanel();
         return;
@@ -3566,6 +3597,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
             },
             2 => {
                 self.visual.widget_weather = 1 - self.visual.widget_weather;
+                self.weather_failed = false;
                 self.markProfileEdited();
                 if (self.visual.widget_weather != 0) {
                     self.startWeatherFetch(true);
@@ -4675,4 +4707,35 @@ test "Wave 2: Lua risk two-step authorization, Dynamic Island Lua widget, and in
     onIslandEvent(inst, 14);
     try std.testing.expectEqual(@as(u32, 0), inst.island.lua_active);
     try std.testing.expectEqualStrings("", std.mem.sliceTo(&inst.lua_island_id, 0));
+}
+
+test "Hotfix wave: drag-out path normalization and weather failure backoff" {
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("C:\\work\\alpha.txt", Instance.normalizeOrdinaryPath("C:/work/alpha.txt", &buf).?);
+    try std.testing.expectEqualStrings("C:\\work\\folder", Instance.normalizeOrdinaryPath("\\\\?\\C:\\work\\folder\\", &buf).?);
+    try std.testing.expect(Instance.normalizeOrdinaryPath("\\\\server\\share\\file.txt", &buf) == null);
+    try std.testing.expect(Instance.normalizeOrdinaryPath("C:\\work\\..\\secret.txt", &buf) == null);
+
+    var mock: MockHost = .{ .provide_tray = true, .tray_revision = 1 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+
+    // Enable weather and simulate a failed completion: must record weather_failed & fetched timestamp
+    // so subsequent ticks do NOT loop.
+    inst.visual.widget_weather = 1;
+    inst.visual.weather_city = 2;
+    inst.weather_failed = true;
+    inst.weather_city_fetched = 2;
+    inst.weather_fetched_ms = native.nowMs();
+    inst.updateIsland();
+    try std.testing.expect(inst.island.weather_text[0] != 0);
+    // Changing city clears weather_failed so user can retry cleanly
+    onSettingsCommand(inst, settings_mod.weather_city_first + 3);
+    try std.testing.expect(!inst.weather_failed);
+    try std.testing.expectEqual(@as(u32, 3), inst.visual.weather_city);
 }

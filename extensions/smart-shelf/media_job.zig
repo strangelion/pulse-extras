@@ -97,7 +97,7 @@ pub const Job = struct {
         if (self.cancelled.load(.acquire) or (if (ctx[0].cancelled) |check| check(ctx[0].context) != 0 else false)) {
             return raw.PULSE_TASK_CANCELLED;
         }
-        if (comptime builtin.os.tag != .windows or builtin.is_test) return raw.PULSE_TASK_FAILED;
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return raw.PULSE_TASK_COMPLETED;
 
         if (self.cmd != .poll) {
             self.cmd_ok = shelf_media_command(@backingInt(self.cmd), self.arg_ms, &isCancelled, self) != 0;
@@ -106,7 +106,7 @@ pub const Job = struct {
         const ok = shelf_media_query(self.prev_art_hash, self.want_art, &self.snapshot, &isCancelled, self) != 0;
         if (self.cancelled.load(.acquire)) return raw.PULSE_TASK_CANCELLED;
         self.ok = ok;
-        return if (ok or self.cmd_ok) raw.PULSE_TASK_COMPLETED else raw.PULSE_TASK_FAILED;
+        return raw.PULSE_TASK_COMPLETED;
     }
 };
 

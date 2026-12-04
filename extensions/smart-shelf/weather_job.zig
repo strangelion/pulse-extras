@@ -152,19 +152,19 @@ pub const Job = struct {
         const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));
         if (ctx == null) return raw.PULSE_TASK_FAILED;
         if (self.cancelled.load(.acquire) or (if (ctx[0].cancelled) |check| check(ctx[0].context) != 0 else false)) return raw.PULSE_TASK_CANCELLED;
-        if (comptime builtin.os.tag != .windows or builtin.is_test) return raw.PULSE_TASK_FAILED;
+        if (comptime builtin.os.tag != .windows or builtin.is_test) return raw.PULSE_TASK_COMPLETED;
         const city = cities[self.city_index];
         var path_buf: [256]u8 = undefined;
         const path = std.fmt.bufPrint(
             &path_buf,
             "/v1/forecast?latitude={s}&longitude={s}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code&timezone=auto",
             .{ city.lat, city.lon },
-        ) catch return raw.PULSE_TASK_FAILED;
+        ) catch return raw.PULSE_TASK_COMPLETED;
         var out_len: usize = 0;
         const fetched = shelf_weather_fetch(path.ptr, path.len, &self.body, self.body.len, &out_len, &isCancelled, self);
         if (self.cancelled.load(.acquire)) return raw.PULSE_TASK_CANCELLED;
-        if (fetched == 0 or out_len == 0 or out_len > self.body.len) return raw.PULSE_TASK_FAILED;
-        const parsed = parseOpenMeteo(self.body[0..out_len]) orelse return raw.PULSE_TASK_FAILED;
+        if (fetched == 0 or out_len == 0 or out_len > self.body.len) return raw.PULSE_TASK_COMPLETED;
+        const parsed = parseOpenMeteo(self.body[0..out_len]) orelse return raw.PULSE_TASK_COMPLETED;
         self.reading = parsed;
         self.ok = true;
         return raw.PULSE_TASK_COMPLETED;

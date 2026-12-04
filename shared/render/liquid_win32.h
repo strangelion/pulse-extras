@@ -60,7 +60,7 @@ typedef struct {
     ID3DDeviceContextState *state;
     ID2D1Bitmap *bitmap;
     ID2D1RenderTarget *bitmap_target;
-    UINT iw,ih,ow,oh;
+    UINT iw,ih,ow,oh,last_w,last_h;
     ULONGLONG retry_at,last_poll,miss_since,last_reconnect,fade_start,last_change;
     uint32_t valid,ready,failed,idle_polls,poll_interval,masked_input,state_checked;
     PulseLiquidParams last_params;
@@ -108,11 +108,15 @@ static inline void pulse_liquid_images_release(PulseLiquid *l) {
     if(l->input)l->input->lpVtbl->Release(l->input);
     if(l->output)l->output->lpVtbl->Release(l->output);
     l->srv=NULL;l->rtv=NULL;l->input=NULL;l->output=NULL;
-    l->iw=l->ih=l->ow=l->oh=0;l->valid=0;l->ready=0;l->last_poll=0;l->idle_polls=0;l->poll_interval=0;
+    l->iw=l->ih=l->ow=l->oh=l->last_w=l->last_h=0;l->valid=0;l->ready=0;l->last_poll=0;l->idle_polls=0;l->poll_interval=0;
+}
+static inline void pulse_liquid_dup_release(PulseLiquid *l) {
+    if(l->dup)l->dup->lpVtbl->Release(l->dup);
+    l->dup=NULL;l->monitor=NULL;l->miss_since=0;
 }
 static inline void pulse_liquid_capture_release(PulseLiquid *l) {
-    if(l->dup)l->dup->lpVtbl->Release(l->dup);
-    l->dup=NULL;l->monitor=NULL;l->miss_since=0;l->masked_input=0;
+    pulse_liquid_dup_release(l);
+    l->masked_input=0;
     pulse_liquid_images_release(l);
 }
 static inline void pulse_liquid_dispose(PulseLiquid *l) {
@@ -194,7 +198,7 @@ static inline int pulse_liquid_allocate(PulseLiquid *l,ID3D11Device *device,UINT
         pulse_liquid_bitmap_release(l);
         if(l->rtv)l->rtv->lpVtbl->Release(l->rtv);
         if(l->output)l->output->lpVtbl->Release(l->output);
-        l->rtv=NULL;l->output=NULL;l->ready=0;
+        l->rtv=NULL;l->output=NULL;l->ready=0;l->last_w=l->last_h=0;
 #ifdef PULSE_ENABLE_VULKAN
         pulse_vk_live_release(&l->vk_live);l->vk_ready=0;
 #endif
@@ -296,8 +300,7 @@ done:
 static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *device,ID3D11DeviceContext *ctx,
                                        int width,int height,int diameter,uint32_t quality,PulseLensOptions optics,int pressured) {
     int was_ready=l->ready!=0;
-    int can_keep=(was_ready&&l->output&&!l->masked_input&&(UINT)width<=l->ow&&(UINT)height<=l->oh&&
-                  l->last_params.shape[0]==(float)width&&l->last_params.shape[1]==(float)height);
+    int can_keep=(was_ready&&l->output&&l->last_w>0&&l->last_h>0&&!l->masked_input&&l->last_w<=l->ow&&l->last_h<=l->oh);
     l->ready=0;
     if(!pulse_liquid_admitted(w)||width<=0||height<=0||width>2048||height>2048){
         pulse_liquid_note(w,pulse_liquid_enabled(w)?DXGI_ERROR_UNSUPPORTED:S_OK);
@@ -305,7 +308,11 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         pulse_liquid_capture_release(l);return 0;
     }
     ULONGLONG now=pulse_liquid_now_ms();
-    if(l->failed||now<l->retry_at){l->poll_interval=66;return 0;}
+    if(l->failed||now<l->retry_at){
+        l->poll_interval=66;
+        if(can_keep){l->ready=1;return 1;}
+        return 0;
+    }
     HMONITOR monitor=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
     RECT r={0};
     if(!GetWindowRect(w,&r)){pulse_liquid_note(w,E_HANDLE);return 0;}
@@ -313,7 +320,11 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     if(!pulse_liquid_shaders(l,device)){pulse_liquid_note(w,E_FAIL);return 0;}
     if(!l->dup){
         HRESULT hr=pulse_liquid_connect(l,device,monitor);
-        if(FAILED(hr)){pulse_liquid_note(w,hr);l->retry_at=now+2000;l->poll_interval=66;return 0;}
+        if(FAILED(hr)){
+            pulse_liquid_note(w,hr);l->retry_at=now+2000;l->poll_interval=66;
+            if(can_keep){l->ready=1;return 1;}
+            return 0;
+        }
     }
     /* Single-output, unrotated capture only. Do not drop capture on a transient
      * 1-frame client/window size mismatch while resizing on the same monitor. */
@@ -351,21 +362,23 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             if(l->idle_polls<32u)++l->idle_polls;
             if(!covered){
                 if(!l->miss_since)l->miss_since=now;
-                /* A static desktop can produce no new frame after a crop
-                 * miss. Reconnect at a bounded rate to request fresh input. */
+                /* Reconnect only the duplication object so existing output stays
+                 * visible with zero flash while waiting for a fresh desktop frame. */
                 if(now-l->miss_since>=120&&(!l->last_reconnect||now-l->last_reconnect>=500)){
-                    pulse_liquid_capture_release(l);l->last_reconnect=now;can_keep=0;
+                    pulse_liquid_dup_release(l);l->last_reconnect=now;
                 }
                 if(can_keep){l->ready=1;return 1;}
                 pulse_liquid_note(w,hr);return 0;
             }
         }else if(FAILED(hr)){
-            pulse_liquid_note(w,hr);pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;
+            pulse_liquid_note(w,hr);pulse_liquid_dup_release(l);l->retry_at=now+2000;
+            if(can_keep){l->ready=1;return 1;}
+            return 0;
         }else{
             static const GUID texture_iid={0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
             ID3D11Texture2D *desktop=NULL;
             const int masked=info.ProtectedContentMaskedOut!=0;
-            const int desktop_changed=info.LastPresentTime.QuadPart!=0;
+            const int desktop_changed=(info.LastPresentTime.QuadPart!=0)&&(info.AccumulatedFrames>0||info.TotalMetadataBufferSize>0||!covered);
             const int fresh=pulse_render_lens_copy(l->masked_input,masked,desktop_changed);
             const int reuse=pulse_render_lens_reuse(covered,masked,desktop_changed);
             if(masked){l->valid=0;l->masked_input=1;can_keep=0;pulse_liquid_note_mask(w,1);}
@@ -389,7 +402,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
                     l->crop=(RECT){wanted.left,wanted.top,wanted.right,wanted.bottom};l->valid=1;covered=1;
                     l->masked_input=(uint32_t)masked;
 #ifdef PULSE_ENABLE_VULKAN
-                    ++l->vk_generation;l->vk_sampled_at=now;
+                    ++l->vk_generation;l->vk_sampled_at=GetTickCount64();
 #endif
                     was_ready=0;
                 }
@@ -397,7 +410,11 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
             }
             if(resource)resource->lpVtbl->Release(resource);
             hr=l->dup->lpVtbl->ReleaseFrame(l->dup);
-            if(FAILED(hr)){pulse_liquid_note(w,hr);pulse_liquid_capture_release(l);l->retry_at=now+2000;return 0;}
+            if(FAILED(hr)){
+                pulse_liquid_note(w,hr);pulse_liquid_dup_release(l);l->retry_at=now+2000;
+                if(can_keep){l->ready=1;return 1;}
+                return 0;
+            }
             if(!l->valid){
                 /* Distinguish a masked frame from DuplicateOutput denial. */
                 pulse_liquid_note(w,l->masked_input?HRESULT_FROM_WIN32(ERROR_CONTENT_BLOCKED):E_FAIL);
@@ -456,6 +473,7 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
         pulse_liquid_note_mask(w,l->masked_input);
         pulse_liquid_note(w,S_OK);
         l->last_params=params;l->window=r;
+        l->last_w=(UINT)width;l->last_h=(UINT)height;
         if(!l->fade_start)l->fade_start=now;
     }
     return l->ready!=0;
@@ -475,7 +493,9 @@ static inline int pulse_liquid_draw(PulseLiquid *l,PulseD2D *d,int width,int hei
         if(FAILED(hr))return 0;
         l->bitmap_target=d->target;
     }
-    D2D1_RECT_F src={0,0,(float)width,(float)height},dst={0,0,(float)(width*scale),(float)(height*scale)};
+    float sw=(l->last_w>0&&l->last_w<=l->ow)?(float)l->last_w:(float)width;
+    float sh=(l->last_h>0&&l->last_h<=l->oh)?(float)l->last_h:(float)height;
+    D2D1_RECT_F src={0,0,sw,sh},dst={0,0,(float)(width*scale),(float)(height*scale)};
     d->target->lpVtbl->DrawBitmap(d->target,l->bitmap,&dst,opacity,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,&src);
     return 1;
 }

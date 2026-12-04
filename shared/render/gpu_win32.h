@@ -224,12 +224,12 @@ static inline int pulse_gpu_begin_optics(ShelfGpu *g,int w,int h,int roundness,B
     g->last_frame_ms=now;
     if(pulse_gpu_timing_poll(&g->timing,g->context,g->timing_epoch,now,&gpu_us))
         pulse_render_budget_note(&g->gpu_budget,gpu_us,g->interval_ms?g->interval_ms:16u);
-    UINT q=pulse_render_budget_samples(g->gpu_budget,pulse_render_budget_samples(g->budget,
+    int lens=pulse_liquid_enabled(g->presenter.window);
+    UINT q=lens?1u:pulse_render_budget_samples(g->gpu_budget,pulse_render_budget_samples(g->budget,
         pulse_render_gpu_samples((uint32_t)w,(uint32_t)h,quality,g->mip_supported)));
     if(!q)return 0;
     pulse_gpu_idle_trim(g->pool,GetTickCount64());
     PulseRenderCapacity capacity={0};uint32_t bytes=0;
-    int lens=pulse_liquid_enabled(g->presenter.window);
     if(lens)g->private_texture=1; /* permanently exclude this renderer from retirement */
     for(;q;q/=2){
         capacity=pulse_render_gpu_capacity((uint32_t)w*q,(uint32_t)h*q,g->scale==q?g->width:0,g->scale==q?g->height:0);
