@@ -51,6 +51,9 @@ const runtime_peer = @import("runtime_peer.zig");
 const weather_job = @import("weather_job.zig");
 const media_job = @import("media_job.zig");
 const thumb_job = @import("thumb_job.zig");
+const photo_job = @import("photo_job.zig");
+
+extern fn shelf_lua_worker_digest([*]u8) c_int;
 
 const default_allocator = std.heap.page_allocator;
 
@@ -550,8 +553,17 @@ pub const Instance = struct {
     thumb_hash: u64 = 0,
     thumb_gen: u64 = 0,
     thumb_dirty: bool = false,
+    photo_task: ?async_host.Task = null,
+    photo_work: ?*photo_job.Job = null,
+    photo_bufs: ?*photo_job.Batch = null,
+    photo_valid: [photo_job.max_photos]bool = @splat(false),
+    photo_count: u32 = 0,
+    photo_active_slot: u32 = 0,
+    photo_gen: u64 = 0,
     slot_label_buf: [64]u8 = @splat(0),
     lua_island_id: [65]u8 = @splat(0),
+    lua_refresh_sec: u32 = 0,
+    lua_last_run_ms: u64 = 0,
     pending_risk_digest: catalog_mod.Digest = @splat(0),
     pending_risk_armed: bool = false,
 
@@ -750,6 +762,149 @@ pub const Instance = struct {
         self.thumb_dirty = false;
         thumb_job.Job.cancel(&self.thumb_work, 0);
         if (self.thumb_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-thumb-cancel", @intFromError(err));
+    }
+
+    fn photoBusy(self: *const Instance) bool {
+        return if (self.photo_task) |task| task.occupied() else false;
+    }
+
+    fn choosePhotos(self: *Instance) void {
+        if (!self.active or self.destroyed or !self.panelActive() or self.picker_request != 0 or self.photoBusy()) return;
+        const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse {
+            self.setStatus("宿主文件选择器不可用，无法选择相框照片");
+            self.refreshPanel();
+            return;
+        };
+        const pick = table.open_files orelse {
+            self.setStatus("当前宿主不支持文件选择");
+            self.refreshPanel();
+            return;
+        };
+        if (table.cancel == null) return;
+        self.closeWheel();
+        const filters = [_]pickers.Filter{pickers.filter("图片 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif")};
+        var req = pickers.openFileRequest("选择灵动岛相框照片（最多 4 张，仅本地内存缩放展示）", "选择照片", &filters);
+        req.flags = raw.PULSE_PICKER_FLAG_MULTISELECT;
+        var id: u64 = 0;
+        if (pick(table.context, &req, &onPhotosPicked, self, &id) != abi.ok or id == 0) {
+            self.setStatus("宿主拒绝打开照片选择器");
+            self.refreshPanel();
+            return;
+        }
+        self.picker = table;
+        self.picker_request = id;
+        self.setStatus("请选择最多 4 张本地照片用于灵动岛相框或 Lua 挂件");
+        self.refreshPanel();
+    }
+
+    fn ensurePhotoStore(self: *Instance) bool {
+        if (self.photo_work == null) {
+            const job = self.alloc.create(photo_job.Job) catch return false;
+            job.* = .{};
+            self.photo_work = job;
+        }
+        if (self.photo_bufs == null) {
+            const bufs = self.alloc.create(photo_job.Batch) catch return false;
+            bufs.* = .{};
+            self.photo_bufs = bufs;
+        }
+        return true;
+    }
+
+    fn startPhotoLoad(self: *Instance, paths: []const []const u8) void {
+        if (!self.active or self.destroyed or !self.panelActive() or self.photoBusy()) return;
+        const table = async_host.taskTable(self.host) catch return;
+        if (!self.ensurePhotoStore()) return;
+        const work = self.photo_work orelse return;
+        if (!work.prepare(paths)) {
+            self.setStatus("未检测到支持的图片格式（PNG/JPG/BMP/WebP/GIF）");
+            self.refreshPanel();
+            return;
+        }
+        self.photo_task = async_host.Task.init(table) catch return;
+        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
+        desc.size = async_host.descriptor_v1_size;
+        desc.title = abi.view("Smart Shelf photo frame load");
+        desc.type = abi.view("smart-shelf.photo");
+        desc.work = &photo_job.Job.work;
+        desc.on_cancel = &photo_job.Job.cancel;
+        desc.user = work;
+        self.timer.set(true) catch return;
+        self.photo_task.?.start(&desc) catch return;
+        self.setStatus("正在安全缩放加载相框照片...");
+        self.refreshPanel();
+    }
+
+    fn applyPhotoSlot(self: *Instance, slot: u32) void {
+        if (slot == 0 or slot > photo_job.max_photos) {
+            self.photo_active_slot = 0;
+            self.island.setLuaImage(null, 0, 0, 0);
+            return;
+        }
+        const idx = slot - 1;
+        const bufs = self.photo_bufs orelse return;
+        if (!self.photo_valid[idx]) return;
+        self.photo_active_slot = slot;
+        self.photo_gen += 1;
+        self.island.setLuaImage(&bufs.bgra[idx], photo_job.photo_size, photo_job.photo_size, self.photo_gen);
+    }
+
+    fn finishPhotoLoad(self: *Instance) void {
+        if (self.photo_task) |*task| {
+            if (!task.occupied()) return;
+            const state = (task.pollReleasedTerminal() catch return) orelse return;
+            if (!self.active or self.destroyed) return;
+            const work = self.photo_work orelse return;
+            const bufs = self.photo_bufs orelse return;
+            if (state == .completed and work.ok) {
+                var loaded: u32 = 0;
+                for (0..photo_job.max_photos) |i| {
+                    if (work.batch.valid[i] != 0) {
+                        @memcpy(&bufs.bgra[loaded], &work.batch.bgra[i]);
+                        bufs.valid[loaded] = 1;
+                        self.photo_valid[loaded] = true;
+                        loaded += 1;
+                    }
+                }
+                for (loaded..photo_job.max_photos) |i| {
+                    bufs.valid[i] = 0;
+                    self.photo_valid[i] = false;
+                }
+                self.photo_count = loaded;
+                if (loaded > 0) {
+                    self.applyPhotoSlot(1);
+                    if (self.lua_island_id[0] == 0 and self.island.lua_badge[0] == 0) {
+                        var msg: [48]u8 = undefined;
+                        const detail = std.fmt.bufPrint(&msg, "已载入 {d} 张 · 点击切换", .{loaded}) catch "已载入相框照片";
+                        self.island.setLuaWidget("灵动相框", detail);
+                    }
+                    self.setStatus("相框照片已安全载入（Lua 可通过 sdk.island_image(1..4) 调用）");
+                    self.island.signal(2);
+                } else {
+                    self.setStatus("未能解码所选照片，请确认文件为常见图片格式");
+                    self.island.signal(3);
+                }
+            }
+            self.refreshPanel();
+        }
+    }
+
+    fn cancelPhotoLoad(self: *Instance) void {
+        if (self.photo_work) |work| photo_job.Job.cancel(work, 0);
+        if (self.photo_task) |*task| task.cancel() catch |err| diag.status("smart-shelf-photo-cancel", @intFromError(err));
+    }
+
+    fn clearPhotos(self: *Instance) void {
+        self.cancelPhotoLoad();
+        self.photo_valid = @splat(false);
+        self.photo_count = 0;
+        self.photo_active_slot = 0;
+        self.island.setLuaImage(null, 0, 0, 0);
+        if (self.lua_island_id[0] == 0) {
+            self.island.clearLuaWidget();
+        }
+        self.setStatus("已清空灵动岛相框照片");
+        self.refreshPanel();
     }
 
     fn startWeatherFetch(self: *Instance, explicit: bool) void {
@@ -1566,7 +1721,17 @@ pub const Instance = struct {
     fn startRuntimeGranted(self: *Instance, entry: *const catalog_mod.Entry, file_path: ?[]const u8) catalog_mod.Result {
         if (self.fileBusy() or self.picker_request != 0 or !self.panelActive() or (entry.lua_mask & runtime_plan.file_read != 0) != (file_path != null)) return .refused;
         self.closeWheel();
-        if (!self.runtime_work.prepare(entry.luaSource(), entry.lua_mask, entry.lua_worker, entry.digest, self.selection.count, self.tray_view.items.len)) {
+        var worker_digest = entry.lua_worker;
+        if (entry.lua_worker_auto) {
+            if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+                if (shelf_lua_worker_digest(&worker_digest) == 0) {
+                    self.setStatus("未找到伴生 Lua worker（pulse-shelf-lua.exe），拒绝执行");
+                    self.refreshPanel();
+                    return .refused;
+                }
+            }
+        }
+        if (!self.runtime_work.prepare(entry.luaSource(), entry.lua_mask, worker_digest, entry.digest, self.selection.count, self.tray_view.items.len)) {
             self.setStatus("Lua 输入或当前选择不符合限制");
             self.refreshPanel();
             return .refused;
@@ -1721,6 +1886,8 @@ pub const Instance = struct {
         if (request.arg != null) return null;
         if (std.mem.eql(u8, method, "tray.count")) return .{ @intCast(self.tray_view.items.len), 0, 0 };
         if (std.mem.eql(u8, method, "selection.count")) return .{ @intCast(self.selection.count), 0, 0 };
+        if (std.mem.eql(u8, method, "island.photo_count")) return .{ self.photo_count, self.photo_active_slot, 0 };
+        if (std.mem.eql(u8, method, "island.media")) return .{ self.island.media_active, self.island.media_playing, self.island.volume_percent };
         if (std.mem.eql(u8, method, "context.summary")) return sdk_actions.contextSummary(self.host) catch null;
         if (std.mem.eql(u8, method, "context.selection")) return sdk_actions.selectionSummary(self.host) catch null;
         if (std.mem.eql(u8, method, "tray.summary")) return sdk_actions.traySummary(self.host, self.runtime_revision) catch null;
@@ -1900,9 +2067,22 @@ pub const Instance = struct {
         if (p.island_clear) {
             self.island.clearLuaWidget();
             @memset(&self.lua_island_id, 0);
+            self.lua_refresh_sec = 0;
+            self.photo_active_slot = 0;
             session_committed = true;
-        } else if (p.island_set) {
-            self.island.setLuaWidget(p.islandBadge(), p.islandDetail());
+        } else if (p.island_set or p.island_image_set or p.island_refresh_set) {
+            if (p.island_set) {
+                self.island.setLuaWidget(p.islandBadge(), p.islandDetail());
+                self.island.setLuaStyle(p.island_progress, p.island_accent_set, p.island_accent);
+            }
+            if (p.island_image_set) {
+                self.applyPhotoSlot(p.island_image_slot);
+            }
+            if (p.island_refresh_set) {
+                self.lua_refresh_sec = p.island_refresh_sec;
+                self.lua_last_run_ms = native.nowMs();
+                if (self.lua_refresh_sec >= 10) self.timer.set(true) catch {};
+            }
             @memset(&self.lua_island_id, 0);
             for (self.catalog.entries[0..self.catalog.count]) |*entry| {
                 if (std.mem.eql(u8, &entry.digest, &self.runtime_work.definition_digest)) {
@@ -2529,6 +2709,12 @@ pub const Instance = struct {
         self.settings_window.label(89, if (self.visual.hover_expand != 0) "悬停自动展开：开启" else "悬停自动展开：关闭", true);
         self.settings_window.label(90, if (self.visual.widget_timer != 0) "专注计时器（25分钟）：开启" else "专注计时器（25分钟）：关闭", true);
         self.settings_window.label(91, if (self.visual.auto_hide != 0) "顶边防遮挡隐藏：开启" else "顶边防遮挡隐藏：关闭", true);
+        {
+            var pbuf: [64]u8 = undefined;
+            const plbl = std.fmt.bufPrint(&pbuf, "选择相框照片（已载入 {d}/4）", .{self.photo_count}) catch "选择相框照片";
+            self.settings_window.label(92, if (self.photoBusy()) "相框加载中..." else plbl, !self.photoBusy() and self.picker_request == 0);
+            self.settings_window.label(93, "清空相框照片", self.photo_count > 0 or self.photoBusy());
+        }
         if (self.island.window != null) {
             const backend = switch (self.island.gpu_backend) {
                 2 => "Vulkan 计算 + D3D11",
@@ -2919,6 +3105,8 @@ pub const Instance = struct {
         self.cancelWeatherFetch();
         self.cancelMediaTask();
         self.cancelThumbLoad();
+        self.cancelPhotoLoad();
+        self.lua_refresh_sec = 0;
         if (self.destroyed) return error.State;
         if (!self.island.close()) diag.event("smart-shelf-island-close-retained");
         if (self.destroyed) return error.State;
@@ -2952,7 +3140,7 @@ pub const Instance = struct {
     }
 
     fn canFreeDestroyed(self: *const Instance) bool {
-        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
+        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
             !self.timer.delivering and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and
             self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
     }
@@ -2962,6 +3150,8 @@ pub const Instance = struct {
         self.finishConsentSession();
         self.catalog_owner.release();
         const alloc = self.alloc;
+        if (self.photo_work) |w| alloc.destroy(w);
+        if (self.photo_bufs) |b| alloc.destroy(b);
         alloc.destroy(self);
     }
 
@@ -3197,6 +3387,7 @@ fn onOwnerTick(user: *anyopaque) void {
     self.finishWeatherFetch();
     self.finishMediaTask();
     self.finishThumbLoad();
+    self.finishPhotoLoad();
     self.finishConsentTask();
     if (self.destroyed or !self.active) return;
     if (self.island.window != null and self.visual.widget_weather != 0 and !self.weatherBusy()) {
@@ -3213,12 +3404,23 @@ fn onOwnerTick(user: *anyopaque) void {
             self.startMediaTask(.poll, 0);
         }
     }
+    if (self.island.window != null and self.island.lua_active != 0 and self.lua_refresh_sec >= 10 and self.lua_island_id[0] != 0 and !self.fileBusy() and !self.running_lua and self.picker_request == 0) {
+        const now = native.nowMs();
+        const interval_ms: u64 = @as(u64, self.lua_refresh_sec) * 1000;
+        if (self.lua_last_run_ms == 0 or (now > self.lua_last_run_ms and now - self.lua_last_run_ms >= interval_ms)) {
+            self.lua_last_run_ms = now;
+            if (!self.dispatchLocal(std.mem.sliceTo(&self.lua_island_id, 0))) {
+                self.lua_refresh_sec = 0;
+            }
+        }
+    }
     self.retryRuntimeWorkerProviders();
     self.advanceConsentClose();
     if (self.destroyed or !self.active) return;
     if (self.panelActive() and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
     const keep_media_poll = self.island.window != null and self.visual.widget_media != 0;
-    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !keep_media_poll and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
+    const keep_lua_refresh = self.island.window != null and self.island.lua_active != 0 and self.lua_refresh_sec >= 10 and self.lua_island_id[0] != 0;
+    if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !keep_media_poll and !keep_lua_refresh and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
         self.timer.set(false) catch |err| diag.status("smart-shelf-timer-idle-stop", @intFromError(err));
     }
 }
@@ -3352,6 +3554,40 @@ fn onProfilePicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv
     } else self.startProfileFile(path);
 }
 
+fn onPhotosPicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
+    self.picker_request = 0;
+    self.picker = null;
+    if (!self.active or self.destroyed or !self.panelActive()) return;
+    if (result[0].outcome != pickers.accepted or result[0].path_count == 0 or result[0].paths == null) {
+        self.setStatus("已取消选择相框照片");
+        self.refreshPanel();
+        return;
+    }
+    var norm_bufs: [photo_job.max_photos][512]u8 = undefined;
+    var slices: [photo_job.max_photos][]const u8 = @splat("");
+    var count: usize = 0;
+    const total: usize = @min(@as(usize, result[0].path_count), photo_job.max_photos);
+    for (0..total) |i| {
+        const raw_path = abi.slice(result[0].paths[i]) orelse continue;
+        if (Instance.normalizeOrdinaryPath(raw_path, &norm_bufs[count])) |norm| {
+            if (photo_job.hasImageExtension(norm)) {
+                slices[count] = norm;
+                count += 1;
+            }
+        }
+    }
+    if (count == 0) {
+        self.setStatus("仅支持普通本地图片文件（PNG/JPG/BMP/WebP/GIF）");
+        self.refreshPanel();
+        return;
+    }
+    self.startPhotoLoad(slices[0..count]);
+}
+
 fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     self.callback_depth += 1;
@@ -3367,11 +3603,24 @@ fn onIslandEvent(user: ?*anyopaque, event: u32) callconv(.c) void {
     if (event == 10) self.openSettingsWindow();
     if (event == 11) self.startWeatherFetch(true);
     if (event == 12) self.removeSelectedTrayItem();
-    if (event == 13 and self.lua_island_id[0] != 0) _ = self.dispatchLocal(std.mem.sliceTo(&self.lua_island_id, 0));
+    if (event == 13) {
+        if (self.lua_island_id[0] != 0) {
+            _ = self.dispatchLocal(std.mem.sliceTo(&self.lua_island_id, 0));
+        } else if (self.photo_count > 1) {
+            const next_slot = (self.photo_active_slot % self.photo_count) + 1;
+            self.applyPhotoSlot(next_slot);
+            var msg: [48]u8 = undefined;
+            const detail = std.fmt.bufPrint(&msg, "第 {d}/{d} 张 · 点击切换", .{ next_slot, self.photo_count }) catch "已切换相框照片";
+            self.island.setLuaWidget("灵动相框", detail);
+            self.island.update();
+        }
+    }
     if (event == 14) {
         self.island.clearLuaWidget();
         @memset(&self.lua_island_id, 0);
-        self.setStatus("已清除灵动岛 Lua 挂件");
+        self.lua_refresh_sec = 0;
+        self.photo_active_slot = 0;
+        self.setStatus("已清除灵动岛 Lua/相框挂件");
         self.refreshPanel();
     }
     if (event == 15) self.startMediaTask(.prev_track, 0);
@@ -3577,7 +3826,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         if (self.visual.widget_weather != 0) self.startWeatherFetch(true) else self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 12) {
+    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 14) {
         switch (index - settings_mod.extra_cmd_first) {
             0 => {
                 self.visual.widget_clock = 1 - self.visual.widget_clock;
@@ -3646,6 +3895,8 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
                 self.setStatus(if (self.visual.auto_hide != 0) "已开启顶边防遮挡隐藏（顶部居中空闲时收为细条，移入或拖文件自动弹出）" else "已关闭顶边防遮挡隐藏（常驻显示）");
                 self.refreshPanel();
             },
+            12 => self.choosePhotos(),
+            13 => self.clearPhotos(),
             else => {},
         }
         return;
@@ -3786,6 +4037,7 @@ fn handlePanelCommand(self: *Instance, id: []const u8) void {
         self.cancelWeatherFetch();
         self.cancelMediaTask();
         self.cancelThumbLoad();
+        self.cancelPhotoLoad();
     } else if (std.mem.eql(u8, id, action_file_import)) {
         self.chooseProfileFile(false);
     } else if (std.mem.eql(u8, id, action_file_export)) {
@@ -3836,10 +4088,11 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     self.finishWeatherFetch();
     self.finishMediaTask();
     self.finishThumbLoad();
+    self.finishPhotoLoad();
     self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
-    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.mediaBusy() or self.thumbBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.mediaBusy() or self.thumbBusy() or self.photoBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
 
     self.finishConsentSession();
 
@@ -3908,7 +4161,7 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
-    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
@@ -3924,6 +4177,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     if (self.weather_task) |*task| task.retireAtHostDestroy();
     if (self.media_task) |*task| task.retireAtHostDestroy();
     if (self.thumb_task) |*task| task.retireAtHostDestroy();
+    if (self.photo_task) |*task| task.retireAtHostDestroy();
     if (self.consent_task) |*task| task.retireAtHostDestroy();
     catalog_job.close(&self.catalog_scan.watch);
     catalog_job.close(&self.catalog_watch);
@@ -4738,4 +4992,77 @@ test "Hotfix wave: drag-out path normalization and weather failure backoff" {
     onSettingsCommand(inst, settings_mod.weather_city_first + 3);
     try std.testing.expect(!inst.weather_failed);
     try std.testing.expectEqual(@as(u32, 3), inst.visual.weather_city);
+}
+
+test "Lua 2.0: simplified .lua header import, safe photo frame slots, rich widget progress/accent/refresh, and island RPC" {
+    std.testing.refAllDecls(photo_job);
+
+    var mock: MockHost = .{ .provide_tray = true, .tray_revision = 1 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    mock.open_invoke.?(mock.open_user, 1, null);
+
+    // 1. Simplified `.lua` script with `-- @pulse-shelf` header and auto worker binding
+    const lua_script =
+        "-- @pulse-shelf id=user.photo_frame title=\"桌面相框\" desc=\"轮播照片\" perm=island.widget,island.image\n" ++
+        "local ctx = sdk.context()\n" ++
+        "sdk.island_image(1)\n" ++
+        "sdk.island_set(\"相框\", \"第 1 张\", 80, \"#4FC3F7\")\n" ++
+        "sdk.island_refresh(30)\n" ++
+        "return sdk.plan()\n";
+    var scan_buf: [1 + lua_script.len + 1]u8 = undefined;
+    scan_buf[0] = 1;
+    @memcpy(scan_buf[1 .. 1 + lua_script.len], lua_script);
+    scan_buf[1 + lua_script.len] = 0;
+    try inst.catalog.load(&scan_buf);
+    try std.testing.expectEqual(@as(usize, 1), inst.catalog.count);
+    const entry = &inst.catalog.entries[0];
+    try std.testing.expectEqualStrings("user.photo_frame", entry.idText());
+    try std.testing.expectEqualStrings("桌面相框", entry.titleText());
+    try std.testing.expect(entry.lua_worker_auto);
+    try std.testing.expectEqual(runtime_plan.island_widget | runtime_plan.island_image, entry.lua_mask);
+
+    // Risk scan classifies island.image as medium (single-click consent)
+    const risk = lua_risk.scan(entry.luaSource(), entry.lua_mask, true);
+    try std.testing.expectEqual(lua_risk.Level.medium, risk.level);
+    try std.testing.expect(risk.flags & lua_risk.Flag.island_image_cap != 0);
+    try std.testing.expect(inst.catalog_prefs.authorize(entry.digest));
+
+    // 2. Load 2 safe host-side 64x64 photo slots and verify read-only island RPC
+    try std.testing.expect(inst.ensurePhotoStore());
+    inst.photo_valid[0] = true;
+    inst.photo_valid[1] = true;
+    inst.photo_count = 2;
+    inst.photo_bufs.?.bgra[0][0] = 0xAA;
+    inst.photo_bufs.?.bgra[1][0] = 0xBB;
+    const rpc_photos = inst.runtimeRpcValues(.{ .seq = 1, .method = "island.photo_count" }).?;
+    try std.testing.expectEqual(@as(u32, 2), rpc_photos[0]);
+
+    // 3. Apply rich Lua 2.0 widget output (badge + detail + progress + accent + image slot + periodic refresh)
+    inst.runtime_work.definition_digest = entry.digest;
+    inst.runtime_work.mask = entry.lua_mask;
+    const wire = "PULSE-SHELF-RUNTIME-RESULT/1\nisland.badge=相框\nisland.detail=第 1 张\nisland.progress=80\nisland.accent=4FC3F7\nisland.image=1\nisland.refresh=30\n";
+    @memcpy(inst.runtime_work.output[0..wire.len], wire);
+    inst.runtime_work.output_len = wire.len;
+    inst.runtime_epoch = inst.owner_epoch;
+    inst.runtime_revision = inst.tray_view.revision;
+    inst.runtime_ticket = inst.selection;
+    inst.finishRuntime(.completed, true);
+
+    try std.testing.expectEqual(@as(u32, 1), inst.island.lua_active);
+    try std.testing.expectEqual(@as(i32, 80), inst.island.lua_progress);
+    try std.testing.expectEqual(@as(u32, 0x014FC3F7), inst.island.lua_accent);
+    try std.testing.expectEqual(@as(u32, 1), inst.island.lua_img_valid);
+    try std.testing.expectEqual(@as(u32, 64), inst.island.lua_img_w);
+    try std.testing.expectEqual(@as(u32, 1), inst.photo_active_slot);
+    try std.testing.expectEqual(@as(u32, 30), inst.lua_refresh_sec);
+
+    // 4. Clearing photo frame resets image cleanly
+    onSettingsCommand(inst, settings_mod.extra_cmd_first + 13);
+    try std.testing.expectEqual(@as(u32, 0), inst.photo_count);
+    try std.testing.expectEqual(@as(u32, 0), inst.island.lua_img_valid);
 }

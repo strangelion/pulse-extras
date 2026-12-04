@@ -73,6 +73,11 @@ typedef struct {
     uint64_t follow_since_ms;
     HMONITOR follow_monitor;
     WCHAR weather_detail[48];
+    int32_t lua_progress;
+    uint32_t lua_accent;
+    uint32_t lua_img_valid,lua_img_w,lua_img_h,lua_img_reserved;
+    uint64_t lua_img_gen;
+    const uint8_t *lua_img_bgra;
 } Island;
 typedef struct {
     IDropTarget iface;
@@ -385,6 +390,7 @@ static int island_compact_width_dip(const Island *s){
     if(s->visual.widget_timer)base+=56;
     if(s->visual.widget_weather&&s->weather_text[0])base+=68;
     if(s->lua_active&&s->lua_badge[0])base+=64;
+    if(s->lua_active&&s->lua_img_valid)base+=26;
     return base;
 }
 static IslandLayout island_compute_layout(Island *s,HWND w,int width,int height,int q){
@@ -775,6 +781,58 @@ static void island_draw_pill_icon(PulseD2D *d,HDC dc,HWND w,int q,RECT box,int i
         island_text_left(d,dc,label,tb,fg);
     }
 }
+static void island_draw_lua_card(PulseD2D *d,HDC dc,HWND w,int q,const Island *s,RECT box,COLORREF bg,COLORREF theme_accent,COLORREF ink,float alpha,int active,int pressed,int high){
+    if(box.bottom<=box.top||box.right<=box.left)return;
+    COLORREF card_accent=(s->lua_accent&0x01000000u)?RGB((s->lua_accent>>16)&0xFFu,(s->lua_accent>>8)&0xFFu,s->lua_accent&0xFFu):theme_accent;
+    WCHAR ltxt[112]={0};
+    if(s->lua_badge[0]&&s->lua_detail[0])swprintf(ltxt,112,L"%ls · %ls",s->lua_badge,s->lua_detail);
+    else if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,112);
+    else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,112);
+    else if(s->lua_img_valid)lstrcpynW(ltxt,L"灵动相框 · 点击切换/刷新",112);
+    else lstrcpynW(ltxt,L"Lua 拓展挂件 · 点击运行",112);
+    if(high||!d){
+        island_draw_pill(d,dc,w,q,box,ltxt,bg,card_accent,ink,alpha,active,pressed,high);
+        return;
+    }
+    float mix=pressed?.42f:active?.30f:.15f;
+    COLORREF fill=shelf_blend(bg,shelf_blend(bg,card_accent,mix),alpha);
+    island_round(d,dc,box,scaled(w,12)*q,fill,0);
+    if(active||pressed||(s->lua_accent&0x01000000u))island_round(d,dc,box,scaled(w,12)*q,shelf_blend(bg,card_accent,(active||pressed)?.70f:.42f),q);
+    int pad=scaled(w,6)*q;
+    int bh=box.bottom-box.top;
+    int img_s=bh-pad*2;
+    if(img_s>scaled(w,34)*q)img_s=scaled(w,34)*q;
+    if(img_s<scaled(w,16)*q)img_s=scaled(w,16)*q;
+    RECT ib={box.left+pad,(box.top+box.bottom-img_s)/2,box.left+pad+img_s,(box.top+box.bottom+img_s)/2};
+    int drew_photo=0;
+    if(s->lua_img_valid&&s->lua_img_bgra&&s->lua_img_w>0&&s->lua_img_h>0){
+        drew_photo=pulse_d2d_draw_bgra(d,5u,s->lua_img_bgra,(int)s->lua_img_w,(int)s->lua_img_h,s->lua_img_gen,ib,(float)(scaled(w,6)*q),alpha);
+        if(drew_photo)island_round(d,dc,ib,scaled(w,12)*q,shelf_blend(bg,card_accent,.50f),q);
+    }
+    if(!drew_photo){
+        pulse_d2d_icon(d,PULSE_ICON_BOLT,ib,shelf_blend(bg,card_accent,alpha),(float)q*1.45f);
+    }
+    int tx0=ib.right+scaled(w,7)*q,tx1=box.right-pad;
+    if(tx1<=tx0)return;
+    int has_prog=(s->lua_progress>=0&&s->lua_progress<=100);
+    if(has_prog&&bh>=scaled(w,28)*q){
+        int bar_h=scaled(w,4)*q;if(bar_h<2)bar_h=2;
+        int bar_y=box.bottom-pad-bar_h;
+        RECT tb={tx0,box.top+scaled(w,2)*q,tx1,bar_y-scaled(w,2)*q};
+        island_text_left(d,dc,ltxt,tb,shelf_blend(bg,ink,alpha));
+        RECT track={tx0,bar_y,tx1,bar_y+bar_h};
+        island_round(d,dc,track,bar_h,shelf_blend(bg,ink,.18f*alpha),0);
+        int fw=(int)((float)(tx1-tx0)*((float)s->lua_progress/100.0f));
+        if(fw>0){
+            if(fw<bar_h)fw=bar_h;
+            RECT pf={tx0,bar_y,tx0+fw,bar_y+bar_h};
+            island_round(d,dc,pf,bar_h,shelf_blend(bg,card_accent,alpha),0);
+        }
+    }else{
+        RECT tb={tx0,box.top,tx1,box.bottom};
+        island_text_left(d,dc,ltxt,tb,shelf_blend(bg,ink,alpha));
+    }
+}
 static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseLiquid *liquid) {
     rc.right*=q;rc.bottom*=q;
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
@@ -928,6 +986,16 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         const WCHAR *mt=s->media_title[0]?s->media_title:L"正在播放";
         island_text_left(d,dc,mt,tbox,ink);
     }else{
+        if(!show_exp&&!high&&d&&s->lua_active&&s->lua_img_valid&&s->lua_img_bgra&&s->lua_img_w>0&&s->lua_img_h>0){
+            int pad=scaled(w,9)*q;
+            int ps=scaled(w,22)*q;
+            if(ps>top.bottom-top.top-scaled(w,8)*q)ps=top.bottom-top.top-scaled(w,8)*q;
+            int py=(top.top+top.bottom-ps)/2;
+            RECT pb={pad,py,pad+ps,py+ps};
+            if(pulse_d2d_draw_bgra(d,5u,s->lua_img_bgra,(int)s->lua_img_w,(int)s->lua_img_h,s->lua_img_gen,pb,(float)(scaled(w,5)*q),1.0f)){
+                top.left=pb.right+scaled(w,4)*q;
+            }
+        }
         int text_clip=0;
         COLORREF current_ink=ink;
         if(!high&&s->count_track.active){
@@ -1091,11 +1159,7 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
                 else swprintf(text,160,L"已暂存 %u 项",s->shown_count);
                 island_text(d,dc,text,l.item_box,high?ink:shelf_blend(background,s->shown_count?ink:muted,item_a));
                 if(l.has_lua&&rc.bottom>=l.lua_box.bottom){
-                    WCHAR ltxt[96]={0};
-                    if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
-                    else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
-                    else lstrcpynW(ltxt,L"Lua 拓展挂件",96);
-                    island_draw_pill_icon(d,dc,w,q,l.lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,item_a,s->hover_btn==IBTN_LUA||s->focus_part==13,s->press_btn==IBTN_LUA,high);
+                    island_draw_lua_card(d,dc,w,q,s,l.lua_box,background,accent,ink,item_a,s->hover_btn==IBTN_LUA||s->focus_part==13,s->press_btn==IBTN_LUA,high);
                 }
             }
         }else if(l.tab==1){
@@ -1164,11 +1228,7 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
                 island_draw_pill_icon(d,dc,w,q,l.tool_weather_box,PULSE_ICON_CLOUD,wtxt,wtxt,background,accent,ink,ta,s->hover_btn==IBTN_WEATHER,s->press_btn==IBTN_WEATHER,high);
             }
             if(l.has_lua&&rc.bottom>=l.tool_lua_box.bottom){
-                WCHAR ltxt[96]={0};
-                if(s->lua_detail[0])lstrcpynW(ltxt,s->lua_detail,96);
-                else if(s->lua_badge[0])lstrcpynW(ltxt,s->lua_badge,96);
-                else lstrcpynW(ltxt,L"Lua 拓展挂件 · 点击运行",96);
-                island_draw_pill_icon(d,dc,w,q,l.tool_lua_box,PULSE_ICON_BOLT,ltxt,ltxt,background,accent,ink,ta,s->hover_btn==IBTN_LUA,s->press_btn==IBTN_LUA,high);
+                island_draw_lua_card(d,dc,w,q,s,l.tool_lua_box,background,accent,ink,ta,s->hover_btn==IBTN_LUA,s->press_btn==IBTN_LUA,high);
             }
         }
         /* Primary Action Bar (Wheel / Settings / Close) */

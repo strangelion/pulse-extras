@@ -59,13 +59,17 @@ int main(void){
         /* Tab 2: Island & Widgets */
         SendMessageW(s.navigation,LB_SETCURSEL,2,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
-        CHECK(s.group==2&&IsWindowVisible(s.controls[26])&&IsWindowVisible(s.controls[29])&&IsWindowVisible(s.controls[89])&&IsWindowVisible(s.controls[90])&&IsWindowVisible(s.controls[91])&&!IsWindowVisible(s.controls[8]));
+        CHECK(s.group==2&&IsWindowVisible(s.controls[26])&&IsWindowVisible(s.controls[29])&&IsWindowVisible(s.controls[89])&&IsWindowVisible(s.controls[90])&&IsWindowVisible(s.controls[91])&&IsWindowVisible(s.controls[92])&&IsWindowVisible(s.controls[93])&&!IsWindowVisible(s.controls[8]));
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(889,BN_CLICKED),(LPARAM)s.controls[89]);
         CHECK(result==709);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(890,BN_CLICKED),(LPARAM)s.controls[90]);
         CHECK(result==710);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(891,BN_CLICKED),(LPARAM)s.controls[91]);
         CHECK(result==711);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(892,BN_CLICKED),(LPARAM)s.controls[92]);
+        CHECK(result==712);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(893,BN_CLICKED),(LPARAM)s.controls[93]);
+        CHECK(result==713);
         CHECK(SendMessageW(s.controls[26],CB_GETCOUNT,0,0)==10);
         CHECK(SendMessageW(s.controls[29],CB_GETCOUNT,0,0)==24);
         CHECK(SendMessageW(s.controls[27],CB_GETITEMDATA,2,0)==PULSE_MONITOR_FOLLOW_CURSOR);

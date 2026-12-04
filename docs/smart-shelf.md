@@ -350,5 +350,39 @@ Direct2D draws crisp vector icons (`pulse_d2d_icon`); when built with
 (opt-out via `PULSE_SHELF_VULKAN=0`, 80 ms stability warm-up) and shared Vulkan 2D
 batching exposes premultiplied BGRA8 texture upload (`pulse_batch_atlas_pbgra` /
 `pulse_vk_scene_upload_pbgra`) for WIC, Shell thumbnail, and D2D interop alongside
-automatic D3D11/CPU fallback. Installed-host acceptance remains deferred (NOT RUN)
-and tracked in the [final host acceptance record](final-host-acceptance.md).
+automatic D3D11/CPU fallback.
+
+Real-host polish and Lua 2.0 additions:
+- **Liquid Glass & Expand/Collapse stability**: unified `GetTickCount64()` timestamps
+  across `liquid_win32.h` and `shared/render/vulkan/live_win32.c`, checking new-frame
+  submission delay instead of idle-frame age; locked Liquid Glass surface scale (`q=1`)
+  and retained last valid output across transient DXGI/resize waits; suppressed
+  hover-glow repaint bursts under Liquid Glass; drove expand/collapse morph frames
+  via lockstep `UpdateWindow` with continuous `expansion.current` cross-fade, plus
+  outside-click and mouse-leave auto-collapse.
+- **File Shelf Shell drag-out, dynamic Tools tab & weather proxy**: outbound drag
+  normalizes local paths (`/` / `\\?\` / trailing `\`), ignores self-drop while
+  dragging, and binds a real Windows Shell `IShellItem` `BHID_DataObject` (copy-only
+  with `CF_HDROP` fallback); disabled tool rows vanish completely from Tab 2 (and the
+  Tools tab hides when all three tools are off); weather fetching tries explicit user
+  IE/manual proxy before automatic/direct fallback, backs off cleanly on failure
+  without retrying in a loop, and completes host tasks cleanly without triggering
+  host failure popups.
+- **Lua 2.0 (Safe Photo Frame, Rich Widgets & Simplified `.lua` Import)**:
+  - Users pick up to 4 local photos via Pulse's `pickers.open_files` in Settings;
+    the host decodes and scales them safely on a background task to bounded `64×64`
+    PBGRA frames (`photo_job.zig` / `thumb_win32.c`). Sandboxed Lua scripts never
+    see raw file paths or image bytes and only select opaque slots `1..4` via
+    `sdk.island_image(slot)` under the `island.image` capability.
+  - `sdk.island_set(badge, detail [, progress [, accent_hex]])`, `sdk.island_refresh(sec)`
+    (clamped `>= 10s`), `sdk.context()`, and read-only RPC `island.photo_count` /
+    `island.media` power progress bars, custom accents, and periodic refreshes on
+    the Dynamic Island card (plus compact-pill photo thumbnail preview).
+  - `catalog_win32.c` and `catalog.zig` scan both `*.shelf-action` and `*.lua`
+    scripts starting with `-- @pulse-shelf id=user.* title=... perm=...`,
+    auto-binding companion `pulse-shelf-lua.exe` SHA-256 via BCrypt when `worker=`
+    is omitted while preserving AppContainer + Job Object isolation, `lua_risk.zig`
+    pre-import scanning, and explicit user authorization.
+
+Installed-host acceptance remains deferred (NOT RUN) and tracked in the
+[final host acceptance record](final-host-acceptance.md).

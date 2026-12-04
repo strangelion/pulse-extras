@@ -268,7 +268,7 @@ static void layout(Settings *s){
     }
     if(group==2){
         /* Tab 2: Island & Widgets */
-        int rows=8;
+        int rows=9;
         int rh=(avail-(rows-1)*gap)/rows;
         if(rh<20)rh=20;
         int y=top;
@@ -297,6 +297,9 @@ static void layout(Settings *s){
         y+=rh+gap;
         place(s,SETTINGS_CITY,x,y,col2,combo_drop);
         place(s,83,x+col2+gap,y,col2,rh);
+        y+=rh+gap;
+        place(s,92,x,y,col2,rh);
+        place(s,93,x+col2+gap,y,col2,rh);
         return;
     }
     if(group==3){
@@ -832,7 +835,7 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,s->group,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        if(k>=92)continue;
+        if(k>=94)continue;
         if(k>=SETTINGS_EXTRA){
             s->controls[k]=control(w,L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
         }else if(k>=SETTINGS_MANAGER){

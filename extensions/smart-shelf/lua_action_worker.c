@@ -22,6 +22,7 @@
 #define INPUT_MAX (64u*1024u)
 #define MEMORY_MAX (16u*1024u*1024u)
 #define ISLAND_WIDGET_BIT (1u<<23)
+#define ISLAND_IMAGE_BIT (1u<<24)
 #define ISLAND_BADGE_MAX 48u
 #define ISLAND_DETAIL_MAX 96u
 typedef struct {
@@ -30,6 +31,12 @@ typedef struct {
     FILE *reply;
     void *bundle;
     int island_set, island_clear;
+    int island_progress;
+    char island_accent[7];
+    int island_image_set;
+    unsigned island_image_slot;
+    int island_refresh_set;
+    unsigned island_refresh_sec;
     char island_badge[ISLAND_BADGE_MAX+1];
     char island_detail[ISLAND_DETAIL_MAX+1];
 } Budget;
@@ -45,6 +52,9 @@ static int island_text_ok(const char *s,size_t n,size_t limit) {
     if(n>limit)return 0;
     for(size_t i=0;i<n;i++){unsigned char ch=(unsigned char)s[i];if(ch<32||ch==127)return 0;}
     return 1;
+}
+static int hex_digit(unsigned char c) {
+    return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');
 }
 static int sdk_time(lua_State *L) {
     time_t now=time(NULL);
@@ -63,27 +73,82 @@ static int sdk_time(lua_State *L) {
     lua_pushinteger(L,lt.tm_mday);
     return 7;
 }
+static int sdk_context(lua_State *L) {
+    Budget *b=budget_of(L);
+    lua_createtable(L,0,3);
+    lua_pushinteger(L,b->selected);lua_setfield(L,-2,"selected");
+    lua_pushinteger(L,b->tray);lua_setfield(L,-2,"tray");
+    lua_pushinteger(L,b->reply?3:b->runtime?2:1);lua_setfield(L,-2,"version");
+    return 1;
+}
 static int sdk_island_set(lua_State *L) {
     Budget *b=budget_of(L);
     if(!(b->mask&ISLAND_WIDGET_BIT))return luaL_error(L,"island.widget permission required");
     int argc=lua_gettop(L);
-    if(argc<1||argc>2||lua_type(L,1)!=LUA_TSTRING||(argc==2&&lua_type(L,2)!=LUA_TSTRING))
-        return luaL_error(L,"island_set expects (badge [, detail]) strings");
+    if(argc<1||argc>4||lua_type(L,1)!=LUA_TSTRING||(argc>=2&&lua_type(L,2)!=LUA_TSTRING&&lua_type(L,2)!=LUA_TNIL))
+        return luaL_error(L,"island_set expects (badge [, detail [, progress [, accent_hex]]])");
     size_t blen=0,dlen=0;
     const char *badge=lua_tolstring(L,1,&blen);
-    const char *detail=argc==2?lua_tolstring(L,2,&dlen):"";
+    const char *detail=(argc>=2&&lua_type(L,2)==LUA_TSTRING)?lua_tolstring(L,2,&dlen):"";
     if((!blen&&!dlen)||!island_text_ok(badge,blen,ISLAND_BADGE_MAX)||!island_text_ok(detail,dlen,ISLAND_DETAIL_MAX))
         return luaL_error(L,"invalid island widget text");
+    int progress=-1;
+    if(argc>=3&&lua_type(L,3)!=LUA_TNIL){
+        if(!lua_isinteger(L,3))return luaL_error(L,"progress must be integer 0..100");
+        lua_Integer pv=lua_tointeger(L,3);
+        if(pv<0||pv>100)return luaL_error(L,"progress out of range 0..100");
+        progress=(int)pv;
+    }
+    char accent[7]={0};
+    if(argc>=4&&lua_type(L,4)!=LUA_TNIL){
+        if(lua_type(L,4)!=LUA_TSTRING)return luaL_error(L,"accent must be #RRGGBB string");
+        size_t alen=0;const char *as=lua_tolstring(L,4,&alen);
+        if(alen==7&&as[0]=='#'){as++;alen=6;}
+        if(alen!=6)return luaL_error(L,"accent must be #RRGGBB");
+        for(size_t i=0;i<6;i++){
+            if(!hex_digit((unsigned char)as[i]))return luaL_error(L,"accent must be hex");
+            accent[i]=(as[i]>='a'&&as[i]<='f')?(char)(as[i]-'a'+'A'):as[i];
+        }
+        accent[6]=0;
+    }
     memcpy(b->island_badge,badge,blen);b->island_badge[blen]=0;
     memcpy(b->island_detail,detail,dlen);b->island_detail[dlen]=0;
+    b->island_progress=progress;
+    memcpy(b->island_accent,accent,sizeof(accent));
     b->island_set=1;b->island_clear=0;
     lua_pushboolean(L,1);
+    return 1;
+}
+static int sdk_island_image(lua_State *L) {
+    Budget *b=budget_of(L);
+    if(!(b->mask&ISLAND_IMAGE_BIT))return luaL_error(L,"island.image permission required");
+    if(lua_gettop(L)!=1||!lua_isinteger(L,1))return luaL_error(L,"island_image expects integer slot 0..4");
+    lua_Integer slot=lua_tointeger(L,1);
+    if(slot<0||slot>4)return luaL_error(L,"island_image slot must be 0..4");
+    b->island_image_set=1;
+    b->island_image_slot=(unsigned)slot;
+    b->island_clear=0;
+    lua_pushboolean(L,1);
+    return 1;
+}
+static int sdk_island_refresh(lua_State *L) {
+    Budget *b=budget_of(L);
+    if(!(b->mask&ISLAND_WIDGET_BIT))return luaL_error(L,"island.widget permission required");
+    if(lua_gettop(L)!=1||!lua_isinteger(L,1))return luaL_error(L,"island_refresh expects integer seconds (0 or 10..3600)");
+    lua_Integer sec=lua_tointeger(L,1);
+    if(sec<0||sec>3600)return luaL_error(L,"island_refresh seconds out of range");
+    if(sec>0&&sec<10)sec=10;
+    b->island_refresh_set=1;
+    b->island_refresh_sec=(unsigned)sec;
+    b->island_clear=0;
+    lua_pushinteger(L,sec);
     return 1;
 }
 static int sdk_island_clear(lua_State *L) {
     Budget *b=budget_of(L);
     if(!(b->mask&ISLAND_WIDGET_BIT))return luaL_error(L,"island.widget permission required");
-    b->island_badge[0]=0;b->island_detail[0]=0;
+    b->island_badge[0]=0;b->island_detail[0]=0;b->island_progress=-1;b->island_accent[0]=0;
+    b->island_image_set=0;b->island_image_slot=0;b->island_refresh_set=0;b->island_refresh_sec=0;
     b->island_set=0;b->island_clear=1;
     lua_pushboolean(L,1);
     return 1;
@@ -152,7 +217,7 @@ static int plan(lua_State *L) {
 static int runtime_result(lua_State *L,Budget *b) {
     size_t n=0;
     int ids[PLAN_MAX];
-    if(lua_type(L,-1)==LUA_TNIL&&(b->island_set||b->island_clear)) {
+    if(lua_type(L,-1)==LUA_TNIL&&(b->island_set||b->island_clear||b->island_image_set||b->island_refresh_set)) {
         n=0;
     } else {
         if(lua_type(L,-1)!=LUA_TTABLE)return 0;
@@ -178,9 +243,15 @@ static int runtime_result(lua_State *L,Budget *b) {
     fputs("PULSE-SHELF-RUNTIME-RESULT/1\n",stdout);
     for(size_t j=0;j<n;j++)printf("%s\n",steps[ids[j]]);
     if(b->island_clear)fputs("island.clear\n",stdout);
-    else if(b->island_set){
-        if(b->island_badge[0])printf("island.badge=%s\n",b->island_badge);
-        if(b->island_detail[0])printf("island.detail=%s\n",b->island_detail);
+    else {
+        if(b->island_set){
+            if(b->island_badge[0])printf("island.badge=%s\n",b->island_badge);
+            if(b->island_detail[0])printf("island.detail=%s\n",b->island_detail);
+            if(b->island_progress>=0&&b->island_progress<=100)printf("island.progress=%d\n",b->island_progress);
+            if(b->island_accent[0])printf("island.accent=%s\n",b->island_accent);
+        }
+        if(b->island_image_set)printf("island.image=%u\n",b->island_image_slot);
+        if(b->island_refresh_set)printf("island.refresh=%u\n",b->island_refresh_sec);
     }
     return !ferror(stdout);
 }
@@ -198,8 +269,8 @@ static int runtime_header(const unsigned char *src,size_t n,size_t *offset,Budge
     const char magic[]="PULSE-SHELF-RUNTIME/1\n";
     size_t pos=sizeof(magic)-1;
     if(n<=pos||memcmp(src,magic,pos))return 0;
-    /* RPC runtime can carry all SDK 3 capabilities; SDK 2 carries step bits + island.widget. */
-    unsigned allowed_mask=b->reply?((1u<<24)-1u):(((1u<<STEP_COUNT)-1u)|ISLAND_WIDGET_BIT);
+    /* RPC runtime can carry all SDK 3 capabilities; SDK 2 carries step bits + island.widget + island.image. */
+    unsigned allowed_mask=b->reply?((1u<<25)-1u):(((1u<<STEP_COUNT)-1u)|ISLAND_WIDGET_BIT|ISLAND_IMAGE_BIT);
     if(!number_line(src,n,&pos,&b->mask)||!number_line(src,n,&pos,&b->selected)||
        !number_line(src,n,&pos,&b->tray)||!b->mask||(b->mask&~allowed_mask)||((b->mask&(1u<<22))&&!(b->mask&(1u<<21)))||
        b->selected>b->tray||b->tray>256u||pos>=n||n-pos>4096u||memchr(src+pos,0,n-pos))return 0;
@@ -239,7 +310,7 @@ static int action(lua_State *L) {
 }
 static int init(lua_State *L) {
     Budget *b=budget_of(L);
-    if(b->reply)safe_base(L);
+    if(b->runtime)safe_base(L);
     luaL_requiref(L,LUA_MATHLIBNAME,luaopen_math,1);lua_pop(L,1);
     luaL_requiref(L,LUA_STRLIBNAME,luaopen_string,1);
     lua_pushnil(L);lua_setfield(L,-2,"dump");lua_pop(L,1);
@@ -252,7 +323,10 @@ static int init(lua_State *L) {
         lua_pushinteger(L,b->tray);lua_setfield(L,-2,"tray_count");
         lua_pushcfunction(L,plan);lua_setfield(L,-2,"plan");
         lua_pushcfunction(L,sdk_time);lua_setfield(L,-2,"time");
+        lua_pushcfunction(L,sdk_context);lua_setfield(L,-2,"context");
         lua_pushcfunction(L,sdk_island_set);lua_setfield(L,-2,"island_set");
+        lua_pushcfunction(L,sdk_island_image);lua_setfield(L,-2,"island_image");
+        lua_pushcfunction(L,sdk_island_refresh);lua_setfield(L,-2,"island_refresh");
         lua_pushcfunction(L,sdk_island_clear);lua_setfield(L,-2,"island_clear");
         if(b->reply){lua_pushcfunction(L,rpc_call);lua_setfield(L,-2,"call");}
     } else {lua_pushcfunction(L,action);lua_setfield(L,-2,"action");}
@@ -272,7 +346,7 @@ int main(int argc,char **argv) {
     if(!src) return 2;
     size_t n=fread(src,1,INPUT_MAX+1u,stdin);
     if(ferror(stdin)||!n||n>INPUT_MAX) { free(src);fputs("invalid source size\n",stderr);return 2; }
-    Budget budget={0};budget.runtime=(unsigned)runtime;
+    Budget budget={0};budget.runtime=(unsigned)runtime;budget.island_progress=-1;
     if(rpc&&!(budget.reply=reply_stream(argv[2]))){free(src);return 2;}
     size_t offset=0;
     if(runtime&&!runtime_header(src,n,&offset,&budget)){free(src);if(budget.reply)fclose(budget.reply);fputs("invalid runtime request\n",stderr);return 2;}

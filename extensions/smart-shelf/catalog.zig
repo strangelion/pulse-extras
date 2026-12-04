@@ -50,6 +50,7 @@ pub const Entry = struct {
     raw_len: usize = 0,
     lua_mask: u32 = 0,
     lua_rpc: bool = false,
+    lua_worker_auto: bool = false,
     lua_source_offset: usize = 0,
     lua_worker: Digest = @splat(0),
     lua_worker_text: [65]u8 = @splat(0),
@@ -86,10 +87,91 @@ pub const Entry = struct {
     pub fn matches(self: *const Entry, query: []const u8) bool {
         return query.len == 0 or std.mem.indexOf(u8, self.idText(), query) != null or std.mem.indexOf(u8, self.titleText(), query) != null or std.mem.indexOf(u8, self.categoryText(), query) != null;
     }
+
+    fn parseLuaHeaderScript(bytes: []const u8, header: []const u8, source: []const u8) !Entry {
+        const prefix = "-- @pulse-shelf ";
+        if (!std.mem.startsWith(u8, header, prefix)) return error.InvalidManifest;
+        var e: Entry = .{};
+        e.revision = 1;
+        try field(&e.category, "Lua");
+        try field(&e.icon, "none");
+        var has_id = false;
+        var has_title = false;
+        var has_desc = false;
+        var has_perm = false;
+        var has_worker = false;
+        var want_rpc = false;
+
+        var rest = std.mem.trim(u8, header[prefix.len..], " \t");
+        while (rest.len > 0) {
+            const eq = std.mem.indexOfScalar(u8, rest, '=') orelse return error.InvalidManifest;
+            const key = rest[0..eq];
+            var after = rest[eq + 1 ..];
+            var val: []const u8 = "";
+            if (after.len > 0 and after[0] == '"') {
+                after = after[1..];
+                const close = std.mem.indexOfScalar(u8, after, '"') orelse return error.InvalidManifest;
+                val = after[0..close];
+                rest = std.mem.trimStart(u8, after[close + 1 ..], " \t");
+            } else {
+                const sp = std.mem.indexOfAny(u8, after, " \t") orelse after.len;
+                val = after[0..sp];
+                rest = std.mem.trimStart(u8, after[sp..], " \t");
+            }
+            if (std.mem.eql(u8, key, "id")) {
+                if (has_id or !validId(val)) return error.InvalidManifest;
+                try field(&e.id, val);
+                has_id = true;
+            } else if (std.mem.eql(u8, key, "title")) {
+                if (has_title) return error.InvalidManifest;
+                try field(&e.title, val);
+                has_title = true;
+            } else if (std.mem.eql(u8, key, "desc")) {
+                if (has_desc) return error.InvalidManifest;
+                try field(&e.description, val);
+                has_desc = true;
+            } else if (std.mem.eql(u8, key, "cat")) {
+                try field(&e.category, val);
+            } else if (std.mem.eql(u8, key, "perm")) {
+                if (has_perm) return error.InvalidManifest;
+                try field(&e.lua_allowed, val);
+                e.lua_mask = runtime_plan.maskFromText(val) catch return error.InvalidManifest;
+                has_perm = true;
+            } else if (std.mem.eql(u8, key, "worker")) {
+                if (has_worker) return error.InvalidManifest;
+                try field(&e.lua_worker_text, val);
+                e.lua_worker = runtime_plan.parseDigest(val) catch return error.InvalidManifest;
+                has_worker = true;
+            } else if (std.mem.eql(u8, key, "rpc")) {
+                want_rpc = std.mem.eql(u8, val, "1") or std.mem.eql(u8, val, "true");
+            } else return error.InvalidManifest;
+        }
+        if (!has_id or !has_title or !has_perm) return error.InvalidManifest;
+        if (!has_desc) try field(&e.description, e.titleText());
+        if (!has_worker) {
+            e.lua_worker_auto = true;
+            try field(&e.lua_worker_text, "auto");
+        }
+        if (source.len == 0 or source.len > runtime_plan.max_source or !std.unicode.utf8ValidateSlice(source) or std.mem.indexOfScalar(u8, source, 0) != null) return error.InvalidManifest;
+        const needs_rpc = (e.lua_mask & (runtime_plan.runtime_caps & ~(runtime_plan.island_widget | runtime_plan.island_image))) != 0;
+        e.lua_rpc = want_rpc or needs_rpc;
+        e.operation = .lua_runtime;
+        e.argument = .none;
+        e.permission = .lua_plan;
+        e.lua_source_offset = bytes.len - source.len;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &e.digest, .{});
+        @memcpy(e.raw[0..bytes.len], bytes);
+        e.raw_len = bytes.len;
+        return e;
+    }
+
     pub fn parse(bytes: []const u8) !Entry {
         if (bytes.len == 0 or bytes.len > max_record) return error.InvalidManifest;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         const header = try line(&lines);
+        if (std.mem.startsWith(u8, header, "-- @pulse-shelf ")) {
+            return parseLuaHeaderScript(bytes, header, lines.rest());
+        }
         const rpc = std.mem.eql(u8, header, "PULSE-SHELF-LUA/2");
         const runtime = rpc or std.mem.eql(u8, header, "PULSE-SHELF-LUA/1");
         if (!runtime and !std.mem.eql(u8, header, "PULSE-SHELF-CUSTOM/1")) return error.InvalidManifest;
@@ -108,7 +190,7 @@ pub const Entry = struct {
             const allowed = try line(&lines);
             try field(&e.lua_allowed, allowed);
             e.lua_mask = runtime_plan.maskFromText(allowed) catch return error.InvalidManifest;
-            if (!rpc and (e.lua_mask & (runtime_plan.runtime_caps & ~runtime_plan.island_widget)) != 0) return error.InvalidManifest;
+            if (!rpc and (e.lua_mask & (runtime_plan.runtime_caps & ~(runtime_plan.island_widget | runtime_plan.island_image))) != 0) return error.InvalidManifest;
             const worker = try line(&lines);
             try field(&e.lua_worker_text, worker);
             e.lua_worker = runtime_plan.parseDigest(worker) catch return error.InvalidManifest;

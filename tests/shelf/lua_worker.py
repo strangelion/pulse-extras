@@ -55,7 +55,17 @@ runtime(b"\x1bLua")
 runtime(b"return sdk.plan()", selected=3, tray=2)
 runtime(b"return sdk.plan()", mask=64)
 runtime(b"return sdk.plan()", raw=b"PULSE-SHELF-RUNTIME/1\n1\n1\n2\nreturn sdk.plan()\x00")
-print("Lua runtime conditional, permission, ordering, memory and instruction tests passed")
+# Lua 2.0: rich island widget (progress, accent), safe photo slot (island.image), periodic refresh, sdk.context
+iw_mask = (1 << 23) | (1 << 24)
+runtime(b"local c=sdk.context(); assert(c.selected==1 and c.tray==2); "
+        b"sdk.island_set('Focus','Coding',75,'#4fc3f7'); sdk.island_image(2); sdk.island_refresh(5); return sdk.plan()",
+        mask=iw_mask,
+        expected=b"island.badge=Focus\nisland.detail=Coding\nisland.progress=75\nisland.accent=4FC3F7\nisland.image=2\nisland.refresh=10\n")
+runtime(b"sdk.island_image(1)", mask=(1 << 23))  # missing island.image permission
+runtime(b"sdk.island_image(5)", mask=iw_mask)    # out of range slot
+runtime(b"sdk.island_set('A','B',101)", mask=iw_mask)  # out of range progress
+runtime(b"sdk.island_set('A','B',50,'zzzzzz')", mask=iw_mask)  # invalid hex accent
+print("Lua runtime conditional, permission, ordering, memory, island 2.0 and instruction tests passed")
 
 
 # SDK 3 transport on POSIX. Windows runs the corresponding native isolated

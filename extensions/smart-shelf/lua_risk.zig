@@ -20,6 +20,7 @@ pub const Flag = struct {
     pub const loop_token: u32 = 1 << 9;
     pub const external_url_token: u32 = 1 << 10;
     pub const sensitive_token: u32 = 1 << 11;
+    pub const island_image_cap: u32 = 1 << 12;
 };
 
 pub const Report = struct {
@@ -50,6 +51,7 @@ pub const Report = struct {
             .{ .bit = Flag.file_read_cap, .text = "读取授权文件" },
             .{ .bit = Flag.persist_cap, .text = "持久化存储" },
             .{ .bit = Flag.island_cap, .text = "灵动岛挂件写入" },
+            .{ .bit = Flag.island_image_cap, .text = "灵动岛照片/相框展示" },
         };
         for (labels) |item| {
             if (self.flags & item.bit != 0) {
@@ -124,6 +126,10 @@ pub fn scan(source: []const u8, mask: u32, is_lua: bool) Report {
         }
         if (mask & plan.island_widget != 0) {
             report.flags |= Flag.island_cap;
+            medium = true;
+        }
+        if (mask & plan.island_image != 0) {
+            report.flags |= Flag.island_image_cap;
             medium = true;
         }
 

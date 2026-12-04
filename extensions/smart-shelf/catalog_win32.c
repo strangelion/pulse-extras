@@ -32,14 +32,42 @@ static int ordinary_directory(const unsigned char *path,size_t len,WCHAR *wide) 
     }
     return n;
 }
-static int portable_name(const WCHAR *name) {
-    size_t n=wcslen(name),ext=wcslen(L".shelf-action");
-    if(n<=ext||n>64+ext||lstrcmpiW(name+n-ext,L".shelf-action")!=0)return 0;
+static int portable_name_ext(const WCHAR *name,const WCHAR *suffix) {
+    size_t n=wcslen(name),ext=wcslen(suffix);
+    if(n<=ext||n>64+ext||lstrcmpiW(name+n-ext,suffix)!=0)return 0;
     for(size_t j=0;j<n-ext;j++) {
         WCHAR ch=name[j];
         if(!((ch>=L'a'&&ch<=L'z')||(ch>=L'A'&&ch<=L'Z')||(ch>=L'0'&&ch<=L'9')||ch==L'_'||ch==L'-'))return 0;
     }
     return 1;
+}
+static int scan_pattern(WCHAR *wide,int n,const WCHAR *pattern,const WCHAR *suffix,unsigned char *out,size_t cap,size_t *pos,size_t *count) {
+    wide[n]=L'\\';lstrcpyW(wide+n+1,pattern);
+    WIN32_FIND_DATAW found;
+    HANDLE iter=FindFirstFileW(wide,&found);
+    if(iter==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND?1:0;
+    int ok=1;
+    do {
+        if(!portable_name_ext(found.cFileName,suffix)||(found.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||
+           ++(*count)>MAX_DEFS||found.nFileSizeHigh||!found.nFileSizeLow||found.nFileSizeLow>MAX_DEF){ok=0;break;}
+        lstrcpyW(wide+n+1,found.cFileName);
+        HANDLE file=CreateFileW(wide,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+        if(file==INVALID_HANDLE_VALUE){ok=0;break;}
+        BY_HANDLE_FILE_INFORMATION before,after;
+        DWORD got=0;
+        ok=GetFileType(file)==FILE_TYPE_DISK&&GetFileInformationByHandle(file,&before)&&
+            !(before.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&before.nNumberOfLinks==1&&
+            before.nFileSizeHigh==0&&before.nFileSizeLow>0&&before.nFileSizeLow<=MAX_DEF&&(*pos)+before.nFileSizeLow+1<=cap&&
+            ReadFile(file,out+(*pos),before.nFileSizeLow,&got,NULL)&&got==before.nFileSizeLow&&
+            GetFileInformationByHandle(file,&after)&&after.nFileSizeLow==before.nFileSizeLow&&after.nFileSizeHigh==0&&
+            CompareFileTime(&before.ftLastWriteTime,&after.ftLastWriteTime)==0&&memchr(out+(*pos),0,got)==NULL;
+        CloseHandle(file);
+        if(!ok)break;
+        *pos+=got;out[(*pos)++]=0;
+    }while(FindNextFileW(iter,&found));
+    if(ok&&GetLastError()!=ERROR_NO_MORE_FILES)ok=0;
+    FindClose(iter);
+    return ok;
 }
 size_t shelf_catalog_scan(const unsigned char *path,size_t len,unsigned char *out,size_t cap,HANDLE *watch) {
     if(!watch)return 0;
@@ -50,34 +78,11 @@ size_t shelf_catalog_scan(const unsigned char *path,size_t len,unsigned char *ou
     if(!n)return 0;
     HANDLE notify=FindFirstChangeNotificationW(wide,FALSE,FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_ATTRIBUTES);
     if(notify!=INVALID_HANDLE_VALUE)*watch=notify;
-    wide[n]=L'\\';lstrcpyW(wide+n+1,L"*.shelf-action");
-    WIN32_FIND_DATAW found;
-    HANDLE iter=FindFirstFileW(wide,&found);
     out[0]=1;
     size_t pos=1,count=0;
-    if(iter==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND?pos:0;
-    int ok=1;
-    do {
-        if(!portable_name(found.cFileName)||(found.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||
-           ++count>MAX_DEFS||found.nFileSizeHigh||!found.nFileSizeLow||found.nFileSizeLow>MAX_DEF){ok=0;break;}
-        lstrcpyW(wide+n+1,found.cFileName);
-        HANDLE file=CreateFileW(wide,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
-        if(file==INVALID_HANDLE_VALUE){ok=0;break;}
-        BY_HANDLE_FILE_INFORMATION before,after;
-        DWORD got=0;
-        ok=GetFileType(file)==FILE_TYPE_DISK&&GetFileInformationByHandle(file,&before)&&
-            !(before.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&before.nNumberOfLinks==1&&
-            before.nFileSizeHigh==0&&before.nFileSizeLow>0&&before.nFileSizeLow<=MAX_DEF&&pos+before.nFileSizeLow+1<=cap&&
-            ReadFile(file,out+pos,before.nFileSizeLow,&got,NULL)&&got==before.nFileSizeLow&&
-            GetFileInformationByHandle(file,&after)&&after.nFileSizeLow==before.nFileSizeLow&&after.nFileSizeHigh==0&&
-            CompareFileTime(&before.ftLastWriteTime,&after.ftLastWriteTime)==0&&memchr(out+pos,0,got)==NULL;
-        CloseHandle(file);
-        if(!ok)break;
-        pos+=got;out[pos++]=0;
-    }while(FindNextFileW(iter,&found));
-    if(ok&&GetLastError()!=ERROR_NO_MORE_FILES)ok=0;
-    FindClose(iter);
-    return ok?pos:0;
+    if(!scan_pattern(wide,n,L"*.shelf-action",L".shelf-action",out,cap,&pos,&count))return 0;
+    if(!scan_pattern(wide,n,L"*.lua",L".lua",out,cap,&pos,&count))return 0;
+    return pos;
 }
 int shelf_catalog_dirty(HANDLE watch){return watch&&WaitForSingleObject(watch,0)!=WAIT_TIMEOUT;}
 void shelf_catalog_close(HANDLE watch){if(watch)FindCloseChangeNotification(watch);}

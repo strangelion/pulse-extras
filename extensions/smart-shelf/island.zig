@@ -144,6 +144,15 @@ pub const Island = extern struct {
     follow_since_ms: u64 = 0,
     follow_monitor: ?*anyopaque = null,
     weather_detail: [48]u16 = @splat(0),
+    // Lua 2.0: Rich Widget (Progress Bar, Custom Accent, Safe 64x64 Photo Frame Texture)
+    lua_progress: i32 = -1,
+    lua_accent: u32 = 0, // bit 24 = valid, low 24 bits = 0xRRGGBB
+    lua_img_valid: u32 = 0,
+    lua_img_w: u32 = 0,
+    lua_img_h: u32 = 0,
+    lua_img_reserved: u32 = 0,
+    lua_img_gen: u64 = 0,
+    lua_img_bgra: ?[*]const u8 = null,
 
     fn encodeUtf16(dest: []u16, text: []const u8) void {
         @memset(dest, 0);
@@ -194,12 +203,40 @@ pub const Island = extern struct {
     pub fn setLuaWidget(self: *Island, badge: []const u8, detail: []const u8) void {
         encodeUtf16(&self.lua_badge, badge);
         encodeUtf16(&self.lua_detail, detail);
-        self.lua_active = @intFromBool(badge.len > 0 or detail.len > 0);
+        self.lua_active = @intFromBool(badge.len > 0 or detail.len > 0 or self.lua_img_valid != 0);
+    }
+
+    pub fn setLuaStyle(self: *Island, progress: i32, accent_set: bool, accent_rgb: u32) void {
+        self.lua_progress = if (progress >= 0 and progress <= 100) progress else -1;
+        self.lua_accent = if (accent_set) (0x01000000 | (accent_rgb & 0x00FFFFFF)) else 0;
+    }
+
+    pub fn setLuaImage(self: *Island, bgra: ?[*]const u8, w: u32, h: u32, gen: u64) void {
+        if (bgra != null and w > 0 and h > 0) {
+            self.lua_img_bgra = bgra;
+            self.lua_img_w = w;
+            self.lua_img_h = h;
+            self.lua_img_gen = gen;
+            self.lua_img_valid = 1;
+            self.lua_active = 1;
+        } else {
+            self.lua_img_bgra = null;
+            self.lua_img_w = 0;
+            self.lua_img_h = 0;
+            self.lua_img_valid = 0;
+            self.lua_active = @intFromBool(self.lua_badge[0] != 0 or self.lua_detail[0] != 0);
+        }
     }
 
     pub fn clearLuaWidget(self: *Island) void {
         @memset(&self.lua_badge, 0);
         @memset(&self.lua_detail, 0);
+        self.lua_progress = -1;
+        self.lua_accent = 0;
+        self.lua_img_valid = 0;
+        self.lua_img_w = 0;
+        self.lua_img_h = 0;
+        self.lua_img_bgra = null;
         self.lua_active = 0;
     }
 

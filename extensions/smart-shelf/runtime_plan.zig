@@ -36,6 +36,7 @@ pub const badges_register: u32 = 1 << 20;
 pub const vfs_mount: u32 = 1 << 21;
 pub const vfs_write: u32 = 1 << 22;
 pub const island_widget: u32 = 1 << 23;
+pub const island_image: u32 = 1 << 24;
 pub const worker_provider_caps = preview_register | columns_register | badges_register | vfs_mount;
 pub const writable_caps = vfs_write;
 pub const surface_caps = commands_register | ui_panel | ui_settings | ui_statusbar | ui_data | worker_provider_caps | writable_caps;
@@ -43,7 +44,7 @@ pub const file_read: u32 = 1 << 14;
 pub const network_https: u32 = 1 << 15;
 pub const peer_listen: u32 = 1 << 16;
 pub const peer_connect: u32 = 1 << 17;
-pub const runtime_caps = session_caps | storage_persist | surface_caps | file_read | network_https | peer_listen | peer_connect | island_widget;
+pub const runtime_caps = session_caps | storage_persist | surface_caps | file_read | network_https | peer_listen | peer_connect | island_widget | island_image;
 
 pub fn peerChannel(permissions: []const u8, listen: bool) ?[]const u8 {
     var items = std.mem.splitScalar(u8, permissions, ',');
@@ -68,7 +69,7 @@ pub fn maskFromText(s: []const u8) !u32 {
     var it = std.mem.splitScalar(u8, s, ',');
     var mask: u32 = 0;
     while (it.next()) |item| {
-        const flag = if (token(item)) |step| bit(step) else if (std.mem.eql(u8, item, "storage.session")) storage_session else if (std.mem.eql(u8, item, "events.tray")) events_tray else if (std.mem.eql(u8, item, "storage.persist")) storage_persist else if (std.mem.eql(u8, item, "commands.register")) commands_register else if (std.mem.eql(u8, item, "ui.panel")) ui_panel else if (std.mem.eql(u8, item, "ui.settings")) ui_settings else if (std.mem.eql(u8, item, "ui.statusbar")) ui_statusbar else if (std.mem.eql(u8, item, "ui.data")) ui_data else if (std.mem.eql(u8, item, "preview.register")) preview_register else if (std.mem.eql(u8, item, "columns.register")) columns_register else if (std.mem.eql(u8, item, "badges.register")) badges_register else if (std.mem.eql(u8, item, "vfs.write")) vfs_write else if (std.mem.eql(u8, item, "vfs.mount")) vfs_mount else if (std.mem.eql(u8, item, "island.widget")) island_widget else if (std.mem.eql(u8, item, "file.read")) file_read else if (runtime_net.permissionHost(item) != null) network_https else if (runtime_peer.permissionChannel(item, runtime_peer.listen_prefix) != null) peer_listen else if (runtime_peer.permissionChannel(item, runtime_peer.connect_prefix) != null) peer_connect else return error.InvalidPlan;
+        const flag = if (token(item)) |step| bit(step) else if (std.mem.eql(u8, item, "storage.session")) storage_session else if (std.mem.eql(u8, item, "events.tray")) events_tray else if (std.mem.eql(u8, item, "storage.persist")) storage_persist else if (std.mem.eql(u8, item, "commands.register")) commands_register else if (std.mem.eql(u8, item, "ui.panel")) ui_panel else if (std.mem.eql(u8, item, "ui.settings")) ui_settings else if (std.mem.eql(u8, item, "ui.statusbar")) ui_statusbar else if (std.mem.eql(u8, item, "ui.data")) ui_data else if (std.mem.eql(u8, item, "preview.register")) preview_register else if (std.mem.eql(u8, item, "columns.register")) columns_register else if (std.mem.eql(u8, item, "badges.register")) badges_register else if (std.mem.eql(u8, item, "vfs.write")) vfs_write else if (std.mem.eql(u8, item, "vfs.mount")) vfs_mount else if (std.mem.eql(u8, item, "island.widget")) island_widget else if (std.mem.eql(u8, item, "island.image")) island_image else if (std.mem.eql(u8, item, "file.read")) file_read else if (runtime_net.permissionHost(item) != null) network_https else if (runtime_peer.permissionChannel(item, runtime_peer.listen_prefix) != null) peer_listen else if (runtime_peer.permissionChannel(item, runtime_peer.connect_prefix) != null) peer_connect else return error.InvalidPlan;
         if (mask & flag != 0) return error.InvalidPlan;
         mask |= flag;
     }
@@ -94,6 +95,14 @@ fn validText(s: []const u8, max_len: usize) bool {
     }
     return true;
 }
+fn parseHexRgb(s: []const u8) ?u32 {
+    if (s.len != 6) return null;
+    for (s) |ch| {
+        if (!((ch >= '0' and ch <= '9') or (ch >= 'A' and ch <= 'F') or (ch >= 'a' and ch <= 'f'))) return null;
+    }
+    const rgb = std.fmt.parseInt(u32, s, 16) catch return null;
+    return rgb & 0x00FFFFFF;
+}
 pub const Plan = struct {
     steps: [max_steps]Step = undefined,
     len: usize = 0,
@@ -103,6 +112,13 @@ pub const Plan = struct {
     island_badge_len: usize = 0,
     island_detail: [max_island_detail]u8 = @splat(0),
     island_detail_len: usize = 0,
+    island_progress: i32 = -1,
+    island_accent_set: bool = false,
+    island_accent: u32 = 0,
+    island_image_set: bool = false,
+    island_image_slot: u32 = 0,
+    island_refresh_set: bool = false,
+    island_refresh_sec: u32 = 0,
 
     pub fn islandBadge(self: *const Plan) []const u8 {
         return self.island_badge[0..self.island_badge_len];
@@ -125,7 +141,7 @@ pub const Plan = struct {
                 return p;
             }
             if (std.mem.eql(u8, line, "island.clear")) {
-                if ((mask & island_widget) == 0 or p.island_clear or p.island_set) return error.InvalidPlan;
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_set or p.island_image_set or p.island_refresh_set) return error.InvalidPlan;
                 p.island_clear = true;
                 continue;
             }
@@ -143,6 +159,41 @@ pub const Plan = struct {
                 @memcpy(p.island_detail[0..value.len], value);
                 p.island_detail_len = value.len;
                 p.island_set = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "island.progress=")) {
+                const value = line["island.progress=".len..];
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_progress >= 0) return error.InvalidPlan;
+                const pv = std.fmt.parseInt(i32, value, 10) catch return error.InvalidPlan;
+                if (pv < 0 or pv > 100) return error.InvalidPlan;
+                p.island_progress = pv;
+                p.island_set = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "island.accent=")) {
+                const value = line["island.accent=".len..];
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_accent_set) return error.InvalidPlan;
+                p.island_accent = parseHexRgb(value) orelse return error.InvalidPlan;
+                p.island_accent_set = true;
+                p.island_set = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "island.image=")) {
+                const value = line["island.image=".len..];
+                if ((mask & island_image) == 0 or p.island_clear or p.island_image_set) return error.InvalidPlan;
+                const slot = std.fmt.parseInt(u32, value, 10) catch return error.InvalidPlan;
+                if (slot > 4) return error.InvalidPlan;
+                p.island_image_slot = slot;
+                p.island_image_set = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "island.refresh=")) {
+                const value = line["island.refresh=".len..];
+                if ((mask & island_widget) == 0 or p.island_clear or p.island_refresh_set) return error.InvalidPlan;
+                const sec = std.fmt.parseInt(u32, value, 10) catch return error.InvalidPlan;
+                if (sec != 0 and (sec < 10 or sec > 3600)) return error.InvalidPlan;
+                p.island_refresh_sec = sec;
+                p.island_refresh_set = true;
                 continue;
             }
             const step = token(line) orelse return error.InvalidPlan;
@@ -180,7 +231,7 @@ test "session permission bits never become plan steps" {
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "storage.session\n", mask));
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "copy.path\n", mask));
     try std.testing.expectError(error.InvalidPlan, maskFromText("events.tray,events.tray"));
-    try std.testing.expect(!validMask(16777216));
+    try std.testing.expect(!validMask(1 << 25));
     try std.testing.expectEqual(peer_listen | peer_connect, try maskFromText("peer.listen.shelf,peer.connect.share"));
     try std.testing.expectError(error.InvalidPlan, maskFromText("peer.listen.shelf,peer.listen.other"));
     try std.testing.expectError(error.InvalidPlan, maskFromText("peer.connect.../x"));
@@ -196,14 +247,22 @@ test "session permission bits never become plan steps" {
     try std.testing.expectEqual(vfs_mount | vfs_write, try maskFromText("vfs.mount,vfs.write"));
     try std.testing.expectEqual(storage_persist, try maskFromText("storage.persist"));
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "storage.persist\n", storage_persist));
-    const iw = try maskFromText("island.widget");
-    try std.testing.expectEqual(island_widget, iw);
-    const decoded = try Plan.decode(header ++ "island.badge=专注中\nisland.detail=距离休息 12 分钟\n", iw);
+    const iw = try maskFromText("island.widget,island.image");
+    try std.testing.expectEqual(island_widget | island_image, iw);
+    const decoded = try Plan.decode(header ++ "island.badge=专注中\nisland.detail=距离休息 12 分钟\nisland.progress=75\nisland.accent=4FC3F7\nisland.image=2\nisland.refresh=60\n", iw);
     try std.testing.expect(decoded.island_set and !decoded.island_clear);
     try std.testing.expectEqualStrings("专注中", decoded.islandBadge());
     try std.testing.expectEqualStrings("距离休息 12 分钟", decoded.islandDetail());
+    try std.testing.expectEqual(@as(i32, 75), decoded.island_progress);
+    try std.testing.expect(decoded.island_accent_set and decoded.island_accent == 0x4FC3F7);
+    try std.testing.expect(decoded.island_image_set and decoded.island_image_slot == 2);
+    try std.testing.expect(decoded.island_refresh_set and decoded.island_refresh_sec == 60);
     const cleared = try Plan.decode(header ++ "island.clear\n", iw);
     try std.testing.expect(cleared.island_clear and !cleared.island_set);
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.badge=NoGrant\n", mask));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.image=1\n", island_widget));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.image=5\n", iw));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.progress=101\n", iw));
+    try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.refresh=5\n", iw));
     try std.testing.expectError(error.InvalidPlan, Plan.decode(header ++ "island.badge=Bad\x07Text\n", iw));
 }

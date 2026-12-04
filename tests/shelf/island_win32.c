@@ -63,6 +63,11 @@ typedef struct {
     uint64_t follow_since_ms;
     HMONITOR follow_monitor;
     WCHAR weather_detail[48];
+    int32_t lua_progress;
+    uint32_t lua_accent;
+    uint32_t lua_img_valid,lua_img_w,lua_img_h,lua_img_reserved;
+    uint64_t lua_img_gen;
+    const uint8_t *lua_img_bgra;
 } Island;
 int shelf_island_open(Island *);
 int shelf_island_close(Island *);
