@@ -202,7 +202,7 @@ def prepare_windows_hg():
     subprocess.run([sys.executable, "-m", "pip", "install",
                     "--disable-pip-version-check", "--only-binary=:all:",
                     "--target", str(private / "Lib" / "site-packages"),
-                    "mercurial==7.2.4"], check=True, timeout=180)
+                    "mercurial==7.2.6"], check=True, timeout=180)
     with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as out:
         out.write(str(install) + "\n")
     return str(install / "hg.exe")
