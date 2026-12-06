@@ -123,8 +123,8 @@ class ReleaseSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(release, "run") as run:
             prefix = Path(temp)
             release.build_shelf(prefix, ["-Doptimize=ReleaseSafe", "--prefix", str(prefix)])
-            self.assertEqual(run.call_args_list[0].args[:4],
-                             ("zig", "build", "smart-shelf-dev", "-Dtarget=x86_64-windows-gnu"))
+            self.assertEqual(run.call_args_list[0].args[:5],
+                             ("zig", "build", "smart-shelf-dev", "-Dtarget=x86_64-windows-gnu", "-Dshelf-vulkan=true"))
             self.assertEqual(run.call_args_list[1].args[1], "extensions/smart-shelf/build_lua.py")
             self.assertEqual(run.call_args_list[2].args[1], "tests/shelf/lua_worker.py")
 

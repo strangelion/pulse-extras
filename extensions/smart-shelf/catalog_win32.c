@@ -1,6 +1,7 @@
 /* Read-only local action catalog. Notifications are hints, not authorization. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <wchar.h>
@@ -76,16 +77,119 @@ size_t shelf_catalog_scan(const unsigned char *path,size_t len,unsigned char *ou
     WCHAR wide[2048]={0};
     int n=ordinary_directory(path,len,wide);
     if(!n)return 0;
-    HANDLE notify=FindFirstChangeNotificationW(wide,FALSE,FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_ATTRIBUTES);
-    if(notify!=INVALID_HANDLE_VALUE)*watch=notify;
     out[0]=1;
     size_t pos=1,count=0;
     if(!scan_pattern(wide,n,L"*.shelf-action",L".shelf-action",out,cap,&pos,&count))return 0;
     if(!scan_pattern(wide,n,L"*.lua",L".lua",out,cap,&pos,&count))return 0;
+    wide[n]=0;
+    /* Create change notification AFTER scanning and omit FILE_NOTIFY_CHANGE_ATTRIBUTES
+     * so reading directory entries or NTFS metadata updates never trigger an infinite loop. */
+    HANDLE notify=FindFirstChangeNotificationW(wide,FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_SIZE);
+    if(notify!=INVALID_HANDLE_VALUE)*watch=notify;
     return pos;
 }
-int shelf_catalog_dirty(HANDLE watch){return watch&&WaitForSingleObject(watch,0)!=WAIT_TIMEOUT;}
+int shelf_catalog_dirty(HANDLE watch){return watch&&WaitForSingleObject(watch,0)==WAIT_OBJECT_0;}
 void shelf_catalog_close(HANDLE watch){if(watch)FindCloseChangeNotification(watch);}
+size_t shelf_catalog_private_dir(unsigned char *out,size_t cap) {
+    if(!out||cap<32)return 0;
+    WCHAR wide[512]={0};
+    DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",wide,420);
+    if(n<3||n>=420||wide[1]!=L':'||wide[2]!=L'\\')return 0;
+    while(n>3&&wide[n-1]==L'\\')wide[--n]=0;
+    static const WCHAR *const parts[]={L"\\PulseExtras",L"\\SmartShelf",L"\\scripts"};
+    for(unsigned i=0;i<3;i++) {
+        size_t add=wcslen(parts[i]);
+        if(n+add>=480)return 0;
+        lstrcpyW(wide+n,parts[i]);
+        n+=(DWORD)add;
+        if(!CreateDirectoryW(wide,NULL)&&GetLastError()!=ERROR_ALREADY_EXISTS)return 0;
+    }
+    int utf8_len=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,(int)n,(char *)out,(int)(cap-1),NULL,NULL);
+    if(utf8_len<=0)return 0;
+    out[utf8_len]=0;
+    WCHAR verify[2048]={0};
+    return ordinary_directory(out,(size_t)utf8_len,verify)?(size_t)utf8_len:0;
+}
+int shelf_catalog_open_dir(const unsigned char *path,size_t len) {
+    WCHAR wide[2048]={0};
+    if(!ordinary_directory(path,len,wide))return 0;
+    HINSTANCE res=ShellExecuteW(NULL,L"open",wide,NULL,NULL,SW_SHOWNORMAL);
+    return (INT_PTR)res>32?1:0;
+}
+typedef struct {
+    WCHAR dir_wide[2048];
+    WCHAR src_wide[2048];
+    WCHAR dst_wide[2048];
+    unsigned char data[MAX_DEF];
+} CatalogImportScratch;
+int shelf_catalog_import_file(const unsigned char *src_utf8,size_t src_len,
+                              const unsigned char *dir_utf8,size_t dir_len,
+                              unsigned char *name_out,size_t name_cap) {
+    if(!src_utf8||!src_len||src_len>2048||!dir_utf8||!dir_len)return 0;
+    for(size_t j=0;j<src_len;j++)if(!src_utf8[j])return 0;
+    CatalogImportScratch *sc=(CatalogImportScratch *)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*sc));
+    if(!sc)return 0;
+    int ok=0;
+    int dn=ordinary_directory(dir_utf8,dir_len,sc->dir_wide);
+    if(!dn)goto done;
+    int sn=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)src_utf8,(int)src_len,sc->src_wide,2047);
+    if(sn<4||sn>=2047||sc->src_wide[1]!=L':'||sc->src_wide[2]!=L'\\')goto done;
+    sc->src_wide[sn]=0;
+    /* Find leaf filename and validate extension (.lua or .shelf-action) */
+    const WCHAR *leaf=wcsrchr(sc->src_wide,L'\\');
+    if(!leaf||!leaf[1])goto done;
+    ++leaf;
+    size_t leaf_len=wcslen(leaf);
+    const WCHAR *ext=NULL;
+    size_t ext_len=0;
+    if(leaf_len>4&&lstrcmpiW(leaf+leaf_len-4,L".lua")==0){ext=L".lua";ext_len=4;}
+    else if(leaf_len>13&&lstrcmpiW(leaf+leaf_len-13,L".shelf-action")==0){ext=L".shelf-action";ext_len=13;}
+    else goto done;
+    /* Sanitize stem into portable ASCII [A-Za-z0-9_-] (<= 56 chars) */
+    WCHAR clean[80]={0};
+    size_t stem_src=leaf_len-ext_len,ci=0;
+    for(size_t j=0;j<stem_src&&ci<56;j++){
+        WCHAR ch=leaf[j];
+        if((ch>=L'a'&&ch<=L'z')||(ch>=L'A'&&ch<=L'Z')||(ch>=L'0'&&ch<=L'9')||ch==L'_'||ch==L'-')clean[ci++]=ch;
+        else if(ci==0||clean[ci-1]!=L'_')clean[ci++]=L'_';
+    }
+    while(ci>0&&clean[ci-1]==L'_')--ci;
+    if(ci==0){lstrcpyW(clean,L"script");ci=6;}
+    lstrcpyW(clean+ci,ext);
+    if(!portable_name_ext(clean,ext))goto done;
+    /* Open and validate source file (ordinary disk file, no reparse, <= 4096 bytes, no NUL) */
+    HANDLE in=CreateFileW(sc->src_wide,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if(in==INVALID_HANDLE_VALUE)goto done;
+    BY_HANDLE_FILE_INFORMATION info={0};
+    DWORD got=0;
+    int read_ok=GetFileType(in)==FILE_TYPE_DISK&&GetFileInformationByHandle(in,&info)&&
+        !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
+        info.nNumberOfLinks==1&&info.nFileSizeHigh==0&&info.nFileSizeLow>0&&info.nFileSizeLow<=MAX_DEF&&
+        ReadFile(in,sc->data,info.nFileSizeLow,&got,NULL)&&got==info.nFileSizeLow&&
+        memchr(sc->data,0,got)==NULL;
+    CloseHandle(in);
+    if(!read_ok)goto done;
+    /* Build destination path and refuse reparse targets */
+    if((size_t)dn+1+wcslen(clean)>=2040)goto done;
+    lstrcpyW(sc->dst_wide,sc->dir_wide);
+    sc->dst_wide[dn]=L'\\';
+    lstrcpyW(sc->dst_wide+dn+1,clean);
+    DWORD existing=GetFileAttributesW(sc->dst_wide);
+    if(existing!=INVALID_FILE_ATTRIBUTES&&(existing&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))goto done;
+    HANDLE out=CreateFileW(sc->dst_wide,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if(out==INVALID_HANDLE_VALUE)goto done;
+    DWORD written=0;
+    ok=WriteFile(out,sc->data,got,&written,NULL)&&written==got;
+    CloseHandle(out);
+    if(ok&&name_out&&name_cap>1){
+        int nlen=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,clean,-1,(char *)name_out,(int)name_cap,NULL,NULL);
+        if(nlen<=0)name_out[0]=0;
+    }
+done:
+    HeapFree(GetProcessHeap(),0,sc);
+    return ok;
+}
 size_t shelf_catalog_prefs(unsigned char *bytes,size_t len,int write_value) {
     if(!bytes||!len||len>4096)return 0;
     if(write_value) {

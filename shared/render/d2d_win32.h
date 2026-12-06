@@ -248,6 +248,14 @@ static inline void pulse_d2d_round(PulseD2D *d,RECT box,float radius,COLORREF co
     if(stroke>0)ID2D1RenderTarget_DrawRoundedRectangle(d->target,&rect,brush,stroke,NULL);
     else ID2D1RenderTarget_FillRoundedRectangle(d->target,&rect,brush);
 }
+static inline void pulse_d2d_round_alpha(PulseD2D *d,RECT box,float radius,COLORREF color,float alpha,float stroke) {
+    if(box.right<=box.left||box.bottom<=box.top||alpha<=0.0f)return;
+    D2D1_COLOR_F value=pulse_d2d_color(color);value.a=alpha>1.0f?1.0f:alpha;
+    ID2D1SolidColorBrush_SetColor(d->brush,&value);
+    D2D1_ROUNDED_RECT rect={pulse_d2d_rect(box),radius,radius};
+    if(stroke>0)ID2D1RenderTarget_DrawRoundedRectangle(d->target,&rect,(ID2D1Brush *)d->brush,stroke,NULL);
+    else ID2D1RenderTarget_FillRoundedRectangle(d->target,&rect,(ID2D1Brush *)d->brush);
+}
 static inline void pulse_d2d_text(PulseD2D *d,const WCHAR *text,RECT box,COLORREF color) {
     if(box.right<=box.left||box.bottom<=box.top)return;
     D2D1_RECT_F rect=pulse_d2d_rect(box);

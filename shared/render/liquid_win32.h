@@ -17,6 +17,7 @@
 #define PULSE_LIQUID_PROP L"PulseExtras.Render.LiquidConsent.v1"
 #define PULSE_LIQUID_ERROR_PROP L"PulseExtras.Render.LiquidError.v1"
 #define PULSE_LIQUID_MASK_PROP L"PulseExtras.Render.LiquidMasked.v1"
+#define PULSE_LIQUID_NO_VK_PROP L"PulseExtras.Render.LiquidNoVulkan.v1"
 
 static inline void pulse_liquid_note_mask(HWND w,int masked) {
     if(masked){
@@ -449,10 +450,11 @@ static inline int pulse_liquid_prepare(PulseLiquid *l,HWND w,ID3D11Device *devic
     l->ready=0;
 #ifdef PULSE_ENABLE_VULKAN
     if(!l->vk_checked){l->vk_checked=1;l->vk_disabled=!pulse_vk_live_requested();}
+    int vk_suppressed=(GetPropW(w,PULSE_LIQUID_NO_VK_PROP)!=NULL);
     /* The D3D cache can only be reused if D3D rendered its pixels. */
     unchanged=unchanged&&!l->vk_ready;
     l->vk_ready=0;
-    if(!l->vk_disabled&&!l->masked_input){
+    if(!l->vk_disabled&&!vk_suppressed&&!l->masked_input){
         if(l->vk_sw!=cw||l->vk_sh!=ch||l->vk_w!=(UINT)width||l->vk_h!=(UINT)height){
             /* Keep the Vulkan device open; recycle only its session once geometry settles. */
             l->vk_stable_since=now;l->vk_ready=0;

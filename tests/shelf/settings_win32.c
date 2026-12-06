@@ -8,7 +8,7 @@ typedef void (*SettingsCallback)(void *,uint32_t);
 typedef struct {
     HWND window;void *user;SettingsCallback callback;
     HWND navigation,heading,status;HFONT font;
-    HWND controls[96];uint32_t group,closing,liquid_allowed;
+    HWND controls[98];uint32_t group,closing,liquid_allowed;
     uint32_t recording_shortcut,hotkey_registered;
     ShelfVisual cached_visual;
 } Settings;
@@ -16,6 +16,8 @@ int shelf_settings_open(Settings *);
 int shelf_settings_close(Settings *);
 void shelf_settings_label(Settings *,uint32_t,const unsigned char *,size_t,int);
 void shelf_settings_appearance(Settings *,const ShelfVisual *,uint32_t,uint32_t,uint32_t);
+void shelf_settings_reset_actions(Settings *);
+void shelf_settings_add_action(Settings *,uint32_t,const unsigned char *,size_t,int);
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static void called(void *user,uint32_t index){*(uint32_t *)user=index;}
 int main(void){
@@ -95,12 +97,18 @@ int main(void){
         SendMessageW(s.controls[29],CB_SETCURSEL,17,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(829,CBN_SELCHANGE),(LPARAM)s.controls[29]);
         CHECK(result==657);
-        /* Tab 3: Unified Appearance, Materials & Optics */
+        /* Tab 3: Unified Appearance, Materials, Renderer & Optics */
         SendMessageW(s.navigation,LB_SETCURSEL,3,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
-        CHECK(s.group==3&&IsWindowVisible(s.controls[75])&&IsWindowVisible(s.controls[79])&&IsWindowVisible(s.controls[42]));
-        v.render_quality=4;v.island_style=7;shelf_settings_appearance(&s,&v,0,6,10);
+        CHECK(s.group==3&&IsWindowVisible(s.controls[75])&&IsWindowVisible(s.controls[79])&&IsWindowVisible(s.controls[42])&&IsWindowVisible(s.controls[95]));
+        CHECK(SendMessageW(s.controls[95],CB_GETCOUNT,0,0)==3);
+        v.render_quality=4;v.island_style=7;v.render_backend=1;shelf_settings_appearance(&s,&v,0,6,10);
         CHECK(SendMessageW(s.controls[40],CB_GETCURSEL,0,0)==4);
+        CHECK(SendMessageW(s.controls[95],CB_GETCURSEL,0,0)==1);
+        SendMessageW(s.controls[95],CB_SETCURSEL,2,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(895,CBN_SELCHANGE),(LPARAM)s.controls[95]);
+        CHECK(result==552);
+        v.render_backend=0;
         CHECK(!IsWindowEnabled(s.controls[41])&&!IsWindowEnabled(s.controls[42])&&!IsWindowEnabled(s.controls[50]));
         SendMessageW(s.controls[40],CB_SETCURSEL,3,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(840,CBN_SELCHANGE),(LPARAM)s.controls[40]);
@@ -119,10 +127,22 @@ int main(void){
         SendMessageW(s.controls[50],CB_SETCURSEL,1,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(850,CBN_SELCHANGE),(LPARAM)s.controls[50]);
         CHECK(result==581);
-        /* Tab 4: Unified Actions & Profiles */
+        /* Tab 4: Unified Actions, Clickable ListBox, Import/Open-Dir & Profiles */
         SendMessageW(s.navigation,LB_SETCURSEL,4,0);
         SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(700,LBN_SELCHANGE),(LPARAM)s.navigation);
-        CHECK(s.group==4&&IsWindowVisible(s.controls[64])&&IsWindowVisible(s.controls[69])&&IsWindowVisible(s.controls[19]));
+        CHECK(s.group==4&&IsWindowVisible(s.controls[64])&&IsWindowVisible(s.controls[69])&&IsWindowVisible(s.controls[19])&&IsWindowVisible(s.controls[94])&&IsWindowVisible(s.controls[96])&&IsWindowVisible(s.controls[97]));
+        shelf_settings_reset_actions(&s);
+        const unsigned char a0[]="Demo Action A";
+        const unsigned char a1[]="Demo Action B";
+        shelf_settings_add_action(&s,0,a0,sizeof(a0)-1,1);
+        shelf_settings_add_action(&s,1,a1,sizeof(a1)-1,0);
+        SendMessageW(s.controls[94],LB_SETCURSEL,1,0);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(894,LBN_SELCHANGE),(LPARAM)s.controls[94]);
+        CHECK(result==9501);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(896,BN_CLICKED),(LPARAM)s.controls[96]);
+        CHECK(result==714);
+        SendMessageW(s.window,WM_COMMAND,MAKEWPARAM(897,BN_CLICKED),(LPARAM)s.controls[97]);
+        CHECK(result==715);
         /* Owned DPI-scaled Segoe UI font is cleanly destroyed on close (zero GDI leaks) */
         CHECK(!s.font||GetObjectType(s.font)==OBJ_FONT);
         CHECK(shelf_settings_close(&s)&&!s.window&&!s.callback&&!s.font);

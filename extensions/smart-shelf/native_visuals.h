@@ -12,6 +12,7 @@
 #include "../../shared/render/gpu_win32.h"
 #include "../../shared/render/window_win32.h"
 #include "../../shared/render/backdrop_win32.h"
+#include "../../shared/render/host_backdrop_win32.h"
 #include "../../shared/render/motion.h"
 #define shelf_motion_enabled pulse_window_motion_enabled
 #define shelf_frame_interval pulse_window_frame_interval
@@ -33,8 +34,8 @@ typedef PulseMotionTrack ShelfTrack;
 #define shelf_spring_glow pulse_motion_spring_glow
 #define shelf_retarget_mode pulse_motion_retarget_mode
 #define shelf_retarget pulse_motion_retarget
-typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh,widget_clock,widget_media,widget_weather,weather_city,hide_fullscreen,auto_save,hover_expand,widget_timer,auto_hide; } ShelfVisual;
-_Static_assert(sizeof(ShelfVisual)==140,"visual ABI");
+typedef struct { uint32_t motion,theme,opacity,trigger,icons,hotkey_key,hotkey_mods,effect,confirm,dwell_ms,gesture_dip,island_position,island_monitor,island_x,island_y,island_palette,island_style,island_width,island_height,island_radius,render_quality,lens_refraction,lens_blur,lens_dispersion,lens_highlight,lens_refresh,widget_clock,widget_media,widget_weather,weather_city,hide_fullscreen,auto_save,hover_expand,widget_timer,auto_hide,render_backend; } ShelfVisual;
+_Static_assert(sizeof(ShelfVisual)==144,"visual ABI");
 static inline uint32_t shelf_duration(ShelfVisual v,uint32_t base) {
     return v.motion==2?base*65u/100u:v.motion==3?base*3u/2u:base;
 }

@@ -67,12 +67,12 @@ jobs:
 
   companion-shaders:
     needs: plan
-    if: contains(needs.plan.outputs.plan, '"product":"companion"')
+    if: contains(needs.plan.outputs.plan, '"product":"companion"') || contains(needs.plan.outputs.plan, '"product":"smart-shelf"')
     uses: ./.github/workflows/vulkan-shaders.yml
 
   package:
     needs: [plan, regression, companion-shaders]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.regression.result == 'success' && (needs.companion-shaders.result == 'success' || (needs.companion-shaders.result == 'skipped' && !contains(needs.plan.outputs.plan, '"product":"companion"'))) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.regression.result == 'success' && (needs.companion-shaders.result == 'success' || (needs.companion-shaders.result == 'skipped' && !contains(needs.plan.outputs.plan, '"product":"companion"') && !contains(needs.plan.outputs.plan, '"product":"smart-shelf"'))) }}
     env:
       RELEASE_PLAN: ${{ needs.plan.outputs.plan }}
     runs-on: windows-latest
@@ -114,16 +114,16 @@ jobs:
           rustup show active-toolchain
           rustc --version
           rustup target add x86_64-pc-windows-msvc
-      - name: Checkout pinned Vulkan headers for Companion
-        if: contains(needs.plan.outputs.plan, '"product":"companion"')
+      - name: Checkout pinned Vulkan headers for Vulkan-enabled products
+        if: contains(needs.plan.outputs.plan, '"product":"companion"') || contains(needs.plan.outputs.plan, '"product":"smart-shelf"')
         uses: actions/checkout@v6
         with:
           repository: KhronosGroup/Vulkan-Headers
           ref: b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2
           path: zig-out/vulkan-headers
           persist-credentials: false
-      - name: Download validated Companion shader
-        if: contains(needs.plan.outputs.plan, '"product":"companion"')
+      - name: Download validated Vulkan shaders
+        if: contains(needs.plan.outputs.plan, '"product":"companion"') || contains(needs.plan.outputs.plan, '"product":"smart-shelf"')
         uses: actions/download-artifact@v4
         with:
           name: validated-vulkan-lens
@@ -131,6 +131,9 @@ jobs:
       - name: Embed validated Companion shader
         if: contains(needs.plan.outputs.plan, '"product":"companion"')
         run: python scripts/embed_vulkan_shader.py zig-out/vulkan/batch2d.spv zig-out/vulkan/generated/pulse_batch_spv.h
+      - name: Embed validated Smart Shelf Vulkan lens shader
+        if: contains(needs.plan.outputs.plan, '"product":"smart-shelf"')
+        run: python scripts/embed_vulkan_shader.py zig-out/vulkan/lens.spv zig-out/vulkan/generated/pulse_lens_spv.h
       - name: Build and verify selected packages
         run: python scripts/release_workflow.py build
       - name: Preserve official packaging diagnostics

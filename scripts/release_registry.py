@@ -37,7 +37,7 @@ SHELF_MEMBERS = SHELF_BINARIES + SHELF_DOCS
 _PROFILES = {
     "native": _NATIVE_BUILD,
     "smart-shelf": (
-        "zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe",
+        "zig build smart-shelf-dev -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe -Dshelf-vulkan=true",
         "python extensions/smart-shelf/build_lua.py --out <artifacts>/pulse-shelf-lua.exe",
     ),
     "share": (

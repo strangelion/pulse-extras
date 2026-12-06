@@ -1,11 +1,13 @@
 //! One explicitly opened native settings HWND; no separate profile or task owner.
 const builtin = @import("builtin");
 
-pub const control_count: u32 = 96;
+pub const control_count: u32 = 98;
 pub const manager_first: u32 = 51;
 pub const status_index: u32 = control_count;
 pub const close_request: u32 = 9000;
 pub const binding_first: u32 = 9100;
+pub const action_select_first: u32 = 9500;
+pub const drop_files: u32 = 9600;
 pub const refresh_first: u32 = 580;
 pub const inner_count_first: u32 = 600;
 pub const outer_count_first: u32 = 620;
@@ -16,6 +18,7 @@ pub const optics_first: u32 = 7000;
 pub const optics_stride: u32 = 256;
 pub const liquid_toggle: u32 = 560;
 pub const quality_first: u32 = 540;
+pub const renderer_first: u32 = 550;
 pub const monitor_first: u32 = 200;
 pub const palette_first: u32 = 500;
 pub const style_first: u32 = 520;
@@ -63,6 +66,19 @@ pub const Window = extern struct {
         if (comptime native_manager) shelf_settings_add_binding(self, index, label_text.ptr, label_text.len, @intFromBool(selected));
     }
 
+    pub fn resetActions(self: *Window) void {
+        if (comptime native_manager) shelf_settings_reset_actions(self);
+    }
+
+    pub fn addAction(self: *Window, index: u32, label_text: []const u8, selected: bool) void {
+        if (comptime native_manager) shelf_settings_add_action(self, index, label_text.ptr, label_text.len, @intFromBool(selected));
+    }
+
+    pub fn takeDropped(self: *Window, out: []u8) usize {
+        if (comptime !native_manager) return 0;
+        return shelf_settings_take_dropped(self, out.ptr, out.len);
+    }
+
     pub fn focusBinding(self: *Window) void {
         if (comptime native_manager) shelf_settings_focus_binding(self);
     }
@@ -92,6 +108,9 @@ extern fn shelf_settings_appearance(*Window, *const @import("profile.zig").Visua
 const native_manager = builtin.os.tag == .windows and !builtin.is_test;
 extern fn shelf_settings_reset_bindings(*Window) void;
 extern fn shelf_settings_add_binding(*Window, u32, [*]const u8, usize, c_int) void;
+extern fn shelf_settings_reset_actions(*Window) void;
+extern fn shelf_settings_add_action(*Window, u32, [*]const u8, usize, c_int) void;
+extern fn shelf_settings_take_dropped(*Window, [*]u8, usize) usize;
 extern fn shelf_settings_focus_binding(*Window) void;
 extern fn shelf_settings_query(*Window, *[129]u8) c_int;
 extern fn shelf_settings_set_query(*Window, [*]const u8, usize) void;

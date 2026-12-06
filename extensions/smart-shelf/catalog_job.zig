@@ -9,6 +9,9 @@ extern fn shelf_catalog_scan([*]const u8, usize, [*]u8, usize, *?*anyopaque) usi
 extern fn shelf_catalog_dirty(?*anyopaque) c_int;
 extern fn shelf_catalog_close(?*anyopaque) void;
 extern fn shelf_catalog_prefs([*]u8, usize, c_int) usize;
+extern fn shelf_catalog_private_dir([*]u8, usize) usize;
+extern fn shelf_catalog_open_dir([*]const u8, usize) c_int;
+extern fn shelf_catalog_import_file([*]const u8, usize, [*]const u8, usize, [*]u8, usize) c_int;
 extern fn shelf_catalog_owner_acquire() ?*anyopaque;
 extern fn shelf_catalog_owner_release(*anyopaque) void;
 extern fn shelf_catalog_session_begin() c_int;
@@ -80,19 +83,49 @@ pub fn prefsIo(bytes: []u8, write: bool) ?usize {
     const n = shelf_catalog_prefs(bytes.ptr, bytes.len, @intFromBool(write));
     return if (n == 0 or n > bytes.len) null else n;
 }
+pub fn privateDir(out: []u8) ?[]const u8 {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+    const n = shelf_catalog_private_dir(out.ptr, out.len);
+    return if (n == 0 or n > out.len) null else out[0..n];
+}
+pub fn openDir(path: []const u8) bool {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return false;
+    if (path.len == 0) return false;
+    return shelf_catalog_open_dir(path.ptr, path.len) != 0;
+}
+pub fn importFile(src: []const u8, dir: []const u8, name_out: []u8) ?[]const u8 {
+    if (comptime builtin.os.tag != .windows or builtin.is_test) return null;
+    if (src.len == 0 or dir.len == 0 or name_out.len < 2) return null;
+    name_out[0] = 0;
+    if (shelf_catalog_import_file(src.ptr, src.len, dir.ptr, dir.len, name_out.ptr, name_out.len) == 0) return null;
+    return std.mem.sliceTo(name_out, 0);
+}
 pub const Job = struct {
     path: [catalog.max_directory]u8 = undefined,
     path_len: usize = 0,
     data: [catalog.scan_capacity]u8 = undefined,
     len: usize = 0,
     watch: ?*anyopaque = null,
+    ok: bool = false,
 
     pub fn prepare(self: *Job, path: []const u8) bool {
         if (path.len == 0 or path.len > self.path.len or self.watch != null) return false;
         @memcpy(self.path[0..path.len], path);
         self.path_len = path.len;
         self.len = 0;
+        self.ok = false;
         return true;
+    }
+    pub fn runSilent(user: ?*anyopaque) callconv(.c) void {
+        const self: *Job = @ptrCast(@alignCast(user orelse return));
+        if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+            self.len = shelf_catalog_scan(self.path[0..self.path_len].ptr, self.path_len, &self.data, self.data.len, &self.watch);
+            self.ok = self.len > 0 and self.len <= self.data.len;
+        } else {
+            self.data[0] = 1;
+            self.len = 1;
+            self.ok = true;
+        }
     }
     pub fn work(user: ?*anyopaque, ctx: [*c]const raw.PulseTaskContext) callconv(.c) u32 {
         const self: *Job = @ptrCast(@alignCast(user orelse return raw.PULSE_TASK_FAILED));

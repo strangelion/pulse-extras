@@ -394,6 +394,31 @@ Real-host polish and Lua 2.0 additions:
     auto-binding companion `pulse-shelf-lua.exe` SHA-256 via BCrypt when `worker=`
     is omitted while preserving AppContainer + Job Object isolation, `lua_risk.zig`
     pre-import scanning, and explicit user authorization.
+- **Zero-Latency DWM `HostBackdropBrush` Liquid Glass, Renderer Selector & Pulse Settings Page (`PULSE-SHELF/14`)**:
+  - Default Liquid Glass renders via `shared/render/host_backdrop_win32.h`
+    (`Windows.UI.Composition` `HostBackdropBrush` + `RoundedRectangleGeometry` +
+    `GeometricClip` on `isTopmost = FALSE` of the `WS_EX_NOREDIRECTIONBITMAP`
+    Island HWND) layered beneath `PulseCompPresenter` Fresnel specular rim &
+    bevel highlights (`isTopmost = TRUE`), delivering 0 ms latency, zero screen
+    capture, and zero flicker while keeping optional Vulkan/D3D11 optical
+    refraction opt-in with `HostBackdropBrush` as a flicker-free floor.
+  - Users can select the preferred rendering backend (`render_backend`:
+    `0 = Vulkan 优先（默认）`, `1 = D3D11 + DirectComposition`, `2 = CPU 软件渲染`)
+    in Settings Tab 3 or the Pulse Settings Page; test and release packages build
+    Smart Shelf with `-Dshelf-vulkan=true` and embedded validated `lens.spv` by
+    default.
+  - `activate()` registers a passive native Pulse settings page
+    (`pulse.settings.pages` V1, `"Smart Shelf · 灵动架"`, removed cleanly in
+    `deactivate()`, never auto-opening independent windows) offering 1-click
+    controls to open/hide the Island, open Settings, open the radial wheel,
+    import Lua scripts, open the private scripts directory, and switch renderer.
+  - Catalog scanning runs silently via `bg_work.Slot` with post-scan directory
+    watch arming and 1000 ms debounce (fixing continuous rescan churn), auto-initializes
+    the private managed scripts folder `%LOCALAPPDATA%\PulseExtras\SmartShelf\scripts\`,
+    provides a clickable Tab 4 action ListBox, and supports three script import
+    paths (file picker multi-import, Settings window `WM_DROPFILES` drag-and-drop,
+    and direct folder access for users or agents) while preserving SHA-256 consent
+    and `lua_risk.zig` scanning.
 
 Installed-host acceptance remains deferred (NOT RUN) and tracked in the
 [final host acceptance record](final-host-acceptance.md).

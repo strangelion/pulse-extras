@@ -440,11 +440,123 @@ const PanelFrame = struct {
     }
 };
 
+const page_title = "Smart Shelf · 灵动架";
+const page_cmd_toggle_island = "shelf.page.toggle_island";
+const page_cmd_open_settings = "shelf.page.open_settings";
+const page_cmd_open_wheel = "shelf.page.open_wheel";
+const page_cmd_import_lua = "shelf.page.import_lua";
+const page_cmd_open_scripts = "shelf.page.open_scripts";
+const page_cmd_cycle_renderer = "shelf.page.cycle_renderer";
+const page_commands = [_]abi.StringView{
+    abi.view(page_cmd_toggle_island),
+    abi.view(page_cmd_open_settings),
+    abi.view(page_cmd_open_wheel),
+    abi.view(page_cmd_import_lua),
+    abi.view(page_cmd_open_scripts),
+    abi.view(page_cmd_cycle_renderer),
+};
+
+fn rendererLabel(backend: u32) []const u8 {
+    return switch (backend) {
+        1 => "D3D11 + DirectComposition",
+        2 => "CPU 软件渲染",
+        else => "Vulkan 优先（默认）",
+    };
+}
+
+/// Heap-resident passive Pulse host settings page (`pulse.settings.pages` V1).
+/// Never opens independent windows during activation; gives users direct
+/// one-click controls inside Pulse's Extension Settings tab.
+const SettingsPageFrame = struct {
+    root: ui_model.Node = undefined,
+    grid: ui_model.Node = undefined,
+    children: [5]ui_model.Node = undefined,
+    buttons: [6]ui_model.Node = undefined,
+    status_id_buf: [48]u8 = @splat(0),
+    status_buf: [512]u8 = @splat(0),
+    renderer_btn_buf: [96]u8 = @splat(0),
+    tree: ui_model.Tree = undefined,
+
+    fn build(self: *SettingsPageFrame, inst: *const Instance, version: u64) void {
+        self.children[0] = ui_model.text("Smart Shelf · 灵动架");
+        self.children[0].id = abi.view("shelf.page.title");
+        self.children[0].role = .{ .present = 1, .value = abi.view("title") };
+
+        self.children[1] = ui_model.text("可在此直接打开灵动岛、独立设置窗口、快捷轮盘、导入 Lua 脚本或切换渲染器，无需每次在右键菜单启动。");
+        self.children[1].id = abi.view("shelf.page.desc");
+        self.children[1].role = .{ .present = 1, .value = abi.view("caption") };
+
+        const status_note = if (inst.status_len > 0) inst.status_buf[0..inst.status_len] else "就绪";
+        const summary = std.fmt.bufPrint(
+            &self.status_buf,
+            "灵动岛：{s}  ·  渲染器：{s}  ·  已加载脚本：{d} 个  ·  暂存托盘：{d} 项\n当前状态：{s}",
+            .{
+                if (inst.island.window != null) "已开启" else "未开启",
+                rendererLabel(inst.visual.render_backend),
+                if (inst.catalog.ready) inst.catalog.count else 0,
+                inst.tray_view.items.len,
+                status_note,
+            },
+        ) catch "Smart Shelf 就绪";
+        const status_id = std.fmt.bufPrint(&self.status_id_buf, "shelf.page.status.{d}", .{version}) catch "shelf.page.status";
+        self.children[2] = ui_model.text(summary);
+        self.children[2].id = abi.view(status_id);
+
+        self.children[3] = ui_model.node(ui_model.NodeKind.divider);
+        self.children[3].id = abi.view("shelf.page.divider");
+
+        self.buttons[0] = ui_model.button(if (inst.island.window != null) "隐藏灵动岛 / Hide Island" else "打开灵动岛 / Open Island", page_cmd_toggle_island);
+        self.buttons[0].id = abi.view(page_cmd_toggle_island);
+        self.buttons[0].kind = .{ .present = 1, .value = abi.view("primary") };
+
+        self.buttons[1] = ui_model.button("打开详细设置窗口 / Settings", page_cmd_open_settings);
+        self.buttons[1].id = abi.view(page_cmd_open_settings);
+
+        self.buttons[2] = ui_model.button("打开快捷轮盘 / Open Wheel", page_cmd_open_wheel);
+        self.buttons[2].id = abi.view(page_cmd_open_wheel);
+
+        self.buttons[3] = ui_model.button("导入 Lua 脚本（.lua）", page_cmd_import_lua);
+        self.buttons[3].id = abi.view(page_cmd_import_lua);
+
+        self.buttons[4] = ui_model.button("打开私有脚本目录 / Scripts Folder", page_cmd_open_scripts);
+        self.buttons[4].id = abi.view(page_cmd_open_scripts);
+
+        const rlabel = std.fmt.bufPrint(&self.renderer_btn_buf, "切换渲染器：{s}", .{rendererLabel(inst.visual.render_backend)}) catch "切换渲染器";
+        self.buttons[5] = ui_model.button(rlabel, page_cmd_cycle_renderer);
+        self.buttons[5].id = abi.view(page_cmd_cycle_renderer);
+
+        self.grid = ui_model.node(ui_model.NodeKind.grid);
+        self.grid.id = abi.view("shelf.page.grid");
+        self.grid.columns = .{ .present = 1, .value = 2 };
+        self.grid.gap = .{ .present = 1, .value = 10 };
+        ui_model.withChildren(&self.grid, &self.buttons);
+        self.children[4] = self.grid;
+
+        self.root = ui_model.node(ui_model.NodeKind.stack);
+        self.root.id = abi.view("shelf.page.root");
+        self.root.gap = .{ .present = 1, .value = 12 };
+        self.root.max_width = .{ .present = 1, .value = 960 };
+        ui_model.withChildren(&self.root, &self.children);
+
+        self.tree = std.mem.zeroes(ui_model.Tree);
+        self.tree.size = @sizeOf(ui_model.Tree);
+        self.tree.root = &self.root;
+        self.tree.commands = &page_commands;
+        self.tree.command_count = page_commands.len;
+    }
+};
+
 pub const Instance = struct {
     alloc: std.mem.Allocator,
     host: host_mod.Host,
     commands_table: ?commands.Table = null,
     open_command_id: commands.CommandId = 0,
+    settings_pages: ?raw.PulseSettingsPagesV1 = null,
+    settings_page_id: u64 = 0,
+    settings_page_panel: ?ui_model.Panel = null,
+    settings_page_subs: [page_commands.len]u64 = @splat(0),
+    settings_page_version: u64 = 0,
+    settings_page_frame: SettingsPageFrame = .{},
     tray: ?tray_mod.Table = null,
     tray_sub: raw.PulseTraySubscription = 0,
     tray_available: bool = false,
@@ -497,6 +609,9 @@ pub const Instance = struct {
     runtime_revision: u64 = 0,
     picker_catalog: bool = false,
     scanning_catalog: bool = false,
+    catalog_task: bg_work.Slot = .{},
+    catalog_apply: bool = false,
+    catalog_last_scan_ms: u64 = 0,
     catalog_reload_pending: bool = false,
     catalog: catalog_mod.Catalog = .{},
     catalog_prefs: catalog_mod.Prefs = .{},
@@ -1004,8 +1119,12 @@ pub const Instance = struct {
         self.picker = null;
     }
 
+    fn catalogBusy(self: *const Instance) bool {
+        return self.catalog_task.occupied();
+    }
+
     fn fileBusy(self: *const Instance) bool {
-        return self.runtime_committing or self.consentBusy() or (if (self.profile_task) |task| task.occupied() else false);
+        return self.runtime_committing or self.consentBusy() or self.catalogBusy() or (if (self.profile_task) |task| task.occupied() else false);
     }
 
     fn startProfileFile(self: *Instance, path: []const u8) void {
@@ -1160,6 +1279,131 @@ pub const Instance = struct {
         return saved;
     }
 
+    fn ensureScriptsDir(self: *Instance) ?[]const u8 {
+        if (self.catalog_prefs.directory_len != 0) return self.catalog_prefs.path();
+        var dir_buf: [catalog_mod.max_directory]u8 = undefined;
+        const priv = catalog_job.privateDir(&dir_buf) orelse return null;
+        if (!self.catalog_prefs.choose(priv)) return null;
+        _ = self.saveCatalogPrefs();
+        return self.catalog_prefs.path();
+    }
+
+    fn openScriptsDir(self: *Instance) void {
+        const dir = self.ensureScriptsDir() orelse {
+            self.setStatus("无法创建或定位私有脚本目录");
+            self.refreshPanel();
+            return;
+        };
+        if (catalog_job.openDir(dir)) {
+            self.setStatus("已打开私有脚本目录（放入 .lua / .shelf-action 后自动识别，需手动批准权限）");
+        } else {
+            self.setStatus("无法打开脚本目录");
+        }
+        self.refreshPanel();
+    }
+
+    fn chooseLuaImport(self: *Instance) void {
+        if (!self.consent_session and !builtin.is_test) {
+            self.setStatus("授权检查尚未完成，请稍后重试导入");
+            self.refreshPanel();
+            return;
+        }
+        if (self.picker_request != 0 or self.fileBusy()) return;
+        self.closeWheel();
+        const table = (self.host.queryOptional(pickers.Table, pickers.name, pickers.version) catch null) orelse {
+            self.setStatus("当前宿主不支持文件选择器，可直接将 .lua 文件拖入设置窗口或放入私有脚本目录");
+            self.refreshPanel();
+            return;
+        };
+        const pick = table.open_files orelse return;
+        if (table.cancel == null) return;
+        const filters = [_]pickers.Filter{
+            pickers.filter("Smart Shelf Scripts (*.lua;*.shelf-action)", "*.lua;*.shelf-action"),
+        };
+        var req = pickers.openFileRequest("导入 Lua 脚本到 Smart Shelf 私有目录", "导入", &filters);
+        req.flags |= raw.PULSE_PICKER_FLAG_MULTISELECT;
+        var id: u64 = 0;
+        if (pick(table.context, &req, &onLuaImportPicked, self, &id) != abi.ok or id == 0) {
+            self.setStatus("无法打开脚本文件选择器");
+            self.refreshPanel();
+            return;
+        }
+        self.picker = table;
+        self.picker_request = id;
+        self.picker_catalog = false;
+    }
+
+    fn importLuaPaths(self: *Instance, paths: []const []const u8) void {
+        if (paths.len == 0) return;
+        const dir = self.ensureScriptsDir() orelse {
+            self.setStatus("无法准备私有脚本目录，导入失败");
+            self.refreshPanel();
+            return;
+        };
+        var imported: usize = 0;
+        var skipped: usize = 0;
+        var last_name: [96]u8 = @splat(0);
+        var last_len: usize = 0;
+        for (paths) |raw_path| {
+            var norm_buf: [512]u8 = undefined;
+            const norm = normalizeOrdinaryPath(raw_path, &norm_buf) orelse {
+                skipped += 1;
+                continue;
+            };
+            var name_buf: [96]u8 = @splat(0);
+            if (catalog_job.importFile(norm, dir, &name_buf)) |copied| {
+                imported += 1;
+                const copy_len = @min(copied.len, last_name.len);
+                @memcpy(last_name[0..copy_len], copied[0..copy_len]);
+                last_len = copy_len;
+            } else {
+                skipped += 1;
+            }
+        }
+        if (imported == 0) {
+            self.setStatus("未导入脚本：仅支持普通本地 .lua / .shelf-action 文件（≤ 4 KiB）");
+            self.refreshPanel();
+            return;
+        }
+        var msg: [220]u8 = undefined;
+        const text = if (imported == 1 and skipped == 0)
+            std.fmt.bufPrint(&msg, "已导入 {s} 到私有目录 · 请在列表中选中并批准权限", .{last_name[0..last_len]}) catch "已导入脚本"
+        else if (skipped == 0)
+            std.fmt.bufPrint(&msg, "已导入 {d} 个脚本到私有目录 · 请在列表中审核并批准权限", .{imported}) catch "已导入脚本"
+        else
+            std.fmt.bufPrint(&msg, "已导入 {d} 个脚本（跳过 {d} 个无效文件）· 请审核并批准权限", .{ imported, skipped }) catch "已导入部分脚本";
+        self.setStatus(text);
+        self.catalog_reload_pending = true;
+        if (!self.fileBusy() and self.picker_request == 0 and self.panelActive()) {
+            self.startCatalog();
+        } else {
+            self.refreshPanel();
+        }
+    }
+
+    fn handleDroppedFiles(self: *Instance) void {
+        if (!self.consent_session and !builtin.is_test) {
+            self.setStatus("授权检查尚未完成，请稍后重试拖入");
+            self.refreshPanel();
+            return;
+        }
+        var raw_buf: [2048]u8 = undefined;
+        const total = self.settings_window.takeDropped(&raw_buf);
+        if (total == 0) return;
+        var slices: [16][]const u8 = undefined;
+        var count: usize = 0;
+        var start: usize = 0;
+        while (start < total and count < slices.len) {
+            const rel = std.mem.indexOfScalar(u8, raw_buf[start..total], 0) orelse (total - start);
+            if (rel > 0) {
+                slices[count] = raw_buf[start .. start + rel];
+                count += 1;
+            }
+            start += rel + 1;
+        }
+        if (count > 0) self.importLuaPaths(slices[0..count]);
+    }
+
     fn chooseCatalog(self: *Instance) void {
         if (!self.consent_session or self.picker_request != 0 or self.fileBusy()) return;
         self.closeWheel();
@@ -1195,35 +1439,29 @@ pub const Instance = struct {
         self.retireRuntimeSurfaces(null);
         if (!self.active or self.destroyed or !self.panelActive()) return;
         catalog_job.close(&self.catalog_watch);
-        const table = async_host.taskTable(self.host) catch {
-            self.setStatus("宿主任务接口不可用，动作保持禁用");
-            self.refreshPanel();
-            return;
-        };
         if (!self.catalog_scan.prepare(self.catalog_prefs.path())) return;
-        self.profile_task = async_host.Task.init(table) catch return;
-        self.scanning_catalog = true;
-        self.running_lua = false;
-        self.profile_apply = false;
-        var desc = std.mem.zeroes(raw.PulseTaskDescriptor);
-        desc.size = async_host.descriptor_v1_size;
-        desc.title = abi.view("Smart Shelf action discovery");
-        desc.type = abi.view("smart-shelf.catalog");
-        desc.work = &catalog_job.Job.work;
-        desc.user = &self.catalog_scan;
         self.timer.set(true) catch {
             self.setStatus("任务计时器不可用，动作保持禁用");
             self.refreshPanel();
             return;
         };
-        self.profile_task.?.start(&desc) catch {
-            self.setStatus("宿主拒绝动作发现任务");
+        self.catalog_last_scan_ms = native.nowMs();
+        if (!self.catalog_task.start(&catalog_job.Job.runSilent, &self.catalog_scan)) {
+            self.setStatus("后台目录扫描启动失败，动作保持禁用");
             self.refreshPanel();
             return;
-        };
-        self.profile_apply = true;
-        self.setStatus("正在加载动作定义；扫描期间自定义动作禁用");
+        }
+        self.catalog_apply = true;
+        self.setStatus("正在扫描脚本目录...");
         self.refreshPanel();
+    }
+
+    fn finishCatalogSilent(self: *Instance) void {
+        if (!self.catalog_task.pollFinished()) return;
+        const apply = self.catalog_apply;
+        self.catalog_apply = false;
+        self.catalog_last_scan_ms = native.nowMs();
+        self.finishCatalog(if (self.catalog_scan.ok) .completed else .failed, apply);
     }
 
     fn finishCatalog(self: *Instance, state: async_host.TaskState, apply: bool) void {
@@ -1247,8 +1485,10 @@ pub const Instance = struct {
             self.catalog_prefs.prune(&self.catalog);
             const saved = old_grants == self.catalog_prefs.count or self.saveCatalogPrefs();
             self.pruneRuntimeStore();
-            if (self.selectedAction() == null) self.catalog_selected = null;
-            self.setStatus(if (!saved) "动作已加载；本地授权状态未能保存" else if (!self.runtime_store_ready) "动作已加载；持久存储不可用，相关动作禁用" else if (self.catalog_watch == null) "动作已加载；目录监听不可用，请手动刷新" else "动作已加载；新增、修改、删除自动重新扫描");
+            if (self.selectedAction() == null) {
+                self.catalog_selected = if (self.catalog.count > 0) self.catalog.entries[0].digest else null;
+            }
+            self.setStatus(if (!saved) "动作已加载；本地授权状态未能保存" else if (!self.runtime_store_ready) "动作已加载；持久存储不可用，相关动作禁用" else if (self.catalog.count == 0) "脚本目录就绪（0 个脚本）· 可点击「导入 .lua」或直接拖入 .lua 文件" else if (self.catalog_watch == null) "动作已加载；目录监听不可用，请手动刷新" else "动作已加载；点击左侧列表即可审核授权或运行");
         } else {
             self.catalog_selected = null;
             self.setStatus(if (state == .cancelled) "动作加载已取消" else "动作目录不可读或超限；自定义动作禁用");
@@ -2641,13 +2881,13 @@ pub const Instance = struct {
             if (self.destroyed or self.settings_window.window == null) return;
             self.settings_window.label(@intCast(row), abi.slice(node.text.value) orelse "", node.enabled.present == 0 or node.enabled.value != 0);
         }
-        // Extra widget & quick-action controls (80..91)
+        // Extra widget & quick-action controls (80..93, 96..97)
         self.settings_window.label(80, if (self.visual.widget_clock != 0) "本地时钟：开启" else "本地时钟：关闭", true);
         self.settings_window.label(81, if (self.visual.widget_media != 0) "媒体与音量控制：开启" else "媒体与音量控制：关闭", true);
         self.settings_window.label(82, if (self.visual.widget_weather != 0) "天气显示（联网）：开启" else "天气显示（联网）：关闭", true);
         self.settings_window.label(83, if (self.weatherBusy()) "天气刷新中..." else "立即刷新天气", self.visual.widget_weather != 0 and !self.weatherBusy());
         self.settings_window.label(84, if (self.visual.hide_fullscreen != 0) "全屏自动隐藏：开启" else "全屏自动隐藏：关闭", true);
-        self.settings_window.label(85, if (self.visual.auto_save != 0) "自动保存：开启" else if (self.profile_dirty) "自动保存：关闭（有未保存改动）" else "自动保存：关闭", true);
+        self.settings_window.label(85, if (self.visual.auto_save != 0) "自动保存：开启" else if (self.profile_dirty) "自动保存：关闭（未保存）" else "自动保存：关闭", true);
         self.settings_window.label(86, "复制选中名称 / Copy name", self.evaluateAction(action_copy_name).enabled);
         self.settings_window.label(87, "在宿主中定位 / Reveal", self.evaluateAction(action_reveal).enabled);
         self.settings_window.label(88, "收进暂存托盘 / Collect", self.evaluateAction(action_collect).enabled);
@@ -2660,12 +2900,48 @@ pub const Instance = struct {
             self.settings_window.label(92, if (self.photoBusy()) "相框加载中..." else plbl, !self.photoBusy() and self.picker_request == 0);
             self.settings_window.label(93, "清空相框照片", self.photo_count > 0 or self.photoBusy());
         }
+        // Tab 4 concise unclipped toolbar & action buttons
+        self.settings_window.label(96, "导入 .lua", (self.consent_session or builtin.is_test) and !self.fileBusy() and self.picker_request == 0);
+        self.settings_window.label(97, "打开脚本目录", true);
+        self.settings_window.label(62, "切换目录", (self.consent_session or builtin.is_test) and !self.fileBusy() and self.picker_request == 0);
+        self.settings_window.label(63, "刷新列表", (self.consent_session or builtin.is_test) and !self.fileBusy() and self.catalog_prefs.directory_len != 0);
+        self.settings_window.label(74, "清空授权", !self.fileBusy());
+        {
+            var cbuf: [256]u8 = undefined;
+            const info = std.fmt.bufPrint(&cbuf, "脚本目录：{s} · {d} 个定义 · {s}（支持拖入 .lua 文件）", .{
+                if (self.catalog_prefs.directory_len == 0) "未初始化" else "已就绪",
+                self.catalog.count,
+                if (self.catalogBusy()) "扫描中" else if (self.catalog.ready) "已加载" else "待扫描",
+            }) catch "脚本目录";
+            self.settings_window.label(61, info, true);
+        }
+        {
+            const sel = self.selectedAction();
+            const armed = sel != null and self.catalog_prefs.index(sel.?.digest) == null and self.pending_risk_armed and std.mem.eql(u8, &self.pending_risk_digest, &sel.?.digest);
+            self.settings_window.label(69, if (sel != null and self.catalog_prefs.index(sel.?.digest) != null) "撤销授权" else if (armed) "⚠ 确认高风险" else "批准权限", sel != null and !self.fileBusy());
+            self.settings_window.label(70, if (sel != null and self.catalog_prefs.enabled(sel.?.digest)) "禁用动作" else "启用动作", sel != null and self.catalog_prefs.index(sel.?.digest) != null and !self.fileBusy());
+            self.settings_window.label(71, "绑到槽位", sel != null and !self.fileBusy());
+            self.settings_window.label(72, "立即运行", sel != null and self.evaluateAction(sel.?.idText()).enabled and !self.fileBusy());
+            self.settings_window.label(73, "复制源码", sel != null);
+            self.settings_window.label(66, "下一条", self.catalog.ready and self.catalog.count > 0);
+        }
+        // Concise Profile row labels
+        self.settings_window.label(19, "保存配置", !self.fileBusy());
+        self.settings_window.label(20, "恢复配置", !self.fileBusy());
+        self.settings_window.label(58, "剪贴板计划", !self.fileBusy());
+        self.settings_window.label(21, "导出剪贴板", !self.fileBusy());
+        self.settings_window.label(22, "导入剪贴板", !self.fileBusy());
+        self.settings_window.label(23, "从文件导入", !self.fileBusy() and self.picker_request == 0);
+        self.settings_window.label(24, "导出到文件", !self.fileBusy() and self.picker_request == 0);
+        self.settings_window.label(25, "取消任务", self.fileBusy());
         if (self.island.window != null) {
             const backend = switch (self.island.gpu_backend) {
-                2 => "Vulkan 计算 + D3D11",
+                4 => "DWM HostBackdrop（零延迟液态玻璃）",
+                5 => "D3D11 光学折射 + HostBackdrop",
+                2 => "Vulkan 计算 + DirectComposition",
                 1 => "D3D11 + DirectComposition",
                 3 => "DWM 系统材质",
-                else => "Direct2D / CPU 分层",
+                else => "Direct2D / CPU 软件渲染",
             };
             const base_text = if (manager_nodes[1]) |idx| abi.slice(self.panel_frame.nodes[idx].text.value) orelse "" else "";
             var bbuf: [256]u8 = undefined;
@@ -2680,6 +2956,27 @@ pub const Instance = struct {
         self.settings_window.hotkey_registered = self.island.hotkey_registered;
         self.settings_window.appearance(&self.visual, self.island.liquid_allowed, self.wheel_config.inner_count, self.wheel_config.outer_count);
         self.updateBindingChoices();
+        self.updateActionList();
+    }
+
+    fn updateActionList(self: *Instance) void {
+        if (comptime !native_manager) return;
+        self.settings_window.resetActions();
+        if (!self.catalog.ready or catalog_job.dirty(self.catalog_watch)) return;
+        const query = self.catalog_query[0..self.catalog_query_len];
+        for (self.catalog.entries[0..self.catalog.count], 0..) |*entry, idx| {
+            if (!entry.matches(query)) continue;
+            const state_tag: []const u8 = if (self.catalog_prefs.enabled(entry.digest))
+                "[已启用]"
+            else if (self.catalog_prefs.index(entry.digest) != null)
+                "[已禁用]"
+            else
+                "[待批准]";
+            var lbuf: [160]u8 = undefined;
+            const row_text = std.fmt.bufPrint(&lbuf, "{s} {s} ({s})", .{ state_tag, entry.titleText(), entry.idText() }) catch entry.titleText();
+            const is_sel = if (self.catalog_selected) |d| std.mem.eql(u8, &d, &entry.digest) else false;
+            self.settings_window.addAction(@intCast(idx), row_text, is_sel);
+        }
     }
 
     fn updateBindingChoices(self: *Instance) void {
@@ -2720,6 +3017,107 @@ pub const Instance = struct {
         self.refreshPanel();
     }
 
+    fn ensureProfileLoaded(self: *Instance) void {
+        if (self.profile_loaded) return;
+        self.profile_loaded = true;
+        if (native.loadProfile(&self.profile_buf, false)) |len| {
+            if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
+                self.adoptWheel(&cfg.wheel);
+                self.visual = cfg.visual;
+                if (self.visual.trigger == 3 and !self.updateHostShortcut()) self.visual.trigger = 1;
+            } else |_| {
+                self.setStatus("已保存配置无效，保留默认值");
+            }
+        }
+    }
+
+    fn ensureSessionActive(self: *Instance) void {
+        self.ensureProfileLoaded();
+        if (comptime native_manager) {
+            if (!self.session_open) {
+                self.session_open = true;
+                _ = self.reducer.applyControl(.toggle_compact, &self.tray_view, &self.selection, &self.registry, true);
+                self.syncSelectionFromTray();
+                self.consent_close_pending = false;
+                self.consent_attempted = false;
+                self.ensureConsent();
+                if (self.consent_session and self.catalog_prefs.directory_len != 0 and !self.catalog.ready) {
+                    self.catalog_reload_pending = true;
+                    if (!self.fileBusy()) self.startCatalog();
+                }
+            }
+        }
+    }
+
+    fn openSettingsPage(self: *Instance) void {
+        if (self.settings_page_id != 0) return;
+        const pages = (self.host.queryOptional(raw.PulseSettingsPagesV1, raw.PULSE_SETTINGS_PAGES_INTERFACE_NAME, raw.PULSE_SETTINGS_PAGES_VERSION_1) catch null) orelse return;
+        const create = pages.create orelse return;
+        const query = pages.query orelse return;
+        if (pages.remove == null) return;
+        self.settings_page_version += 1;
+        self.settings_page_frame.build(self, self.settings_page_version);
+        var page_id: u64 = 0;
+        if (create(pages.context, abi.view(page_title), &self.settings_page_frame.tree, &page_id) != abi.ok or page_id == 0) return;
+        var table = std.mem.zeroes(ui_model.TableV1);
+        if (query(pages.context, page_id, abi.view(ui_model.interface_name), ui_model.version_1, &table, @sizeOf(ui_model.TableV1)) != abi.ok or
+            table.size < @sizeOf(ui_model.TableV1) or table.version < ui_model.version_1 or
+            table.update == null or table.subscribe_command == null)
+        {
+            _ = pages.remove.?(pages.context, page_id);
+            return;
+        }
+        var panel: ui_model.Panel = .{ .table = table, .id = page_id };
+        var subs: [page_commands.len]u64 = @splat(0);
+        for (page_commands, 0..) |cmd, i| {
+            subs[i] = panel.subscribeCommand(abi.slice(cmd).?, &onSettingsPageCommand, self) catch {
+                for (&subs) |*s| {
+                    if (s.* != 0) {
+                        panel.unsubscribe(s.*) catch {};
+                        s.* = 0;
+                    }
+                }
+                _ = pages.remove.?(pages.context, page_id);
+                return;
+            };
+        }
+        self.settings_pages = pages;
+        self.settings_page_id = page_id;
+        self.settings_page_panel = panel;
+        self.settings_page_subs = subs;
+    }
+
+    fn refreshSettingsPage(self: *Instance) void {
+        if (!self.active or self.destroyed or self.settings_page_id == 0) return;
+        var panel = self.settings_page_panel orelse return;
+        self.settings_page_version += 1;
+        self.settings_page_frame.build(self, self.settings_page_version);
+        panel.update(&self.settings_page_frame.tree) catch |err| {
+            diag.status("smart-shelf-settings-page-update", @intFromError(err));
+        };
+    }
+
+    fn closeSettingsPage(self: *Instance) void {
+        if (self.settings_page_panel) |*panel| {
+            for (&self.settings_page_subs) |*sub| {
+                if (sub.* == 0) continue;
+                panel.unsubscribe(sub.*) catch {};
+                sub.* = 0;
+            }
+        }
+        if (self.settings_pages) |pages| {
+            if (self.settings_page_id != 0) {
+                if (pages.remove) |remove_fn| {
+                    _ = remove_fn(pages.context, self.settings_page_id);
+                }
+            }
+        }
+        self.settings_page_id = 0;
+        self.settings_page_panel = null;
+        self.settings_pages = null;
+        self.settings_page_subs = @splat(0);
+    }
+
     fn openSettingsWindow(self: *Instance) void {
         if (!self.active or self.destroyed or !self.panelActive()) return;
         self.settings_window.user = self;
@@ -2736,6 +3134,7 @@ pub const Instance = struct {
     fn closeSettingsOnly(self: *Instance) void {
         if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
         self.setStatus("设置窗口已关闭，灵动岛继续在后台运行");
+        self.refreshSettingsPage();
     }
 
     fn watchesPanelLifetime(self: *const Instance) bool {
@@ -2768,6 +3167,8 @@ pub const Instance = struct {
         defer self.panel_refreshing = false;
         self.retireClosedHostPanel() catch |err| diag.status("smart-shelf-host-panel-close", @intFromError(err));
         self.updateIsland();
+        if (!self.active or self.destroyed) return;
+        self.refreshSettingsPage();
         if (!self.active or self.destroyed) return;
         if (!self.panelActive()) return;
         self.panel_frame.build(self);
@@ -2957,22 +3358,12 @@ pub const Instance = struct {
             return;
         }
         self.finishProfileFile();
+        self.finishCatalogSilent();
         self.finishWeatherFetch();
         self.finishMediaTask();
         self.finishThumbLoad();
         if (!self.active or self.destroyed) return error.State;
-        if (!self.profile_loaded) {
-            self.profile_loaded = true;
-            if (native.loadProfile(&self.profile_buf, false)) |len| {
-                if (profile.decodeFull(self.profile_buf[0..len])) |cfg| {
-                    self.adoptWheel(&cfg.wheel);
-                    self.visual = cfg.visual;
-                    if (self.visual.trigger == 3 and !self.updateHostShortcut()) self.visual.trigger = 1;
-                } else |_| {
-                    self.setStatus("已保存配置无效，保留默认值");
-                }
-            }
-        }
+        self.ensureProfileLoaded();
         if (!self.active or self.destroyed) return error.State;
         if (comptime native_manager) {
             self.settings_window.user = self;
@@ -3034,6 +3425,7 @@ pub const Instance = struct {
         self.cancelPicker();
         if (self.destroyed) return error.State;
         self.profile_apply = false;
+        self.catalog_apply = false;
         self.runtime_bank.clear();
         self.runtime_draft = null;
         self.runtime_persistent = null;
@@ -3077,6 +3469,7 @@ pub const Instance = struct {
         }
         if (self.destroyed) return error.State;
         _ = self.reducer.applyControl(.hide_surface, &self.tray_view, &self.selection, &self.registry, true);
+        self.refreshSettingsPage();
         if (first_err) |err| return err;
         if (self.active and !self.stopping and !self.destroying) {
             self.consent_close_pending = true;
@@ -3085,9 +3478,9 @@ pub const Instance = struct {
     }
 
     fn canFreeDestroyed(self: *const Instance) bool {
-        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
+        return self.destroyed and self.callback_depth == 0 and !self.consentBusy() and !self.catalogBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !self.runtime_committing and !self.timer_retained_at_destroy and
             !self.timer.delivering and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and
-            self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0;
+            self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and self.settings_page_id == 0;
     }
 
     fn freeDestroyed(self: *Instance) void {
@@ -3150,6 +3543,10 @@ pub const Instance = struct {
             if (!runtime_persist.prune(&.{})) self.consent_write_failed = true;
             _ = self.saveCatalogPrefs();
             self.consent_recovery = false;
+        }
+        // Automatically bind the managed private scripts directory if none is configured yet.
+        if (self.catalog_prefs.directory_len == 0) {
+            _ = self.ensureScriptsDir();
         }
         if (self.catalog_prefs.directory_len != 0) self.catalog_reload_pending = true;
     }
@@ -3242,6 +3639,7 @@ pub const Instance = struct {
     }
 
     fn cleanupHostResources(self: *Instance) void {
+        self.closeSettingsPage();
         self.closePanel() catch |err| diag.status("smart-shelf-close-panel", @intFromError(err));
         if (self.destroyed) return;
         if (self.tray) |tray| {
@@ -3329,6 +3727,7 @@ fn onOwnerTick(user: *anyopaque) void {
     self.serviceRuntimeRpc();
     if (self.destroyed or !self.active) return;
     self.finishProfileFile();
+    self.finishCatalogSilent();
     self.finishWeatherFetch();
     self.finishMediaTask();
     self.finishThumbLoad();
@@ -3362,7 +3761,13 @@ fn onOwnerTick(user: *anyopaque) void {
     self.retryRuntimeWorkerProviders();
     self.advanceConsentClose();
     if (self.destroyed or !self.active) return;
-    if (self.panelActive() and !self.fileBusy() and self.picker_request == 0 and (self.catalog_reload_pending or catalog_job.dirty(self.catalog_watch))) self.startCatalog();
+    if (self.panelActive() and !self.fileBusy() and self.picker_request == 0) {
+        const now_cat = native.nowMs();
+        const cooldown_ok = self.catalog_last_scan_ms == 0 or now_cat < self.catalog_last_scan_ms or now_cat - self.catalog_last_scan_ms >= 1000;
+        if (self.catalog_reload_pending or (cooldown_ok and catalog_job.dirty(self.catalog_watch))) {
+            self.startCatalog();
+        }
+    }
     const keep_media_poll = self.island.window != null and self.visual.widget_media != 0;
     const keep_lua_refresh = self.island.window != null and self.island.lua_active != 0 and self.lua_refresh_sec >= 10 and self.lua_island_id[0] != 0;
     if (!self.scheduler.needsTimer() and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !keep_media_poll and !keep_lua_refresh and !self.consent_close_pending and self.catalog_watch == null and !self.catalog_reload_pending and !self.runtime_peer_bank.hasListeners() and !self.watchesPanelLifetime()) {
@@ -3704,6 +4109,69 @@ fn onPanelCommand(user: ?*anyopaque, panel_id: u64, command: abi.StringView) cal
     handlePanelCommand(self, id);
 }
 
+fn onLuaImportPicked(user: ?*anyopaque, result: [*c]const pickers.Result) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (result == null or result[0].size < @sizeOf(pickers.Result) or self.picker_request == 0 or result[0].request_id != self.picker_request) return;
+    self.picker_request = 0;
+    self.picker = null;
+    if (!self.active or self.destroyed) return;
+    if (result[0].outcome != pickers.accepted or result[0].path_count == 0 or result[0].paths == null) {
+        self.setStatus("已取消导入 Lua 脚本");
+        self.refreshPanel();
+        return;
+    }
+    var slices: [16][]const u8 = undefined;
+    var count: usize = 0;
+    const total: usize = @min(@as(usize, result[0].path_count), slices.len);
+    for (0..total) |i| {
+        const raw_path = abi.slice(result[0].paths[i]) orelse continue;
+        if (raw_path.len > 0) {
+            slices[count] = raw_path;
+            count += 1;
+        }
+    }
+    if (count > 0) self.importLuaPaths(slices[0..count]);
+}
+
+fn onSettingsPageCommand(user: ?*anyopaque, page_id: u64, command: abi.StringView) callconv(.c) void {
+    const self: *Instance = @ptrCast(@alignCast(user orelse return));
+    self.callback_depth += 1;
+    defer self.leaveCallback(true);
+    if (!self.active or self.destroyed or self.callback_depth != 1 or self.runtime_committing) return;
+    if (self.settings_page_id == 0 or self.settings_page_id != page_id) return;
+    const id = abi.slice(command) orelse return;
+    if (std.mem.eql(u8, id, page_cmd_toggle_island)) {
+        self.ensureSessionActive();
+        self.toggleIsland();
+    } else if (std.mem.eql(u8, id, page_cmd_open_settings)) {
+        self.openPanel() catch |err| {
+            diag.status("smart-shelf-page-open-settings", @intFromError(err));
+            self.setStatus("无法打开独立设置窗口");
+            self.refreshSettingsPage();
+        };
+    } else if (std.mem.eql(u8, id, page_cmd_open_wheel)) {
+        self.ensureSessionActive();
+        self.openWheel();
+    } else if (std.mem.eql(u8, id, page_cmd_import_lua)) {
+        self.ensureSessionActive();
+        self.chooseLuaImport();
+    } else if (std.mem.eql(u8, id, page_cmd_open_scripts)) {
+        self.ensureSessionActive();
+        self.openScriptsDir();
+    } else if (std.mem.eql(u8, id, page_cmd_cycle_renderer)) {
+        self.ensureProfileLoaded();
+        self.visual.render_backend = (self.visual.render_backend + 1) % 3;
+        if (self.visual.render_backend == 2) self.island.liquid_allowed = 0;
+        self.markProfileEdited();
+        var rbuf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&rbuf, "已切换渲染器：{s}", .{rendererLabel(self.visual.render_backend)}) catch "已切换渲染器";
+        self.setStatus(msg);
+        self.refreshPanel();
+    }
+}
+
 fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
     const self: *Instance = @ptrCast(@alignCast(user orelse return));
     self.callback_depth += 1;
@@ -3725,6 +4193,19 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         return;
     }
     if (self.callback_depth != 1 or self.runtime_committing) return;
+    if (index == settings_mod.drop_files) {
+        self.handleDroppedFiles();
+        return;
+    }
+    if (index >= settings_mod.action_select_first and index < settings_mod.action_select_first + catalog_mod.max_actions) {
+        const idx = index - settings_mod.action_select_first;
+        if (self.catalog.ready and idx < self.catalog.count) {
+            self.catalog_selected = self.catalog.entries[idx].digest;
+            self.pending_risk_armed = false;
+            self.refreshPanel();
+        }
+        return;
+    }
     if (index >= settings_mod.shortcut_first and index < settings_mod.shortcut_first + 32768) {
         const encoded = index - settings_mod.shortcut_first;
         const trig = (encoded >> 12) & 7;
@@ -3771,7 +4252,7 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         if (self.visual.widget_weather != 0) self.startWeatherFetch(true) else self.refreshPanel();
         return;
     }
-    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 14) {
+    if (index >= settings_mod.extra_cmd_first and index < settings_mod.extra_cmd_first + 16) {
         switch (index - settings_mod.extra_cmd_first) {
             0 => {
                 self.visual.widget_clock = 1 - self.visual.widget_clock;
@@ -3842,6 +4323,8 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
             },
             12 => self.choosePhotos(),
             13 => self.clearPhotos(),
+            14 => self.chooseLuaImport(),
+            15 => self.openScriptsDir(),
             else => {},
         }
         return;
@@ -3875,13 +4358,13 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         if (style != 0 and style < 6) return;
         self.visual.island_style = style;
         self.markProfileEdited();
-        if (self.visual.island_style == 8) self.setStatus("真实折射需读取所在显示器桌面图像，仅保留 GPU 局部纹理，不保存、不上传；岛会被排除于系统捕获。请单独授权。");
+        if (self.visual.island_style == 8) self.setStatus("已切换液态玻璃：默认采用 Windows DWM 零延迟磨砂背景 + 菲涅尔高光边（无闪烁、零录屏采样）。");
         self.refreshPanel();
         return;
     }
     if (index == settings_mod.liquid_toggle and self.visual.island_style == 8) {
         self.island.liquid_allowed = @intFromBool(self.island.liquid_allowed == 0);
-        self.setStatus(if (self.island.liquid_allowed != 0) "本次屏幕采样已授权。受保护的内容保持遮蔽，采集不可用时显示纯色。" else "屏幕采样已撤销");
+        self.setStatus(if (self.island.liquid_allowed != 0) "已开启实验性光学折射采样（GPU 局部纹理，不保存、不上传）。" else "已关闭实验性光学折射，切回零延迟 DWM 液态玻璃。");
         self.refreshPanel();
         return;
     }
@@ -3889,6 +4372,17 @@ fn onSettingsCommand(user: ?*anyopaque, index: u32) callconv(.c) void {
         self.visual.render_quality = index - settings_mod.quality_first;
         self.closeWheel();
         self.markProfileEdited();
+        self.refreshPanel();
+        return;
+    }
+    if (index >= settings_mod.renderer_first and index < settings_mod.renderer_first + 3) {
+        self.visual.render_backend = index - settings_mod.renderer_first;
+        if (self.visual.render_backend == 2) self.island.liquid_allowed = 0;
+        self.closeWheel();
+        self.markProfileEdited();
+        var rbuf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&rbuf, "渲染器已切换为：{s}", .{rendererLabel(self.visual.render_backend)}) catch "渲染器已切换";
+        self.setStatus(msg);
         self.refreshPanel();
         return;
     }
@@ -4030,6 +4524,7 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     if (self.destroyed or self.destroying or self.callback_depth != 1) return abi.error_state;
     if (self.active) return abi.ok;
     self.finishProfileFile();
+    self.finishCatalogSilent();
     self.finishWeatherFetch();
     self.finishMediaTask();
     self.finishThumbLoad();
@@ -4037,11 +4532,11 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     self.finishConsentTask();
     self.retryRuntimeWorkerProviders();
     if (self.destroyed) return abi.error_state;
-    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.mediaBusy() or self.thumbBusy() or self.photoBusy() or self.tray_sub != 0 or self.open_command_id != 0) return abi.error_state;
+    if (self.runtime_surfaces_bank.retained() or self.panelActive() or self.native_surface.window != null or self.island.window != null or self.settings_window.window != null or self.island.dragging != 0 or self.picker_request != 0 or self.fileBusy() or self.weatherBusy() or self.mediaBusy() or self.thumbBusy() or self.photoBusy() or self.tray_sub != 0 or self.open_command_id != 0 or self.settings_page_id != 0) return abi.error_state;
 
     self.finishConsentSession();
 
-    // 1. Register explicit open command (default OFF: never auto-open panel here).
+    // 1. Register explicit open command (default OFF: never auto-open independent window here).
     if (self.commands_table == null) {
         self.commands_table = commands.Table.init(self.host) catch |err| return statusOf(err);
         if (self.destroyed or self.destroying) return abi.error_state;
@@ -4060,7 +4555,12 @@ fn activate(raw_ptr: ?*anyopaque) callconv(.c) abi.Status {
     self.active = true;
     _ = self.reducer.applyControl(.{ .activate = self.owner_epoch }, &self.tray_view, &self.selection, &self.registry, true);
 
-    // 2. Query optional `pulse.tray` V1 gracefully (never fails activation if absent).
+    // 2. Register passive Pulse Settings Page (`pulse.settings.pages` V1) if host supports it.
+    //    Never opens an independent floating window or runs discovery during activation.
+    self.openSettingsPage();
+    if (self.destroyed or !self.active) return abi.error_state;
+
+    // 3. Query optional `pulse.tray` V1 gracefully (never fails activation if absent).
     self.tray = tray_mod.query(self.host) catch null;
     if (self.destroyed or !self.active) return abi.error_state;
     self.tray_available = self.tray != null;
@@ -4106,7 +4606,7 @@ fn deactivate(raw_ptr: ?*anyopaque) callconv(.c) void {
     self.tray_snapshot_ready = false;
     self.tray_error = false;
     self.active = false;
-    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and !self.timer.delivering) self.finishConsentSession();
+    if (!self.destroying and self.callback_depth == 1 and !self.fileBusy() and !self.weatherBusy() and !self.mediaBusy() and !self.thumbBusy() and !self.photoBusy() and !self.runtime_surfaces_bank.retained() and !self.panelActive() and self.native_surface.window == null and self.island.window == null and self.settings_window.window == null and self.island.dragging == 0 and self.picker_request == 0 and self.tray_sub == 0 and self.open_command_id == 0 and self.settings_page_id == 0 and !self.timer.delivering) self.finishConsentSession();
 }
 
 fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
@@ -4119,6 +4619,7 @@ fn destroy(raw_ptr: ?*anyopaque) callconv(.c) void {
     const timer_outcome = self.timer.retireAtHostDestroy();
     self.timer_retained_at_destroy = timer_outcome == .callback_retained;
     if (self.profile_task) |*task| task.retireAtHostDestroy();
+    self.catalog_task.waitAndClose();
     self.weather_task.waitAndClose();
     self.media_task.waitAndClose();
     self.thumb_task.waitAndClose();
@@ -4247,6 +4748,7 @@ fn writeWin32Clipboard(utf8_path: []const u8) bool {
 const MockHost = struct {
     provide_tray: bool = true,
     provide_mount: bool = false,
+    provide_settings_pages: bool = false,
     tray_entries: []const raw.PulseTrayEntry = &.{},
     tray_revision: u64 = 1,
     fail_unregister: bool = false,
@@ -4268,6 +4770,15 @@ const MockHost = struct {
     cmd_users: [panel_commands.len]?*anyopaque = @splat(null),
     cmd_names: [panel_commands.len][]const u8 = @splat(""),
     cmd_count: usize = 0,
+
+    page_open: bool = false,
+    page_creates: u32 = 0,
+    page_updates: u32 = 0,
+    page_removes: u32 = 0,
+    page_cmd_cbs: [page_commands.len]ui_model.ClickFn = @splat(null),
+    page_cmd_users: [page_commands.len]?*anyopaque = @splat(null),
+    page_cmd_names: [page_commands.len][]const u8 = @splat(""),
+    page_cmd_count: usize = 0,
 
     copied_buf: [256]u8 = @splat(0),
     copied_len: usize = 0,
@@ -4310,6 +4821,18 @@ const MockHost = struct {
             t.unsubscribe = &trayUnsubscribe;
             return abi.ok;
         }
+        if (self.provide_settings_pages and std.mem.eql(u8, name, raw.PULSE_SETTINGS_PAGES_INTERFACE_NAME) and version == raw.PULSE_SETTINGS_PAGES_VERSION_1) {
+            if (size < @sizeOf(raw.PulseSettingsPagesV1)) return abi.error_abi;
+            const t: *raw.PulseSettingsPagesV1 = @ptrCast(@alignCast(out orelse return abi.error_abi));
+            t.* = std.mem.zeroes(raw.PulseSettingsPagesV1);
+            t.size = @sizeOf(raw.PulseSettingsPagesV1);
+            t.version = raw.PULSE_SETTINGS_PAGES_VERSION_1;
+            t.context = self;
+            t.create = &pageCreate;
+            t.query = &pageQuery;
+            t.remove = &pageRemove;
+            return abi.ok;
+        }
         if (self.provide_mount and std.mem.eql(u8, name, ui_mount.interface_name) and version == ui_mount.version_1) {
             if (size < @sizeOf(ui_mount.TableV1)) return abi.error_abi;
             const t: *ui_mount.TableV1 = @ptrCast(@alignCast(out orelse return abi.error_abi));
@@ -4335,6 +4858,66 @@ const MockHost = struct {
             return abi.ok;
         }
         return abi.error_unavailable;
+    }
+
+    fn pageCreate(ctx: ?*anyopaque, _: abi.StringView, _: [*c]const ui_model.Tree, out_id: [*c]u64) callconv(.c) abi.Status {
+        const self: *MockHost = @ptrCast(@alignCast(ctx orelse return abi.error_argument));
+        self.page_open = true;
+        self.page_creates += 1;
+        self.page_cmd_count = 0;
+        out_id.* = 100 + self.page_creates;
+        return abi.ok;
+    }
+
+    fn pageQuery(ctx: ?*anyopaque, page: u64, name_view: abi.StringView, version: u32, out: ?*anyopaque, size: u32) callconv(.c) abi.Status {
+        const self: *MockHost = @ptrCast(@alignCast(ctx orelse return abi.error_argument));
+        if (!self.page_open or page != 100 + self.page_creates) return abi.error_state;
+        const name = abi.slice(name_view) orelse return abi.error_argument;
+        if (!std.mem.eql(u8, name, ui_model.interface_name) or version != ui_model.version_1) return abi.error_unavailable;
+        if (size < @sizeOf(ui_model.TableV1)) return abi.error_abi;
+        const t: *ui_model.TableV1 = @ptrCast(@alignCast(out orelse return abi.error_abi));
+        t.* = std.mem.zeroes(ui_model.TableV1);
+        t.size = @sizeOf(ui_model.TableV1);
+        t.version = ui_model.version_1;
+        t.context = self;
+        t.update = &pageUpdate;
+        t.subscribe_command = &pageSubscribe;
+        t.unsubscribe = &panelUnsubscribe;
+        return abi.ok;
+    }
+
+    fn pageUpdate(ctx: ?*anyopaque, _: u64, _: [*c]const ui_model.Tree) callconv(.c) abi.Status {
+        const self: *MockHost = @ptrCast(@alignCast(ctx orelse return abi.error_argument));
+        if (!self.page_open) return abi.error_state;
+        self.page_updates += 1;
+        return abi.ok;
+    }
+
+    fn pageSubscribe(ctx: ?*anyopaque, _: u64, cmd: abi.StringView, cb: ui_model.ClickFn, user: ?*anyopaque, out_sub: [*c]u64) callconv(.c) abi.Status {
+        const self: *MockHost = @ptrCast(@alignCast(ctx orelse return abi.error_argument));
+        if (self.page_cmd_count >= self.page_cmd_cbs.len) return abi.error_state;
+        self.page_cmd_names[self.page_cmd_count] = abi.slice(cmd) orelse "";
+        self.page_cmd_cbs[self.page_cmd_count] = cb;
+        self.page_cmd_users[self.page_cmd_count] = user;
+        self.page_cmd_count += 1;
+        out_sub.* = self.page_cmd_count;
+        return abi.ok;
+    }
+
+    fn pageRemove(ctx: ?*anyopaque, _: u64) callconv(.c) abi.Status {
+        const self: *MockHost = @ptrCast(@alignCast(ctx orelse return abi.error_argument));
+        self.page_open = false;
+        self.page_removes += 1;
+        return abi.ok;
+    }
+
+    fn clickSettingsPageCommand(self: *MockHost, name: []const u8) void {
+        for (0..self.page_cmd_count) |i| {
+            if (std.mem.eql(u8, self.page_cmd_names[i], name)) {
+                if (self.page_cmd_cbs[i]) |cb| cb(self.page_cmd_users[i], 100 + self.page_creates, abi.view(name));
+                return;
+            }
+        }
     }
 
     fn registerCommand(ctx: ?*anyopaque, desc: [*c]const commands.Descriptor, out_id: [*c]commands.CommandId) callconv(.c) abi.Status {
@@ -5010,4 +5593,65 @@ test "Lua 2.0: simplified .lua header import, safe photo frame slots, rich widge
     onSettingsCommand(inst, settings_mod.extra_cmd_first + 13);
     try std.testing.expectEqual(@as(u32, 0), inst.photo_count);
     try std.testing.expectEqual(@as(u32, 0), inst.island.lua_img_valid);
+}
+
+test "Pulse host settings page, renderer selector, clickable action listbox, and silent catalog load" {
+    var mock: MockHost = .{ .provide_tray = true, .provide_settings_pages = true, .tray_revision = 1 };
+    const host_v1 = mock.hostV1();
+    var plugin: abi.PluginV1 = .{ .size = @sizeOf(abi.PluginV1), .version = abi.abi_version };
+    try std.testing.expectEqual(abi.ok, createInstance(std.testing.allocator, &host_v1, &plugin));
+    defer plugin.destroy.?(plugin.instance);
+    const inst: *Instance = @ptrCast(@alignCast(plugin.instance.?));
+
+    // Activation registers passive settings page without opening any panel or independent window
+    try std.testing.expectEqual(abi.ok, plugin.activate.?(plugin.instance));
+    try std.testing.expect(mock.page_open);
+    try std.testing.expectEqual(@as(u32, 1), mock.page_creates);
+    try std.testing.expectEqual(@as(usize, page_commands.len), mock.page_cmd_count);
+    try std.testing.expect(!mock.panel_open);
+    try std.testing.expectEqual(@as(u32, 0), mock.panel_opens);
+    try std.testing.expectEqual(@as(u32, 0), inst.visual.render_backend);
+
+    // Clicking renderer cycle on the Pulse settings page cycles 0 -> 1 -> 2 -> 0 and updates page
+    mock.clickSettingsPageCommand(page_cmd_cycle_renderer);
+    try std.testing.expectEqual(@as(u32, 1), inst.visual.render_backend);
+    mock.clickSettingsPageCommand(page_cmd_cycle_renderer);
+    try std.testing.expectEqual(@as(u32, 2), inst.visual.render_backend);
+    mock.clickSettingsPageCommand(page_cmd_cycle_renderer);
+    try std.testing.expectEqual(@as(u32, 0), inst.visual.render_backend);
+    try std.testing.expect(mock.page_updates >= 3);
+
+    // Open panel via explicit host command and test Settings Tab 3 renderer combobox + Tab 4 action listbox
+    mock.open_invoke.?(mock.open_user, 1, null);
+    onSettingsCommand(inst, settings_mod.renderer_first + 1);
+    try std.testing.expectEqual(@as(u32, 1), inst.visual.render_backend);
+    onSettingsCommand(inst, settings_mod.renderer_first + 2);
+    try std.testing.expectEqual(@as(u32, 2), inst.visual.render_backend);
+    onSettingsCommand(inst, settings_mod.renderer_first + 0);
+    try std.testing.expectEqual(@as(u32, 0), inst.visual.render_backend);
+
+    // Silent catalog scan finishes without host task UI and auto-selects entry 0
+    const lua_a = "-- @pulse-shelf id=user.alpha title=\"Alpha\" perm=copy.name\nreturn sdk.plan('copy.name')\n";
+    const lua_b = "-- @pulse-shelf id=user.beta title=\"Beta\" perm=copy.path\nreturn sdk.plan('copy.path')\n";
+    inst.catalog_scan.data[0] = 1;
+    @memcpy(inst.catalog_scan.data[1 .. 1 + lua_a.len], lua_a);
+    inst.catalog_scan.data[1 + lua_a.len] = 0;
+    @memcpy(inst.catalog_scan.data[2 + lua_a.len .. 2 + lua_a.len + lua_b.len], lua_b);
+    inst.catalog_scan.data[2 + lua_a.len + lua_b.len] = 0;
+    inst.catalog_scan.len = 3 + lua_a.len + lua_b.len;
+    inst.catalog_scan.ok = true;
+    inst.finishCatalog(.completed, true);
+    try std.testing.expectEqual(@as(usize, 2), inst.catalog.count);
+    try std.testing.expect(inst.selectedAction() != null);
+    try std.testing.expectEqualStrings("user.alpha", inst.selectedAction().?.idText());
+
+    // Clicking row 1 in Settings Tab 4 ListBox selects "user.beta"
+    onSettingsCommand(inst, settings_mod.action_select_first + 1);
+    try std.testing.expectEqualStrings("user.beta", inst.selectedAction().?.idText());
+
+    // Deactivation removes the Pulse settings page cleanly
+    plugin.deactivate.?(plugin.instance);
+    try std.testing.expect(!mock.page_open);
+    try std.testing.expectEqual(@as(u32, 1), mock.page_removes);
+    try std.testing.expectEqual(@as(u64, 0), inst.settings_page_id);
 }

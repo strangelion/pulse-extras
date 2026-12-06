@@ -3,13 +3,19 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <wchar.h>
+#include <string.h>
 #include "native_visuals.h"
 
-#define SETTINGS_COUNT 96
+#define SETTINGS_COUNT 98
 #define SETTINGS_EXTRA 80
+#define SETTINGS_ACTION_LIST 94
+#define SETTINGS_RENDERER 95
+#define SETTINGS_IMPORT_LUA 96
+#define SETTINGS_OPEN_SCRIPTS 97
 #define SETTINGS_MATERIAL 75
 #define SETTINGS_MANAGER 51
 #define SETTINGS_SEARCH 64
@@ -32,12 +38,15 @@
 #define SETTINGS_REFRESH 50
 
 #define SETTINGS_BINDING_FIRST 9100
+#define SETTINGS_ACTION_SELECT_FIRST 9500
+#define SETTINGS_DROP_FILES 9600
 #define SETTINGS_CLOSE_REQUEST 9000
 #define SETTINGS_POSITION_FIRST 100
 #define SETTINGS_MONITOR_FIRST 200
 #define SETTINGS_PALETTE_FIRST 500
 #define SETTINGS_STYLE_FIRST 520
 #define SETTINGS_QUALITY_FIRST 540
+#define SETTINGS_RENDERER_FIRST 550
 #define SETTINGS_LIQUID_TOGGLE 560
 #define SETTINGS_REFRESH_FIRST 580
 #define SETTINGS_INNER_FIRST 600
@@ -82,9 +91,22 @@ static const uint32_t material_ids[]={0,6,7,9,8};
 static const WCHAR selection_prop[]=L"PulseExtras.Shelf.SettingsSelection.v1";
 static const WCHAR hover_prop[]=L"PulseExtras.Shelf.SettingsHover.v1";
 static const WCHAR material_prop[]=L"PulseExtras.Shelf.SettingsMaterial.v1";
+static const WCHAR drop_prop[]=L"PulseExtras.Shelf.SettingsDrop.v1";
 static const WCHAR *const qualities[]={L"渲染精度：自动",L"渲染精度：经济",L"渲染精度：标准",L"渲染精度：高",L"渲染精度：极高"};
+static const WCHAR *const renderers[]={L"渲染器：Vulkan 优先（默认）",L"渲染器：D3D11 + DirectComposition",L"渲染器：CPU 软件渲染"};
 static const WCHAR *const slider_names[]={L"水平位置",L"垂直位置",L"宽度",L"高度",L"圆角半径"};
 static const unsigned slider_min[]={0,0,75,75,0},slider_max[]={1000,1000,150,150,80};
+
+typedef struct {
+    size_t len;
+    unsigned char data[8192];
+} SettingsDropBuf;
+
+static void settings_drop_clear(HWND w){
+    if(!w)return;
+    SettingsDropBuf *b=(SettingsDropBuf *)RemovePropW(w,drop_prop);
+    if(b)HeapFree(GetProcessHeap(),0,b);
+}
 
 static LRESULT CALLBACK settings_proc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 
@@ -121,7 +143,7 @@ static void apply_material(Settings *s,const ShelfVisual *v) {
             for(unsigned k=0;k<SETTINGS_COUNT;k++){
                 if(!s->controls[k])continue;
                 WCHAR cls[20]={0};
-                if(GetClassNameW(s->controls[k],cls,20)>0&&(lstrcmpiW(cls,L"COMBOBOX")==0||lstrcmpiW(cls,L"EDIT")==0||lstrcmpiW(cls,L"msctls_trackbar32")==0)){
+                if(GetClassNameW(s->controls[k],cls,20)>0&&(lstrcmpiW(cls,L"COMBOBOX")==0||lstrcmpiW(cls,L"LISTBOX")==0||lstrcmpiW(cls,L"EDIT")==0||lstrcmpiW(cls,L"msctls_trackbar32")==0)){
                     (void)set_theme(s->controls[k],theme,NULL);
                 }
             }
@@ -307,8 +329,10 @@ static void layout(Settings *s){
         int y=top;
         int btn_h=shelf_dpi_scale(w,36);
         int card_h=shelf_dpi_scale(w,78);
-        place(s,SETTINGS_PALETTE,x,y,col2,combo_drop);
-        place(s,SETTINGS_QUALITY,x+col2+gap,y,col2,combo_drop);
+        int col3=(width-2*gap)/3;
+        place(s,SETTINGS_PALETTE,x,y,col3,combo_drop);
+        place(s,SETTINGS_QUALITY,x+col3+gap,y,col3,combo_drop);
+        place(s,SETTINGS_RENDERER,x+2*(col3+gap),y,width-2*(col3+gap),combo_drop);
         y+=btn_h+gap;
         int col5=(width-4*gap)/5;
         static const unsigned vis_btns[]={14,15,13,17,16};
@@ -331,17 +355,15 @@ static void layout(Settings *s){
         place(s,SETTINGS_REFRESH,x,y,width,combo_drop);
         return;
     }
-    /* Tab 4: Actions & Profiles (Unified Catalog + Grant + Profiles) */
+    /* Tab 4: Actions & Profiles (Private Scripts Dir + 3 Import Modes + Clickable List) */
     int y=top;
     int info_h=shelf_dpi_scale(w,22);
     int btn_h=shelf_dpi_scale(w,34);
-    int col3=(width-2*gap)/3;
     int col4=(width-3*gap)/4;
     int col5=(width-4*gap)/5;
     place(s,61,x,y,width,info_h);y+=info_h+gap/2;
-    place(s,62,x,y,col3,btn_h);
-    place(s,63,x+col3+gap,y,col3,btn_h);
-    place(s,74,x+2*(col3+gap),y,width-2*(col3+gap),btn_h);
+    static const unsigned dir_btns[]={SETTINGS_IMPORT_LUA,SETTINGS_OPEN_SCRIPTS,62,63,74};
+    for(unsigned i=0;i<5;i++)place(s,dir_btns[i],x+(int)i*(col5+gap),y,col5,btn_h);
     y+=btn_h+gap;
     int edit_w=width-2*(col5+gap);
     place(s,SETTINGS_SEARCH,x,y,edit_w,btn_h);
@@ -349,9 +371,12 @@ static void layout(Settings *s){
     place(s,66,x+edit_w+col5+2*gap,y,width-edit_w-col5-2*gap,btn_h);
     y+=btn_h+gap;
     int detail_h=bottom-y-(btn_h*3+gap*3)-gap;
-    if(detail_h<shelf_dpi_scale(w,44))detail_h=shelf_dpi_scale(w,44);
-    place(s,67,x,y,col2,detail_h);
-    place(s,68,x+col2+gap,y,col2,detail_h);
+    if(detail_h<shelf_dpi_scale(w,88))detail_h=shelf_dpi_scale(w,88);
+    /* Left half: clickable loaded actions ListBox; Right half: detail + risk/SDK stacked */
+    place(s,SETTINGS_ACTION_LIST,x,y,col2,detail_h);
+    int top_h=(detail_h-gap)/2;
+    place(s,67,x+col2+gap,y,col2,top_h);
+    place(s,68,x+col2+gap,y+top_h+gap,col2,detail_h-top_h-gap);
     y+=detail_h+gap;
     static const unsigned cat_btns[]={69,70,71,72,73};
     for(unsigned i=0;i<5;i++)place(s,cat_btns[i],x+(int)i*(col5+gap),y,col5,btn_h);
@@ -765,6 +790,19 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                 if(row>=0&&row<5&&s->callback)s->callback(s->user,SETTINGS_QUALITY_FIRST+(uint32_t)row);
                 return 0;
             }
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_RENDERER&&HIWORD(wp)==CBN_SELCHANGE&&
+               (HWND)lp==s->controls[SETTINGS_RENDERER]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                LRESULT row=SendMessageW((HWND)lp,CB_GETCURSEL,0,0);
+                if(row>=0&&row<3&&s->callback)s->callback(s->user,SETTINGS_RENDERER_FIRST+(uint32_t)row);
+                return 0;
+            }
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_ACTION_LIST&&HIWORD(wp)==LBN_SELCHANGE&&
+               (HWND)lp==s->controls[SETTINGS_ACTION_LIST]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                LRESULT row=SendMessageW((HWND)lp,LB_GETCURSEL,0,0);
+                LRESULT idx=row>=0?SendMessageW((HWND)lp,LB_GETITEMDATA,row,0):-1;
+                if(idx>=0&&idx<24&&s->callback)s->callback(s->user,SETTINGS_ACTION_SELECT_FIRST+(uint32_t)idx);
+                return 0;
+            }
             if(!s->closing&&(code==SETTINGS_FIRST+SETTINGS_MONITOR||code==SETTINGS_FIRST+SETTINGS_PALETTE)&&
                HIWORD(wp)==CBN_SELCHANGE&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&
                IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
@@ -775,7 +813,17 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
                 if(value>=0&&value<=limit&&s->callback)s->callback(s->user,first+(uint32_t)value);
                 return 0;
             }
-            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_EXTRA&&code<SETTINGS_FIRST+SETTINGS_COUNT&&
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_IMPORT_LUA&&HIWORD(wp)==BN_CLICKED&&
+               (HWND)lp==s->controls[SETTINGS_IMPORT_LUA]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                if(s->callback)s->callback(s->user,SETTINGS_EXTRA_FIRST+14u);
+                return 0;
+            }
+            if(!s->closing&&code==SETTINGS_FIRST+SETTINGS_OPEN_SCRIPTS&&HIWORD(wp)==BN_CLICKED&&
+               (HWND)lp==s->controls[SETTINGS_OPEN_SCRIPTS]&&IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
+                if(s->callback)s->callback(s->user,SETTINGS_EXTRA_FIRST+15u);
+                return 0;
+            }
+            if(!s->closing&&code>=SETTINGS_FIRST+SETTINGS_EXTRA&&code<SETTINGS_FIRST+SETTINGS_ACTION_LIST&&
                HIWORD(wp)==BN_CLICKED&&(HWND)lp==s->controls[code-SETTINGS_FIRST]&&
                IsWindowVisible((HWND)lp)&&IsWindowEnabled((HWND)lp)){
                 if(s->callback)s->callback(s->user,SETTINGS_EXTRA_FIRST+(code-SETTINGS_FIRST-SETTINGS_EXTRA));
@@ -790,11 +838,41 @@ static LRESULT CALLBACK settings_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_P
             }
             break;
         }
+        case WM_DROPFILES:{
+            HDROP drop=(HDROP)wp;
+            if(!s->closing&&s->callback&&drop){
+                UINT count=DragQueryFileW(drop,0xFFFFFFFFu,NULL,0);
+                if(count>16u)count=16u;
+                SettingsDropBuf *buf=(SettingsDropBuf *)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*buf));
+                if(buf){
+                    WCHAR wide[512];
+                    for(UINT i=0;i<count;i++){
+                        UINT wn=DragQueryFileW(drop,i,wide,511);
+                        if(!wn||wn>=511)continue;
+                        wide[wn]=0;
+                        int remain=(int)(sizeof(buf->data)-buf->len);
+                        if(remain<=2)break;
+                        int un=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,(int)wn,(char *)(buf->data+buf->len),remain-1,NULL,NULL);
+                        if(un>0){buf->len+=(size_t)un;buf->data[buf->len++]=0;}
+                    }
+                    settings_drop_clear(w);
+                    if(buf->len>0&&SetPropW(w,drop_prop,(HANDLE)buf)){
+                        DragFinish(drop);
+                        s->callback(s->user,SETTINGS_DROP_FILES);
+                        return 0;
+                    }
+                    HeapFree(GetProcessHeap(),0,buf);
+                }
+            }
+            if(drop)DragFinish(drop);
+            return 0;
+        }
         case WM_CLOSE:
             s->recording_shortcut=0;
             if(!s->closing&&s->callback){s->callback(s->user,SETTINGS_CLOSE_REQUEST);return 0;}
             DestroyWindow(w);return 0;
         case WM_NCDESTROY:
+            settings_drop_clear(w);
             RemovePropW(w,material_prop);
             RemovePropW(w,selection_prop);
             RemovePropW(w,hover_prop);
@@ -827,6 +905,7 @@ int shelf_settings_open(Settings *s){
     if(!w)return 0;
     s->window=w;s->closing=0;s->group=0;s->font=NULL;s->recording_shortcut=0;
     if(!SetWindowSubclass(w,settings_proc,1,(DWORD_PTR)s)){DestroyWindow(w);s->window=NULL;return 0;}
+    DragAcceptFiles(w,TRUE);
     s->navigation=control(w,L"LISTBOX",L"",WS_VISIBLE|WS_TABSTOP|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_BORDER,SETTINGS_NAV);
     s->heading=control(w,L"STATIC",L"",WS_VISIBLE|SS_LEFT,0);
     s->status=control(w,L"STATIC",L"",WS_VISIBLE|SS_LEFT|SS_NOPREFIX,0);
@@ -835,8 +914,11 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<SETTINGS_GROUPS;k++)if(SendMessageW(s->navigation,LB_ADDSTRING,0,(LPARAM)groups[k])<0)goto fail;
     SendMessageW(s->navigation,LB_SETCURSEL,s->group,0);
     for(unsigned k=0;k<SETTINGS_COUNT;k++){
-        if(k>=94)continue;
-        if(k>=SETTINGS_EXTRA){
+        if(k==SETTINGS_ACTION_LIST){
+            s->controls[k]=control(w,L"LISTBOX",L"",WS_TABSTOP|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_BORDER|WS_VSCROLL,SETTINGS_FIRST+(int)k);
+        }else if(k==SETTINGS_RENDERER){
+            s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
+        }else if(k>=SETTINGS_EXTRA){
             s->controls[k]=control(w,L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
         }else if(k>=SETTINGS_MANAGER){
             int label=k==51||k==52||k==61||k==67||k==68;
@@ -850,7 +932,7 @@ int shelf_settings_open(Settings *s){
         else if(k>=SETTINGS_OPTICS)
             s->controls[k]=control(w,TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,SETTINGS_FIRST+(int)k);
         else if(k==SETTINGS_LIQUID)
-            s->controls[k]=control(w,L"BUTTON",L"启用本次屏幕采样",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
+            s->controls[k]=control(w,L"BUTTON",L"开启实验性光学折射",WS_TABSTOP|BS_OWNERDRAW,SETTINGS_FIRST+(int)k);
         else if(k==SETTINGS_QUALITY)
             s->controls[k]=control(w,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,SETTINGS_FIRST+(int)k);
         else if(k>=SETTINGS_SLIDER_LABEL)
@@ -880,6 +962,8 @@ int shelf_settings_open(Settings *s){
     for(unsigned k=0;k<24;k++)if(!combo_add(s->controls[SETTINGS_CITY],cities[k],k))goto fail;
     for(unsigned k=0;k<5;k++)if(!combo_add(s->controls[SETTINGS_QUALITY],qualities[k],k))goto fail;
     combo_select(s->controls[SETTINGS_QUALITY],0);
+    for(unsigned k=0;k<3;k++)if(!combo_add(s->controls[SETTINGS_RENDERER],renderers[k],k))goto fail;
+    combo_select(s->controls[SETTINGS_RENDERER],0);
     for(unsigned n=0;n<4;n++){
         if(!combo_add(s->controls[SETTINGS_REFRESH],refresh_names[n],n))goto fail;
         SendMessageW(s->controls[SETTINGS_OPTICS+n],TBM_SETRANGE,TRUE,MAKELPARAM(0,optics_max[n]));
@@ -913,7 +997,7 @@ int shelf_settings_close(Settings *s){
 void shelf_settings_label(Settings *s,uint32_t index,const unsigned char *bytes,size_t len,int enabled){
     if(!s->window||s->closing||!bytes||len>2048)return;
     HWND ctrl=index==SETTINGS_COUNT?s->status:index<SETTINGS_COUNT?s->controls[index]:NULL;
-    if(!ctrl||index==SETTINGS_BINDING||index==SETTINGS_INNER_COMBO||index==SETTINGS_OUTER_COMBO)return;
+    if(!ctrl||index==SETTINGS_BINDING||index==SETTINGS_INNER_COMBO||index==SETTINGS_OUTER_COMBO||index==SETTINGS_ACTION_LIST||index==SETTINGS_RENDERER)return;
     WCHAR value[2049];int n=0;
     if(len)n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)bytes,(int)len,value,2048);
     if(len&&n<=0)return;
@@ -948,6 +1032,7 @@ void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed
         }
     }
     combo_select(s->controls[SETTINGS_QUALITY],v->render_quality);
+    combo_select(s->controls[SETTINGS_RENDERER],v->render_backend<=2u?v->render_backend:0u);
     combo_select(s->controls[SETTINGS_REFRESH],v->lens_refresh);
     int is_liquid=(v->island_style==8);
     EnableWindow(s->controls[SETTINGS_REFRESH],is_liquid);
@@ -959,8 +1044,8 @@ void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed
         EnableWindow(track,is_liquid);
     }
     s->liquid_allowed=allowed!=0;
-    SetWindowTextW(s->controls[SETTINGS_LIQUID],allowed?L"撤销屏幕采样授权":L"允许本次屏幕采样（GPU 局部，不保存、不上传；岛从录屏排除）");
-    EnableWindow(s->controls[SETTINGS_LIQUID],is_liquid);
+    SetWindowTextW(s->controls[SETTINGS_LIQUID],allowed?L"关闭实验性光学折射（切回零延迟 DWM 液态玻璃）":L"可选：开启光学折射畸变（默认已启用零延迟 DWM 液态玻璃）");
+    EnableWindow(s->controls[SETTINGS_LIQUID],is_liquid&&v->render_backend!=2u);
     HWND combo=s->controls[SETTINGS_MONITOR];
     LRESULT count=SendMessageW(combo,CB_GETCOUNT,0,0);int found=0;
     for(LRESULT i=0;i<count;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)v->island_monitor)found=1;
@@ -986,6 +1071,32 @@ void shelf_settings_add_binding(Settings *s,uint32_t index,const unsigned char *
     wide[n]=0;
     HWND combo=s->controls[SETTINGS_BINDING];
     if(combo_add(combo,wide,index)&&selected)combo_select(combo,index);
+}
+void shelf_settings_reset_actions(Settings *s){
+    if(s->window&&!s->closing&&s->controls[SETTINGS_ACTION_LIST])
+        SendMessageW(s->controls[SETTINGS_ACTION_LIST],LB_RESETCONTENT,0,0);
+}
+void shelf_settings_add_action(Settings *s,uint32_t index,const unsigned char *text,size_t len,int selected){
+    if(!s->window||s->closing||!text||!len||len>512||index>=24||!s->controls[SETTINGS_ACTION_LIST])return;
+    WCHAR wide[513];
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)text,(int)len,wide,512);
+    if(n<=0)return;
+    wide[n]=0;
+    HWND list=s->controls[SETTINGS_ACTION_LIST];
+    LRESULT row=SendMessageW(list,LB_ADDSTRING,0,(LPARAM)wide);
+    if(row>=0){
+        SendMessageW(list,LB_SETITEMDATA,row,(LPARAM)index);
+        if(selected)SendMessageW(list,LB_SETCURSEL,row,0);
+    }
+}
+size_t shelf_settings_take_dropped(Settings *s,unsigned char *out,size_t cap){
+    if(!s->window||!out||!cap)return 0;
+    SettingsDropBuf *buf=(SettingsDropBuf *)RemovePropW(s->window,drop_prop);
+    if(!buf)return 0;
+    size_t n=buf->len<=cap?buf->len:cap;
+    if(n)memcpy(out,buf->data,n);
+    HeapFree(GetProcessHeap(),0,buf);
+    return n;
 }
 void shelf_settings_focus_binding(Settings *s){
     if(!s->window||s->closing)return;

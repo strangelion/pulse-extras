@@ -261,8 +261,8 @@ def build_share(prefix: Path, flags: list[str]) -> None:
 
 
 def build_shelf(prefix: Path, flags: list[str]) -> None:
-    """Build the same Windows GNU target and pinned Lua worker as regression CI."""
-    run("zig", "build", "smart-shelf-dev", "-Dtarget=x86_64-windows-gnu", *flags)
+    """Build the same Windows GNU target (with Vulkan enabled) and pinned Lua worker as regression CI."""
+    run("zig", "build", "smart-shelf-dev", "-Dtarget=x86_64-windows-gnu", "-Dshelf-vulkan=true", *flags)
     worker = prefix / "bin/pulse-shelf-lua.exe"
     run(sys.executable, "extensions/smart-shelf/build_lua.py", "--out", str(worker))
     run(sys.executable, "tests/shelf/lua_worker.py", str(worker))

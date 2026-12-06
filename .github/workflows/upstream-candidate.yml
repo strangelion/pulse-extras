@@ -36,6 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       companion: ${{ steps.select.outputs.companion }}
+      smart_shelf: ${{ steps.select.outputs.smart_shelf }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,10 +47,10 @@ jobs:
       - id: select
         env:
           CANDIDATE_REQUEST: ${{ inputs.request || 'all=0.0.0-upstream' }}
-        run: python -c 'import os,sys; sys.path.insert(0,"scripts"); import release_workflow as r; items=r.plan(os.environ["CANDIDATE_REQUEST"],"dry-run"); print("companion="+str(any(x["product"]=="companion" for x in items)).lower(),file=open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8"))'
+        run: python -c 'import os,sys; sys.path.insert(0,"scripts"); import release_workflow as r; items=r.plan(os.environ["CANDIDATE_REQUEST"],"dry-run"); f=open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8"); print("companion="+str(any(x["product"]=="companion" for x in items)).lower(),file=f); print("smart_shelf="+str(any(x["product"]=="smart-shelf" for x in items)).lower(),file=f)'
   companion-shaders:
     needs: selection
-    if: needs.selection.outputs.companion == 'true'
+    if: needs.selection.outputs.companion == 'true' || needs.selection.outputs.smart_shelf == 'true'
     uses: ./.github/workflows/vulkan-shaders.yml
   regression:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_regression }}
@@ -61,7 +62,7 @@ jobs:
     needs: [regression, selection, companion-shaders]
     # Manual packaging may explicitly omit regression; failures/cancellations
     # in a requested regression must never be treated as a pass.
-    if: ${{ !cancelled() && needs.selection.result == 'success' && (needs.companion-shaders.result == 'success' || (needs.companion-shaders.result == 'skipped' && needs.selection.outputs.companion != 'true')) && (needs.regression.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.run_regression && needs.regression.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.selection.result == 'success' && (needs.companion-shaders.result == 'success' || (needs.companion-shaders.result == 'skipped' && needs.selection.outputs.companion != 'true' && needs.selection.outputs.smart_shelf != 'true')) && (needs.regression.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.run_regression && needs.regression.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 50
     env:
@@ -103,16 +104,16 @@ jobs:
           rustup show active-toolchain
           rustc --version
           rustup target add x86_64-pc-windows-msvc
-      - name: Checkout pinned Vulkan headers for Companion
-        if: needs.selection.outputs.companion == 'true'
+      - name: Checkout pinned Vulkan headers for Vulkan-enabled products
+        if: needs.selection.outputs.companion == 'true' || needs.selection.outputs.smart_shelf == 'true'
         uses: actions/checkout@v6
         with:
           repository: KhronosGroup/Vulkan-Headers
           ref: b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2
           path: zig-out/vulkan-headers
           persist-credentials: false
-      - name: Download validated Companion shader
-        if: needs.selection.outputs.companion == 'true'
+      - name: Download validated Vulkan shaders
+        if: needs.selection.outputs.companion == 'true' || needs.selection.outputs.smart_shelf == 'true'
         uses: actions/download-artifact@v4
         with:
           name: validated-vulkan-lens
@@ -120,6 +121,9 @@ jobs:
       - name: Embed validated Companion shader
         if: needs.selection.outputs.companion == 'true'
         run: python scripts/embed_vulkan_shader.py zig-out/vulkan/batch2d.spv zig-out/vulkan/generated/pulse_batch_spv.h
+      - name: Embed validated Smart Shelf Vulkan lens shader
+        if: needs.selection.outputs.smart_shelf == 'true'
+        run: python scripts/embed_vulkan_shader.py zig-out/vulkan/lens.spv zig-out/vulkan/generated/pulse_lens_spv.h
       - name: Package selected extensions (never publish)
         shell: pwsh
         run: python scripts/release_workflow.py candidate --request "$env:CANDIDATE_REQUEST" --out .local/upstream-candidates

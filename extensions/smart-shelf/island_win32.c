@@ -644,9 +644,11 @@ static void resize(Island *s,HWND w) {
     int roundness=diameter(s,w,width,height);
     int same_size=r.right-r.left==width&&r.bottom-r.top==height;
     int same_pos=r.left==x&&r.top==y;
-    int needs_region=s->layer_mode!=1&&!pulse_backdrop_active(w);
+    int host_bg=pulse_host_backdrop_active(w);
+    int needs_region=s->layer_mode!=1&&!pulse_backdrop_active(w)&&!host_bg;
     int update_region=needs_region&&(!same_size||s->region_diameter!=(uint32_t)roundness+1||
         GetWindowRgnBox(w,&r)==ERROR);
+    if(host_bg)pulse_host_backdrop_update(w,width,height,(float)roundness*0.5f);
     if(same_size&&same_pos&&!update_region)return;
     s->resizing=1;
     UINT swp_flags=SWP_NOACTIVATE|SWP_NOZORDER;
@@ -862,23 +864,27 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
     int transitioning=pulse_render_material_active(&s->material,now);
     COLORREF accent=pulse_window_rgb(material.accent),background=pulse_window_rgb(material.base);
     int backdrop=d&&pulse_backdrop_active(w);
+    int host_backdrop=d&&pulse_host_backdrop_active(w);
+    int translucent=backdrop||host_backdrop;
     if(!high){
         float glow=.12f*shelf_unit(s->hover_track.current)+.24f*shelf_unit(s->drop_track.current)+.10f*shelf_unit(s->wheel_track.current);
         background=shelf_blend(background,accent,glow);
     }
     COLORREF base=high?GetSysColor(COLOR_WINDOW):background;
-    if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.35f);
+    if(host_backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.26f);
+    else if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.35f);
     else if(d)pulse_d2d_clear(d,base);
     else island_fill(dc,rc,base);
     if(!high&&(material.top>0||material.bottom>0)){
         COLORREF top=shelf_blend(background,RGB(255,255,255),material.top);
         COLORREF bottom=shelf_blend(background,accent,material.bottom);
-        if(transitioning||!d||!pulse_d2d_gradient_alpha(d,rc,top,bottom,backdrop?.19f:1.0f)){
+        float grad_alpha=host_backdrop?.14f:(backdrop?.19f:1.0f);
+        if(transitioning||!d||!pulse_d2d_gradient_alpha(d,rc,top,bottom,grad_alpha)){
             /* Bounded native fallback; no desktop capture, no CPU blur. */
             for(int n=0;n<24;n++){
                 RECT band={0,rc.bottom*n/24,rc.right,rc.bottom*(n+1)/24};
                 COLORREF c=shelf_blend(top,bottom,(float)n/23.0f);
-                if(backdrop)pulse_d2d_fill_alpha(d,band,c,.19f);
+                if(translucent)pulse_d2d_fill_alpha(d,band,c,grad_alpha);
                 else if(d)pulse_d2d_fill(d,band,c);else island_fill(dc,band,c);
             }
         }
@@ -892,20 +898,45 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
             lens_drawn=1;
         }
     }
-    if(!high&&material.edge>0){
-        int inset=scaled(w,2)*q;
+    if(!high&&(material.edge>0||host_backdrop)){
+        int inset=scaled(w,1)*q;
         RECT edge={inset,inset,rc.right-inset,rc.bottom-inset};
-        int radius=diameter(s,w,rc.right/q,rc.bottom/q)*q;
-        island_round(d,dc,edge,radius,shelf_blend(background,accent,material.edge),q);
-        if(d&&material.highlight>0){
+        float rad=(float)(diameter(s,w,rc.right/q,rc.bottom/q)*q)*0.5f;
+        if(host_backdrop&&d){
+            float hl=(float)(s->visual.lens_highlight<=200u?s->visual.lens_highlight:100u)/100.0f;
+            float rim_a=.32f*(hl>1.5f?1.5f:(hl<0.25f?0.25f:hl));
+            /* Crisp Liquid Glass Fresnel specular outer rim + subtle inner caustic bevel */
+            pulse_d2d_round_alpha(d,edge,rad,RGB(255,255,255),rim_a,(float)q*1.25f);
+            int inset2=scaled(w,2)*q;
+            if(rc.right-inset2*2>8&&rc.bottom-inset2*2>8){
+                RECT inner={inset2,inset2,rc.right-inset2,rc.bottom-inset2};
+                float r2=rad-(float)q;if(r2<0.0f)r2=0.0f;
+                pulse_d2d_round_alpha(d,inner,r2,shelf_blend(accent,RGB(255,255,255),.62f),rim_a*.55f,(float)q);
+            }
             int h_inset=scaled(w,3)*q;
             int end=min(rc.bottom-h_inset,scaled(w,18)*q);
             int span=end-h_inset;
-            COLORREF shine=shelf_blend(accent,RGB(255,255,255),.78f);
+            COLORREF shine=shelf_blend(accent,RGB(255,255,255),.85f);
             for(int band=0;band<6&&span>0;++band){
                 RECT strip={h_inset,h_inset+span*band/6,rc.right-h_inset,h_inset+span*(band+1)/6};
                 float fade=1.0f-(float)band/6.0f;
-                pulse_d2d_fill_alpha(d,strip,shine,.16f*material.highlight*fade*fade);
+                pulse_d2d_fill_alpha(d,strip,shine,.22f*(hl>1.6f?1.6f:hl)*fade*fade);
+            }
+        }else{
+            int inset_std=scaled(w,2)*q;
+            RECT edge_std={inset_std,inset_std,rc.right-inset_std,rc.bottom-inset_std};
+            int radius=diameter(s,w,rc.right/q,rc.bottom/q)*q;
+            island_round(d,dc,edge_std,radius,shelf_blend(background,accent,material.edge),q);
+            if(d&&material.highlight>0){
+                int h_inset=scaled(w,3)*q;
+                int end=min(rc.bottom-h_inset,scaled(w,18)*q);
+                int span=end-h_inset;
+                COLORREF shine=shelf_blend(accent,RGB(255,255,255),.78f);
+                for(int band=0;band<6&&span>0;++band){
+                    RECT strip={h_inset,h_inset+span*band/6,rc.right-h_inset,h_inset+span*(band+1)/6};
+                    float fade=1.0f-(float)band/6.0f;
+                    pulse_d2d_fill_alpha(d,strip,shine,.16f*material.highlight*fade*fade);
+                }
             }
         }
     }
@@ -1285,7 +1316,12 @@ static void paint(Island *s,HWND w) {
     RECT rc={0};GetClientRect(w,&rc);
     int roundness=diameter(s,w,rc.right,rc.bottom);
     const int system_backdrop=pulse_backdrop_active(w);
+    const int host_backdrop=pulse_host_backdrop_active(w);
+    if(host_backdrop)pulse_host_backdrop_update(w,rc.right,rc.bottom,(float)roundness*0.5f);
     if((GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP)||system_backdrop){
+        if(s->visual.render_backend==1u){
+            if(!GetPropW(w,PULSE_LIQUID_NO_VK_PROP))(void)SetPropW(w,PULSE_LIQUID_NO_VK_PROP,(HANDLE)(uintptr_t)1);
+        }else if(GetPropW(w,PULSE_LIQUID_NO_VK_PROP))RemovePropW(w,PULSE_LIQUID_NO_VK_PROP);
         if(system_backdrop){
             /* Zero the full redirected surface. DWM clips the system
              * backdrop and its DComp foreground to the same native frame. */
@@ -1298,13 +1334,17 @@ static void paint(Island *s,HWND w) {
         if(gpu>0){
             ShelfGpu *g=cache->gpu;
             int lens=island_scene(s,w,dc,rc,(int)g->scale,&g->vector,pulse_liquid_enabled(w)?&g->liquid:NULL);
-            UINT_PTR type=lens?5:(UINT_PTR)GetPropW(w,PULSE_BACKDROP_PROP);
+            UINT_PTR type=lens?5:(host_backdrop?7:(UINT_PTR)GetPropW(w,PULSE_BACKDROP_PROP));
 #ifdef PULSE_ENABLE_VULKAN
             if(lens&&g->liquid.vk_ready)type=6;
 #endif
             gpu=shelf_end_gpu(cache,rc.right,rc.bottom);
             if(gpu>0&&IsWindow(w)){
-                s->gpu_backend=system_backdrop?3u:(type==6u?2u:1u);
+                if(host_backdrop){
+                    s->gpu_backend=lens?(type==6u?2u:5u):4u;
+                }else{
+                    s->gpu_backend=system_backdrop?3u:(type==6u?2u:1u);
+                }
                 note_material(w,type?type:1);
             }
         }
@@ -2092,11 +2132,13 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
             KillTimer(w,aux_timer);
             KillTimer(w,hover_timer);
             KillTimer(w,spectrum_timer);
+            pulse_host_backdrop_detach(w);
             shelf_cache_destroy(w);
             island_audio_cache_free(w);
             RemovePropW(w,PULSE_LIQUID_PROP);
             RemovePropW(w,PULSE_LIQUID_ERROR_PROP);
             RemovePropW(w,PULSE_LIQUID_MASK_PROP);
+            RemovePropW(w,PULSE_LIQUID_NO_VK_PROP);
             RemovePropW(w,PULSE_BACKDROP_PROP);
             RemovePropW(w,presented_material_prop);
             RemovePropW(w,shelf_drag_prop);
@@ -2116,17 +2158,31 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
 /* Retire old HWND-specific resources before binding the replacement.
  * Preserve logical content and tracks; discard transient input state. */
 static int wants_backdrop(const Island *s) {
-    /* Without permission, use the per-pixel rounded glass material. The
-       DWM blur styles remain separate, explicit visual choices. */
-    if(s->visual.island_style==PULSE_MATERIAL_LIQUID)return s->liquid_allowed?2:0;
+    /* CPU renderer explicitly selected: stay on layered software path. */
+    if(s->visual.render_backend==2u)return 0;
+    /* Liquid Glass defaults to zero-latency DWM HostBackdropBrush (5, no screen capture).
+       Explicit user consent optionally enables optical refraction (2) on top of HostBackdrop. */
+    if(s->visual.island_style==PULSE_MATERIAL_LIQUID)return s->liquid_allowed?2:5;
     if(s->visual.island_style==PULSE_MATERIAL_SYSTEM_ACRYLIC)return 1;
     if(s->visual.island_style==PULSE_MATERIAL_MICA)return 3;
     if(s->visual.island_style==PULSE_MATERIAL_MICA_ALT)return 4;
     return 0;
 }
+static uint32_t desired_surface_mode(const Island *s) {
+    return (uint32_t)wants_backdrop(s)|((s->visual.render_backend&3u)<<8);
+}
 static DWORD backdrop_type(const Island *s){
     return s->visual.island_style==PULSE_MATERIAL_MICA?2:
            s->visual.island_style==PULSE_MATERIAL_MICA_ALT?4:3;
+}
+static HWND create_host_backdrop(RECT r) {
+    HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
+    if(GetSystemMetrics(SM_REMOTESESSION)||(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON)))return NULL;
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"Smart Shelf Island",
+        WS_POPUP,r.left,r.top,r.right-r.left,r.bottom-r.top,NULL,NULL,NULL,NULL);
+    if(!w)return NULL;
+    if(pulse_host_backdrop_attach(w))return w;
+    DestroyWindow(w);return NULL;
 }
 static HWND create_liquid(RECT r) {
     HIGHCONTRASTW hc={.cbSize=sizeof(hc)};
@@ -2134,7 +2190,11 @@ static HWND create_liquid(RECT r) {
     HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"Smart Shelf Island",
         WS_POPUP,r.left,r.top,r.right-r.left,r.bottom-r.top,NULL,NULL,NULL,NULL);
     if(!w)return NULL;
-    if(pulse_liquid_consent(w))return w;
+    if(pulse_liquid_consent(w)){
+        /* Attach HostBackdrop underneath if available so resizing/timeouts never flash opaque. */
+        (void)pulse_host_backdrop_attach(w);
+        return w;
+    }
     DestroyWindow(w);return NULL;
 }
 static HWND create_backdrop(Island *s,RECT r) {
@@ -2159,10 +2219,16 @@ static void replace_window(Island *s,HWND old,int system) {
     shelf_menu_close(&s->menu_window);
     if(s->closing||s->dragging){DestroyWindow(old);return;}
     if(pulse_liquid_enabled(old))revoke_liquid(old);
+    pulse_host_backdrop_detach(old);
     RECT bounds={0};HWND fresh=NULL;
     if(system&&GetWindowRect(old,&bounds)){
-        if(system==2)fresh=create_liquid(bounds);
-        if(!fresh&&system!=2)fresh=create_backdrop(s,bounds);
+        if(system==5)fresh=create_host_backdrop(bounds);
+        else if(system==2)fresh=create_liquid(bounds);
+        else fresh=create_backdrop(s,bounds);
+    }
+    if(!fresh&&s->visual.render_backend!=2u&&GetWindowRect(old,&bounds)&&shelf_render_window_style()==WS_EX_NOREDIRECTIONBITMAP&&system==0){
+        fresh=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"Smart Shelf Island",
+            WS_POPUP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,NULL,NULL,NULL,NULL);
     }
     if(!fresh)fresh=shelf_create_cpu_replacement(old,L"Smart Shelf Island");
     if(!fresh){DestroyWindow(old);return;}
@@ -2172,10 +2238,12 @@ static void replace_window(Island *s,HWND old,int system) {
     shelf_snap(&s->drop_track,0);shelf_snap(&s->hover_track,0);
     if(GetCapture()==old)ReleaseCapture();
     if(!DestroyWindow(old)&&IsWindow(old)){
+        pulse_host_backdrop_detach(fresh);
         DestroyWindow(fresh);ShowWindow(old,SW_HIDE);retain_module();return;
     }
     s->window=fresh;s->layer_mode=0;
     if(!attach_window(s,fresh)){
+        pulse_host_backdrop_detach(fresh);
         DestroyWindow(fresh);s->window=NULL;return;
     }
     if(s->drop_ready)(void)attach(s,fresh);
@@ -2187,7 +2255,13 @@ static void replace_window(Island *s,HWND old,int system) {
     if(restore_focus&&!s->fullscreen_hidden){SetForegroundWindow(fresh);SetFocus(fresh);}
     InvalidateRect(fresh,NULL,FALSE);UpdateWindow(fresh);
 }
-static void recover_cpu(Island *s,HWND old) {replace_window(s,old,0);}
+static void recover_cpu(Island *s,HWND old) {
+    /* Force layered CPU replacement when GPU presentation fails. */
+    uint32_t saved=s->visual.render_backend;
+    s->visual.render_backend=2u;
+    replace_window(s,old,0);
+    s->visual.render_backend=saved;
+}
 int shelf_island_close(Island *s) {
     shelf_menu_close(&s->menu_window);
     s->event=NULL;s->drop=NULL;s->drop_ready=0;s->drag_ready=0;s->drag_armed=0;s->liquid_allowed=0;
@@ -2195,11 +2269,13 @@ int shelf_island_close(Island *s) {
     if(!s->window) return !s->dragging;
     HWND w=s->window;
     revoke_liquid(w);
+    pulse_host_backdrop_detach(w);
     KillTimer(w,aux_timer);
     KillTimer(w,hover_timer);
     KillTimer(w,spectrum_timer);
     shelf_stop_animation_timer(w,island_timer);
     RemovePropW(w,shelf_drag_prop);
+    RemovePropW(w,PULSE_LIQUID_NO_VK_PROP);
     RemovePropW(w,L"PulseExtras.Shelf.SecTick.v1");
     shelf_access_close(&s->access);
     if(s->hotkey_registered) {UnregisterHotKey(w,hotkey_id);s->hotkey_registered=0;}
@@ -2211,12 +2287,18 @@ int shelf_island_close(Island *s) {
 int shelf_island_open(Island *s) {
     if(s->dragging)return 0;
     if(s->window) return 1;
-    s->backdrop_requested=(uint32_t)wants_backdrop(s);
+    int want=wants_backdrop(s);
+    s->backdrop_requested=desired_surface_mode(s);
     RECT initial={0,0,224,42};
-    HWND w=s->backdrop_requested==2?create_liquid(initial):NULL;
-    if(!w&&s->backdrop_requested&&s->backdrop_requested!=2)w=create_backdrop(s,initial);
-    if(!w)w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|shelf_render_window_style(),L"STATIC",L"Smart Shelf Island",
-        WS_POPUP,0,0,224,42,NULL,NULL,NULL,NULL);
+    HWND w=NULL;
+    if(want==5)w=create_host_backdrop(initial);
+    else if(want==2)w=create_liquid(initial);
+    else if(want)w=create_backdrop(s,initial);
+    if(!w){
+        DWORD ex=(s->visual.render_backend==2u)?WS_EX_LAYERED:shelf_render_window_style();
+        w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|ex,L"STATIC",L"Smart Shelf Island",
+            WS_POPUP,0,0,224,42,NULL,NULL,NULL,NULL);
+    }
     if(!w) return 0;
     uint64_t now=shelf_now_ms();
     pulse_render_material_retarget(&s->material,pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style),now,0);
@@ -2234,6 +2316,7 @@ int shelf_island_open(Island *s) {
     shelf_snap(&s->feedback_track,0.0f);
     shelf_snap(&s->expansion,0.0f);shelf_snap(&s->opacity,0.0f);
     if(!attach_window(s,w)) {
+        pulse_host_backdrop_detach(w);
         DestroyWindow(w);s->window=NULL;return 0;
     }
     if(s->gpu_peer)(void)pulse_surface_share_device(w,s->gpu_peer);
@@ -2254,11 +2337,12 @@ void shelf_island_update(Island *s) {
         pulse_render_material_retarget(&s->material,pulse_render_material(s->visual.island_palette,s->visual.theme,s->visual.island_style),
             now,shelf_visual_motion(s->visual)?shelf_duration(s->visual,220):0);
         if(s->visual.island_style!=PULSE_MATERIAL_LIQUID)s->liquid_allowed=0;
-        uint32_t requested=(uint32_t)wants_backdrop(s);
-        if(requested!=2&&pulse_liquid_enabled(s->window))revoke_liquid(s->window);
-        if(requested!=s->backdrop_requested&&!s->moving&&!s->dragging){
-            s->backdrop_requested=requested;
-            replace_window(s,s->window,(int)requested);
+        int want=wants_backdrop(s);
+        uint32_t mode=desired_surface_mode(s);
+        if(want!=2&&pulse_liquid_enabled(s->window))revoke_liquid(s->window);
+        if(mode!=s->backdrop_requested&&!s->moving&&!s->dragging){
+            s->backdrop_requested=mode;
+            replace_window(s,s->window,want);
             if(!s->window)return;
         }
         if(s->shown_count!=s->count||s->shown_selected!=s->selected){
