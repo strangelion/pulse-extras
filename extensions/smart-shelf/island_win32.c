@@ -871,8 +871,16 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         background=shelf_blend(background,accent,glow);
     }
     COLORREF base=high?GetSysColor(COLOR_WINDOW):background;
-    if(host_backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.26f);
-    else if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,.35f);
+    int is_light_glass=(pulse_render_rgb_luma(material.base)>140u);
+    if(host_backdrop&&!high){
+        /* Luminous frosted glass tint over DWM Gaussian-blurred HostBackdrop:
+         * Light palettes stay bright milky frosted glass even over dark apps/same-process fallback;
+         * Dark palettes stay sleek smoked glass with crisp white ink legibility. */
+        COLORREF glass_body=is_light_glass?shelf_blend(base,RGB(255,255,255),.42f):shelf_blend(base,RGB(44,52,68),.22f);
+        float glass_alpha=is_light_glass?.76f:.66f;
+        pulse_d2d_fill_alpha(d,rc,glass_body,glass_alpha);
+        if(is_light_glass)background=shelf_blend(background,RGB(255,255,255),.32f);
+    }else if(backdrop&&!high)pulse_d2d_fill_alpha(d,rc,base,is_light_glass?.68f:.45f);
     else if(d)pulse_d2d_clear(d,base);
     else island_fill(dc,rc,base);
     if(!high&&(material.top>0||material.bottom>0)){
@@ -894,7 +902,7 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         uint32_t fade_ms=s->moving==2||!shelf_visual_motion(s->visual)?0u:180u;
         float mix=pulse_render_transition(now,liquid->fade_start,fade_ms);
         if(mix>0&&pulse_liquid_draw(liquid,d,rc.right/q,rc.bottom/q,q,mix)){
-            pulse_d2d_fill_alpha(d,rc,base,.22f*mix);
+            pulse_d2d_fill_alpha(d,rc,base,(is_light_glass?.38f:.26f)*mix);
             lens_drawn=1;
         }
     }
@@ -904,23 +912,35 @@ static int island_scene(Island *s,HWND w,HDC dc,RECT rc,int q,PulseD2D *d,PulseL
         float rad=(float)(diameter(s,w,rc.right/q,rc.bottom/q)*q)*0.5f;
         if(host_backdrop&&d){
             float hl=(float)(s->visual.lens_highlight<=200u?s->visual.lens_highlight:100u)/100.0f;
-            float rim_a=.32f*(hl>1.5f?1.5f:(hl<0.25f?0.25f:hl));
+            float hl_c=hl>1.5f?1.5f:(hl<0.25f?0.25f:hl);
             /* Crisp Liquid Glass Fresnel specular outer rim + subtle inner caustic bevel */
-            pulse_d2d_round_alpha(d,edge,rad,RGB(255,255,255),rim_a,(float)q*1.25f);
-            int inset2=scaled(w,2)*q;
-            if(rc.right-inset2*2>8&&rc.bottom-inset2*2>8){
-                RECT inner={inset2,inset2,rc.right-inset2,rc.bottom-inset2};
-                float r2=rad-(float)q;if(r2<0.0f)r2=0.0f;
-                pulse_d2d_round_alpha(d,inner,r2,shelf_blend(accent,RGB(255,255,255),.62f),rim_a*.55f,(float)q);
+            if(is_light_glass){
+                pulse_d2d_round_alpha(d,edge,rad,shelf_blend(pulse_window_rgb(material.ink),accent,.28f),.24f,(float)q*1.1f);
+                int inset2=scaled(w,2)*q;
+                if(rc.right-inset2*2>8&&rc.bottom-inset2*2>8){
+                    RECT inner={inset2,inset2,rc.right-inset2,rc.bottom-inset2};
+                    float r2=rad-(float)q;if(r2<0.0f)r2=0.0f;
+                    pulse_d2d_round_alpha(d,inner,r2,RGB(255,255,255),.72f*hl_c,(float)q*1.25f);
+                }
+            }else{
+                float rim_a=.38f*hl_c;
+                pulse_d2d_round_alpha(d,edge,rad,RGB(255,255,255),rim_a,(float)q*1.25f);
+                int inset2=scaled(w,2)*q;
+                if(rc.right-inset2*2>8&&rc.bottom-inset2*2>8){
+                    RECT inner={inset2,inset2,rc.right-inset2,rc.bottom-inset2};
+                    float r2=rad-(float)q;if(r2<0.0f)r2=0.0f;
+                    pulse_d2d_round_alpha(d,inner,r2,shelf_blend(accent,RGB(255,255,255),.62f),rim_a*.55f,(float)q);
+                }
             }
             int h_inset=scaled(w,3)*q;
             int end=min(rc.bottom-h_inset,scaled(w,18)*q);
             int span=end-h_inset;
-            COLORREF shine=shelf_blend(accent,RGB(255,255,255),.85f);
+            COLORREF shine=is_light_glass?RGB(255,255,255):shelf_blend(accent,RGB(255,255,255),.85f);
+            float sheen_a=is_light_glass?.32f:.22f;
             for(int band=0;band<6&&span>0;++band){
                 RECT strip={h_inset,h_inset+span*band/6,rc.right-h_inset,h_inset+span*(band+1)/6};
                 float fade=1.0f-(float)band/6.0f;
-                pulse_d2d_fill_alpha(d,strip,shine,.22f*(hl>1.6f?1.6f:hl)*fade*fade);
+                pulse_d2d_fill_alpha(d,strip,shine,sheen_a*(hl>1.6f?1.6f:hl)*fade*fade);
             }
         }else{
             int inset_std=scaled(w,2)*q;
@@ -1317,7 +1337,10 @@ static void paint(Island *s,HWND w) {
     int roundness=diameter(s,w,rc.right,rc.bottom);
     const int system_backdrop=pulse_backdrop_active(w);
     const int host_backdrop=pulse_host_backdrop_active(w);
-    if(host_backdrop)pulse_host_backdrop_update(w,rc.right,rc.bottom,(float)roundness*0.5f);
+    if(host_backdrop){
+        pulse_host_backdrop_update(w,rc.right,rc.bottom,(float)roundness*0.5f);
+        pulse_host_backdrop_set_blur(w,6.0f+(float)(s->visual.lens_blur<=12u?s->visual.lens_blur:3u)*2.5f);
+    }
     if((GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP)||system_backdrop){
         if(s->visual.render_backend==1u){
             if(!GetPropW(w,PULSE_LIQUID_NO_VK_PROP))(void)SetPropW(w,PULSE_LIQUID_NO_VK_PROP,(HANDLE)(uintptr_t)1);

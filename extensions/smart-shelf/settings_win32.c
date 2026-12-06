@@ -206,15 +206,40 @@ static void refresh_monitors(Settings *s,uint32_t selected){
     }
     combo_select(combo,selected);
 }
+static void set_text_diff(HWND ctrl,const WCHAR *text){
+    if(!ctrl||!text)return;
+    int new_len=lstrlenW(text);
+    int cur_len=GetWindowTextLengthW(ctrl);
+    if(cur_len==new_len){
+        if(cur_len==0)return;
+        if(cur_len<256){
+            WCHAR cur[256];
+            if(GetWindowTextW(ctrl,cur,256)==cur_len&&wcscmp(cur,text)==0)return;
+        }else{
+            WCHAR *cur=(WCHAR *)HeapAlloc(GetProcessHeap(),0,(size_t)(cur_len+1)*sizeof(WCHAR));
+            if(cur){
+                int same=(GetWindowTextW(ctrl,cur,cur_len+1)==cur_len&&wcscmp(cur,text)==0);
+                HeapFree(GetProcessHeap(),0,cur);
+                if(same)return;
+            }
+        }
+    }
+    SetWindowTextW(ctrl,text);
+}
+static void set_enabled_diff(HWND ctrl,int enabled){
+    if(!ctrl)return;
+    BOOL want=enabled!=0?TRUE:FALSE;
+    if((IsWindowEnabled(ctrl)!=0)!=(want!=FALSE))EnableWindow(ctrl,want);
+}
 static void slider_label(Settings *s,unsigned n,uint32_t value){
     WCHAR text[80];
     if(n<2)swprintf(text,80,L"%ls：%u.%u%%",slider_names[n],value/10,value%10);
     else swprintf(text,80,n==4?L"%ls：%u DIP":L"%ls：%u%%",slider_names[n],value);
-    if(s->controls[SETTINGS_SLIDER_LABEL+n])SetWindowTextW(s->controls[SETTINGS_SLIDER_LABEL+n],text);
+    if(s->controls[SETTINGS_SLIDER_LABEL+n])set_text_diff(s->controls[SETTINGS_SLIDER_LABEL+n],text);
 }
 static void optics_label(Settings *s,unsigned n,uint32_t value){
     WCHAR text[80];swprintf(text,80,n==3?L"%ls：%u%%":L"%ls：%u px",optics_names[n],value);
-    if(s->controls[SETTINGS_OPTICS_LABEL+n])SetWindowTextW(s->controls[SETTINGS_OPTICS_LABEL+n],text);
+    if(s->controls[SETTINGS_OPTICS_LABEL+n])set_text_diff(s->controls[SETTINGS_OPTICS_LABEL+n],text);
 }
 static void place(Settings *s,unsigned idx,int x,int y,int w,int h){
     if(idx>=SETTINGS_COUNT||!s->controls[idx]||w<1||h<1)return;
@@ -1002,50 +1027,52 @@ void shelf_settings_label(Settings *s,uint32_t index,const unsigned char *bytes,
     if(len)n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,(const char *)bytes,(int)len,value,2048);
     if(len&&n<=0)return;
     value[n]=0;
-    SetWindowTextW(ctrl,value);
+    set_text_diff(ctrl,value);
     if(index==SETTINGS_SHORTCUT_CARD){
-        EnableWindow(ctrl,TRUE);
-        InvalidateRect(ctrl,NULL,FALSE);
+        set_enabled_diff(ctrl,1);
     }else if(index>0&&index<SETTINGS_COUNT){
-        EnableWindow(ctrl,enabled!=0);
+        set_enabled_diff(ctrl,enabled!=0);
     }
 }
 void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed,uint32_t inner_count,uint32_t outer_count){
     if(!s->window||s->closing||!v)return;
+    int shortcut_changed=(s->cached_visual.trigger!=v->trigger||s->cached_visual.hotkey_key!=v->hotkey_key||
+        s->cached_visual.hotkey_mods!=v->hotkey_mods||s->cached_visual.island_palette!=v->island_palette||
+        s->cached_visual.theme!=v->theme);
     s->cached_visual=*v;
-    if(s->controls[SETTINGS_SHORTCUT_CARD])InvalidateRect(s->controls[SETTINGS_SHORTCUT_CARD],NULL,FALSE);
+    if(shortcut_changed&&s->controls[SETTINGS_SHORTCUT_CARD])InvalidateRect(s->controls[SETTINGS_SHORTCUT_CARD],NULL,FALSE);
     apply_material(s,v);
     combo_select(s->controls[SETTINGS_INNER_COMBO],inner_count);
     combo_select(s->controls[SETTINGS_OUTER_COMBO],outer_count);
     combo_select(s->controls[SETTINGS_POSITION],v->island_position);
     combo_select(s->controls[SETTINGS_PALETTE],v->island_palette);
     combo_select(s->controls[SETTINGS_CITY],v->weather_city);
-    EnableWindow(s->controls[SETTINGS_CITY],v->widget_weather!=0);
-    EnableWindow(s->controls[SETTINGS_DWELL],v->confirm==2);
-    EnableWindow(s->controls[SETTINGS_GESTURE],v->confirm==3);
+    set_enabled_diff(s->controls[SETTINGS_CITY],v->widget_weather!=0);
+    set_enabled_diff(s->controls[SETTINGS_DWELL],v->confirm==2);
+    set_enabled_diff(s->controls[SETTINGS_GESTURE],v->confirm==3);
     UINT_PTR selected=(UINT_PTR)v->island_style+1u;
     if((UINT_PTR)GetPropW(s->window,selection_prop)!=selected&&SetPropW(s->window,selection_prop,(HANDLE)selected)){
         for(unsigned i=0;i<5;++i){
             WCHAR title[48];
             swprintf(title,48,L"%ls%ls",materials[i],material_ids[i]==v->island_style?L" ✓":L"");
-            HWND card=s->controls[SETTINGS_MATERIAL+i];SetWindowTextW(card,title);InvalidateRect(card,NULL,FALSE);
+            HWND card=s->controls[SETTINGS_MATERIAL+i];set_text_diff(card,title);InvalidateRect(card,NULL,FALSE);
         }
     }
     combo_select(s->controls[SETTINGS_QUALITY],v->render_quality);
     combo_select(s->controls[SETTINGS_RENDERER],v->render_backend<=2u?v->render_backend:0u);
     combo_select(s->controls[SETTINGS_REFRESH],v->lens_refresh);
     int is_liquid=(v->island_style==8);
-    EnableWindow(s->controls[SETTINGS_REFRESH],is_liquid);
+    set_enabled_diff(s->controls[SETTINGS_REFRESH],is_liquid);
     uint32_t optics[]={v->lens_refraction,v->lens_blur,v->lens_dispersion,v->lens_highlight};
     for(unsigned n=0;n<4;n++){
         HWND track=s->controls[SETTINGS_OPTICS+n];
         if(SendMessageW(track,TBM_GETPOS,0,0)!=(LRESULT)optics[n])SendMessageW(track,TBM_SETPOS,TRUE,optics[n]);
         optics_label(s,n,optics[n]);
-        EnableWindow(track,is_liquid);
+        set_enabled_diff(track,is_liquid);
     }
     s->liquid_allowed=allowed!=0;
-    SetWindowTextW(s->controls[SETTINGS_LIQUID],allowed?L"关闭实验性光学折射（切回零延迟 DWM 液态玻璃）":L"可选：开启光学折射畸变（默认已启用零延迟 DWM 液态玻璃）");
-    EnableWindow(s->controls[SETTINGS_LIQUID],is_liquid&&v->render_backend!=2u);
+    set_text_diff(s->controls[SETTINGS_LIQUID],allowed?L"关闭实验性光学折射（切回零延迟 DWM 液态玻璃）":L"可选：开启光学折射畸变（默认已启用零延迟 DWM 液态玻璃）");
+    set_enabled_diff(s->controls[SETTINGS_LIQUID],is_liquid&&v->render_backend!=2u);
     HWND combo=s->controls[SETTINGS_MONITOR];
     LRESULT count=SendMessageW(combo,CB_GETCOUNT,0,0);int found=0;
     for(LRESULT i=0;i<count;i++)if(SendMessageW(combo,CB_GETITEMDATA,i,0)==(LRESULT)v->island_monitor)found=1;
@@ -1057,7 +1084,7 @@ void shelf_settings_appearance(Settings *s,const ShelfVisual *v,uint32_t allowed
         if(SendMessageW(track,TBM_GETPOS,0,0)!=(LRESULT)values[n])SendMessageW(track,TBM_SETPOS,TRUE,values[n]);
         slider_label(s,n,values[n]);
         int enabled=(n<2)?(v->island_position==9):(n==4?!dwm_corners:1);
-        EnableWindow(track,enabled);
+        set_enabled_diff(track,enabled);
     }
 }
 void shelf_settings_reset_bindings(Settings *s){

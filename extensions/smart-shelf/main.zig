@@ -680,6 +680,9 @@ pub const Instance = struct {
     lua_island_id: [65]u8 = @splat(0),
     lua_refresh_sec: u32 = 0,
     lua_last_run_ms: u64 = 0,
+    lua_silent_refresh: bool = false,
+    settings_bindings_hash: u64 = 0,
+    settings_actions_hash: u64 = 0,
     pending_risk_digest: catalog_mod.Digest = @splat(0),
     pending_risk_armed: bool = false,
 
@@ -1904,6 +1907,10 @@ pub const Instance = struct {
     }
 
     fn startRuntimeGranted(self: *Instance, entry: *const catalog_mod.Entry, file_path: ?[]const u8) catalog_mod.Result {
+        var started = false;
+        defer if (!started) {
+            self.lua_silent_refresh = false;
+        };
         if (self.fileBusy() or self.picker_request != 0 or !self.panelActive() or (entry.lua_mask & runtime_plan.file_read != 0) != (file_path != null)) return .refused;
         self.closeWheel();
         var worker_digest = entry.lua_worker;
@@ -1921,7 +1928,6 @@ pub const Instance = struct {
             self.refreshPanel();
             return .refused;
         }
-        var started = false;
         defer if (!started) {
             self.runtime_work.file.clear();
             self.runtime_work.network.clear();
@@ -2016,8 +2022,10 @@ pub const Instance = struct {
         };
         started = true;
         self.profile_apply = true;
-        self.setStatus("隔离 Lua 计算中，尚未执行任何宿主动作");
-        self.refreshPanel();
+        if (!self.lua_silent_refresh) {
+            self.setStatus("隔离 Lua 计算中，尚未执行任何宿主动作");
+            self.refreshPanel();
+        }
         return .submitted;
     }
 
@@ -2122,6 +2130,9 @@ pub const Instance = struct {
     fn finishRuntime(self: *Instance, state: async_host.TaskState, apply: bool) void {
         // Terminal task released: erase worker-only snapshots before any
         // host callback, and guard the entire preflight/commit against reentry.
+        const silent = self.lua_silent_refresh;
+        self.lua_silent_refresh = false;
+        var silent_ok = false;
         self.runtime_work.file.clear();
         self.runtime_work.network.clear();
         self.runtime_work.peer_client = .{};
@@ -2139,7 +2150,11 @@ pub const Instance = struct {
                         self.status_len += note.len;
                     } else self.setStatus("外部请求可能已送达；不回滚");
                 }
-                self.refreshPanel();
+                if (silent_ok and !external_attempted) {
+                    self.updateIsland();
+                } else {
+                    self.refreshPanel();
+                }
             }
         }
         const pending_peer = self.runtime_peer_draft;
@@ -2303,6 +2318,8 @@ pub const Instance = struct {
         } else if (submitted) {
             self.setStatus("Lua 计划已提交；后续宿主操作结果尚未确认");
             self.island.signal(5);
+        } else if (silent and p.len == 0) {
+            silent_ok = true;
         } else {
             self.setStatus(if (p.len == 0 and session_committed) "Lua 会话已提交" else if (p.len == 0) "Lua 已完成，没有请求动作" else "Lua 计划已完成");
             self.island.signal(2);
@@ -2902,7 +2919,7 @@ pub const Instance = struct {
         }
         // Tab 4 concise unclipped toolbar & action buttons
         self.settings_window.label(96, "导入 .lua", (self.consent_session or builtin.is_test) and !self.fileBusy() and self.picker_request == 0);
-        self.settings_window.label(97, "打开脚本目录", true);
+        self.settings_window.label(97, "打开目录", true);
         self.settings_window.label(62, "切换目录", (self.consent_session or builtin.is_test) and !self.fileBusy() and self.picker_request == 0);
         self.settings_window.label(63, "刷新列表", (self.consent_session or builtin.is_test) and !self.fileBusy() and self.catalog_prefs.directory_len != 0);
         self.settings_window.label(74, "清空授权", !self.fileBusy());
@@ -2959,11 +2976,49 @@ pub const Instance = struct {
         self.updateActionList();
     }
 
+    fn fnvMix(hash: *u64, bytes: []const u8) void {
+        var h = hash.*;
+        for (bytes) |b| {
+            h ^= b;
+            h *%= 0x100000001b3;
+        }
+        hash.* = h;
+    }
+
     fn updateActionList(self: *Instance) void {
         if (comptime !native_manager) return;
-        self.settings_window.resetActions();
-        if (!self.catalog.ready or catalog_job.dirty(self.catalog_watch)) return;
+        if (self.settings_window.window == null) {
+            self.settings_actions_hash = 0;
+            return;
+        }
+        const ready = self.catalog.ready and !catalog_job.dirty(self.catalog_watch);
         const query = self.catalog_query[0..self.catalog_query_len];
+        var hash: u64 = 0xcbf29ce484222325;
+        fnvMix(&hash, std.mem.asBytes(&@intFromPtr(self.settings_window.window)));
+        fnvMix(&hash, &[_]u8{if (ready) 1 else 0});
+        if (ready) {
+            for (self.catalog.entries[0..self.catalog.count], 0..) |*entry, idx| {
+                if (!entry.matches(query)) continue;
+                const state_byte: u8 = if (self.catalog_prefs.enabled(entry.digest))
+                    2
+                else if (self.catalog_prefs.index(entry.digest) != null)
+                    1
+                else
+                    0;
+                const is_sel: u8 = if (self.catalog_selected) |d| if (std.mem.eql(u8, &d, &entry.digest)) 1 else 0 else 0;
+                const idx_u32: u32 = @intCast(idx);
+                fnvMix(&hash, std.mem.asBytes(&idx_u32));
+                fnvMix(&hash, &[_]u8{ state_byte, is_sel });
+                fnvMix(&hash, entry.titleText());
+                fnvMix(&hash, entry.idText());
+            }
+        }
+        if (hash == 0) hash = 1;
+        if (hash == self.settings_actions_hash) return;
+        self.settings_actions_hash = hash;
+
+        self.settings_window.resetActions();
+        if (!ready) return;
         for (self.catalog.entries[0..self.catalog.count], 0..) |*entry, idx| {
             if (!entry.matches(query)) continue;
             const state_tag: []const u8 = if (self.catalog_prefs.enabled(entry.digest))
@@ -2981,8 +3036,28 @@ pub const Instance = struct {
 
     fn updateBindingChoices(self: *Instance) void {
         if (comptime !native_manager) return;
-        self.settings_window.resetBindings();
+        if (self.settings_window.window == null) {
+            self.settings_bindings_hash = 0;
+            return;
+        }
         const bound = self.wheel_config.idAt(self.edit_slot);
+        const ready = self.catalog.ready and !catalog_job.dirty(self.catalog_watch);
+        var hash: u64 = 0xcbf29ce484222325;
+        fnvMix(&hash, std.mem.asBytes(&@intFromPtr(self.settings_window.window)));
+        fnvMix(&hash, std.mem.asBytes(&self.edit_slot));
+        fnvMix(&hash, bound);
+        fnvMix(&hash, &[_]u8{if (ready) 1 else 0});
+        if (ready) {
+            for (self.catalog.entries[0..self.catalog.count]) |*entry| {
+                fnvMix(&hash, entry.idText());
+                fnvMix(&hash, entry.titleText());
+            }
+        }
+        if (hash == 0) hash = 1;
+        if (hash == self.settings_bindings_hash) return;
+        self.settings_bindings_hash = hash;
+
+        self.settings_window.resetBindings();
         const labels = [_][]const u8{
             "清空槽位",
             "复制路径",
@@ -2996,7 +3071,7 @@ pub const Instance = struct {
         for (profile.ids, labels, 0..) |id, label, index| {
             self.settings_window.addBinding(@intCast(index), label, std.mem.eql(u8, id, bound));
         }
-        if (self.catalog.ready and !catalog_job.dirty(self.catalog_watch)) {
+        if (ready) {
             for (self.catalog.entries[0..self.catalog.count], profile.ids.len..) |*entry, index| {
                 self.settings_window.addBinding(@intCast(index), entry.titleText(), std.mem.eql(u8, entry.idText(), bound));
             }
@@ -3133,6 +3208,8 @@ pub const Instance = struct {
 
     fn closeSettingsOnly(self: *Instance) void {
         if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
+        self.settings_bindings_hash = 0;
+        self.settings_actions_hash = 0;
         self.setStatus("设置窗口已关闭，灵动岛继续在后台运行");
         self.refreshSettingsPage();
     }
@@ -3419,6 +3496,9 @@ pub const Instance = struct {
     fn closePanel(self: *Instance) host_mod.Error!void {
         self.manager_close_pending = false;
         self.session_open = false;
+        self.lua_silent_refresh = false;
+        self.settings_bindings_hash = 0;
+        self.settings_actions_hash = 0;
         if (!self.settings_window.close()) diag.event("smart-shelf-settings-close-retained");
         self.closeWheel();
         if (self.destroyed) return error.State;
@@ -3753,7 +3833,9 @@ fn onOwnerTick(user: *anyopaque) void {
         const interval_ms: u64 = @as(u64, self.lua_refresh_sec) * 1000;
         if (self.lua_last_run_ms == 0 or (now > self.lua_last_run_ms and now - self.lua_last_run_ms >= interval_ms)) {
             self.lua_last_run_ms = now;
+            self.lua_silent_refresh = true;
             if (!self.dispatchLocal(std.mem.sliceTo(&self.lua_island_id, 0))) {
+                self.lua_silent_refresh = false;
                 self.lua_refresh_sec = 0;
             }
         }
@@ -5588,6 +5670,20 @@ test "Lua 2.0: simplified .lua header import, safe photo frame slots, rich widge
     try std.testing.expectEqual(@as(u32, 64), inst.island.lua_img_w);
     try std.testing.expectEqual(@as(u32, 1), inst.photo_active_slot);
     try std.testing.expectEqual(@as(u32, 30), inst.lua_refresh_sec);
+
+    // 3b. Silent periodic refresh updates Island widget without overwriting status or re-rendering panel
+    inst.setStatus("keep-status");
+    const updates_before = mock.panel_updates;
+    const wire2 = "PULSE-SHELF-RUNTIME-RESULT/1\nisland.badge=相框\nisland.detail=第 2 张\nisland.progress=95\nisland.image=2\nisland.refresh=30\n";
+    @memcpy(inst.runtime_work.output[0..wire2.len], wire2);
+    inst.runtime_work.output_len = wire2.len;
+    inst.lua_silent_refresh = true;
+    inst.finishRuntime(.completed, true);
+    try std.testing.expect(!inst.lua_silent_refresh);
+    try std.testing.expectEqual(@as(i32, 95), inst.island.lua_progress);
+    try std.testing.expectEqual(@as(u32, 2), inst.photo_active_slot);
+    try std.testing.expectEqualStrings("keep-status", inst.status_buf[0..inst.status_len]);
+    try std.testing.expectEqual(updates_before, mock.panel_updates);
 
     // 4. Clearing photo frame resets image cleanly
     onSettingsCommand(inst, settings_mod.extra_cmd_first + 13);
