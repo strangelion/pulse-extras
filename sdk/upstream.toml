@@ -2,10 +2,10 @@
 # The installed Pulse host can be newer than the published source; its embedded
 # SDK is snapshotted separately by scripts/host_sdk.py (see [host]).
 repository = "https://github.com/jimmgreen/pulse"
-revision = "edaa34117f76188801e9a90c741924fea31804e3"
+revision = "9fc5bbbd296ab6349e6faf5703bda07ed693d834"
 sdk_preview = 3
 abi_version = 1
-pulse_source_version = "1.0.62"
+pulse_source_version = "1.0.64"
 abi_header_blob = "a4f247e41a50361e4f1c5f30bafc7c6c33b0d1ef"
 target = "x86_64-windows-msvc"
 
@@ -17,16 +17,21 @@ host_verified = false
 
 # Public Windows installer paired with the exact SDK release tag.
 [installer]
-filename = "PulseSetup-1.0.62.exe"
-size = 13655984
-sha256 = "951b5d2a88418965638189da08a2d8fb17e53fc5a5298f4be8e5e49ed1a9e117"
+filename = "PulseSetup-1.0.64.exe"
+size = 15518768
+sha256 = "7f7c78a87178ea54b7ba20e95a5d4464079ef0538b8d2affc7f7ae5214200d2d"
 
 # Published header digests (sha256) of the pinned revision. They are what
 # `scripts/fetch_sdk.py` downloads and what `scripts/generate_bindings.py`
 # feeds to translate-c; a digest mismatch aborts instead of building on drift.
 [headers]
-workbench = "29bcd75b909b3d63fbc8b471c82f8aacce9015c3fb79f96d7c5458a3ae042ba6"
-vfs = "75ef1d7b53b79dffc5c3f88b96dbf7c20ae551687a9279414c88c8ddd14b861e"
+sidebar = "5bad050e4b633a2e017dc708bf7083ddb496c6e5e0949bae060a2ff460b5e2bd"
+messaging = "c225368e11e2a37a8fb2b68b81b6f25090d749f26b4a5386eb2975331589f52a"
+decorators = "24b3e419709570606cc186c4af8aefd33614a61ee79717e5ff8bc1179e5ed838"
+ai_tools = "984f64cd0819f1577fc288d63ba5a8b15d581d7349848632e54196b4fc967c30"
+actions = "e2ff09be005b675df12ce2e9a1bf1cb3191866584402348aaa5a36906213d0d6"
+workbench = "5ba307339768673c01a0fb3b8223b4ea521ab8a63ccafec4a0903dc9427eaa4e"
+vfs = "197d5aa958383260c0c501815a6d03aa13f837bbcca1d6c27b7ae781a78b9b75"
 tray = "00657a420b5e825499693f4695e23af3853c6fd7a36b960bef6fcc3193d0984b"
 statusbar = "b571da4b36047048e24546ba21a6edc49469ae1b4e26578e6e7508064b7591e9"
 shell = "eb1d09f1524e18bbe542af286b82b32201913e44500b305f808860ca979d374a"
@@ -34,23 +39,23 @@ search = "55e66994e9a19e6a6663d1a5adf253c66727fac51221fd80df2a442b914a582c"
 pickers = "103b59a0289caf0096f00e35dc53b6ff6e8759e3c83438b2a463ca855a5fbf46"
 icons = "31b32a03bcbfe3d76e5c7bdd3fc3ecd4dabc3001c12140f48b3ebe6cd47e53fb"
 fileevents = "ea1a1ebe47b61645d3bab9a437cec6854e19adf06a42e60ad06cd37ee7340543"
-diagnostics = "efd701f2926133acf187beac8c5ca0a8c32cfa5f559e61065ef6a04ae4d207f1"
-columns = "745d4c9ddf11d7b78a7c85cd77108137e860a098e8f9ae63a19d88799095b93a"
+diagnostics = "ce74d22ec8e405b3005a1d764c6c13f6ddcd26e476f7cb6d2b7eef04fba187a4"
+columns = "3e7c621f22bcf988d4c8a401101e931191540f380b6d886c8a9657a45f36a0d0"
 associations = "a8d9c1d317acf594149675864cea6d1d013b7436bec32444d7fb93378da6466c"
 abi = "b56be7fd458c78b2befabce385b0824590df86edfb3bc69a4c9dd98c05c9ef70"
 context = "2e66723d4293f672a3a609dcf44e3f828c6cdc183de883e757e8eedcfef5e26f"
-commands = "2972c43cc2a84ee8d45edadba75352724f20ab64942e32f3dd78b4c8f39c1c3c"
+commands = "ea39e64ec642d6c96f967222a0f418cfcab935c78d29c16817453b0e6f010416"
 dispatch = "9b183e0ea52e8733715c4215895d59c6e784decef224d178ed6b8015c6a0e4f5"
-preview = "59f92f8af69a3490dc3e9dc595d3462634b27ecb563a47a750d6ed3b45396941"
+preview = "c257d98d8933246aadaea1eab4c4162744e035d71767b252828f7457c707e2d9"
 ui = "241ab6be688be6f7f18a73b4ffbe49405137466d147e0fa0360ba3580ae80f88"
-ui_model = "a07f8449a6cd6801877813d30c0b7a6a3755a659c0f0154e093540fde140e792"
+ui_model = "e001b3af2fc79ca3d1db35e71ff056590e239b2da51e7ac8449224b5486971cc"
 ui_data = "8f5add6b2b9692a8402de214d71035051de1fb73801abf723653b01c9ea3cff2"
-ui_mount = "d67508a965972dca328b46c6e12213536d61afad66c41f51e2c74105639f923f"
+ui_mount = "cdae86ed6b31109bca969e208d66e31f706efb92ab2cdc3409b18ebd0864076f"
 ui_events = "03c3f6986fab18b1dd0c6eb708aff9b869d0cb5810c8f24854e9569d21b09591"
 dialogs = "19d6eef77e85c3541cd0b6fe4c6c84df45f7767b6f87877f79c326bb816dfa0b"
 directories = "4c231ddd6c2e24bf0c5ece6cba08de1ecd4ed600bb4d63d057a2fed4a1756995"
-fileops = "6de0d83978b7083b98a77670d9ff8be8feaefc173d029c3bb7b7a917db8b71a1"
-files = "ec3a30be6e0f9733bbd04c67d483221d5b0fd61a99b1d9229e32912da280802c"
+fileops = "2cbd81d4a8eb7b310a83613d29231adeced688b1300074b667c75fc790fc9694"
+files = "6f4b434e2f31bfca7e02bd6d59bfad25351795b716c3b3c0d1ec90396d0e59bd"
 resources = "bc029891506dc23939484d9726d2ab538d587782c540277f4bb56ab89d25e382"
 settings_pages = "d344311ce21f1295453ecf383616f5ca9eb2eb042714cb339b06d550e8636943"
 staging = "f33b5b7f178cac58fd13eb4ee65341875aa23e01a2ce1012e936befe8ee3ba14"
